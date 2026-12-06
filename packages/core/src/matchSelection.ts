@@ -65,7 +65,7 @@ export function suggestMatch(identity: SenderIdentity): MatchSuggestion {
   }
 
   if (identity.appearsFromOwner) {
-    if (identity.via && identity.displayName) {
+    if (identity.via && identity.displayName && isDistinctiveName(identity.displayName)) {
       return {
         criteria: { from: [identity.via.address], hasWords: quote(identity.displayName) },
         enforcement: "gmail",
@@ -125,6 +125,14 @@ const ORIGINAL_SENDER_HEADER: Partial<Record<string, string>> = {
   sender: "Sender",
   "reply-to": "Reply-To",
 };
+
+/**
+ * A name only narrows a group-address filter if Gmail can match it as words:
+ * a name of quotes or punctuation would leave a filter on the group's From alone.
+ */
+function isDistinctiveName(name: string): boolean {
+  return /[\p{L}\p{N}]{2,}/u.test(name.replace(/"/g, ""));
+}
 
 function quote(text: string): string {
   return `"${text.replace(/"/g, "")}"`;
