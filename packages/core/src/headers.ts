@@ -53,7 +53,9 @@ export function allHeaders(headers: HeaderMap, name: string): readonly string[] 
 export function decodeEncodedWords(value: string): string {
   return value
     .replace(/(=\?[^?]+\?[QqBb]\?[^?]*\?=)\s+(?==\?)/g, "$1")
-    .replace(/=\?([^?]+)\?([QqBb])\?([^?]*)\?=/g, (_match, charset: string, encoding: string, text: string) => {
+    .replace(/=\?([^?]+)\?([QqBb])\?([^?]*)\?=/g, (_match, charsetWithLanguage: string, encoding: string, text: string) => {
+      // RFC 2231 allows a language tag after the charset: utf-8*en.
+      const charset = charsetWithLanguage.split("*")[0] ?? "utf-8";
       try {
         const bytes =
           encoding.toUpperCase() === "B"
@@ -71,21 +73,26 @@ export function decodeEncodedWords(value: string): string {
     });
 }
 
-const ANGLE_ADDRESS = /^(.*?)<\s*([^<>\s]+@[^<>\s]+)\s*>\s*$/;
-const BARE_ADDRESS = /([A-Za-z0-9._%+&=-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/;
+const ADDRESS = /^[A-Za-z0-9._%+&=!#$'*\/?^`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 
-/** Parses a single address header value such as `"Name" <a@b.com>`. */
+/**
+ * Parses every address in an address-list header value such as
+ * `A <a@x.com>, "B, Jr." <b@y.com>, c@z.com`.
+ *
+ * The structure is parsed before anything is decoded, so an encoded display
+ * name can never supply the address. Decoded names have control characters
+ * removed.
+ */
+export function parseAddressList(value: string | undefined): MailAddress[] {
+  if (!value) return [];
+  return splitAddressList(value)
+    .map(parseSingleAddress)
+    .filter((a): a is MailAddress => a !== undefined);
+}
+
+/** Parses a single-address header value such as `"Name" <a@b.com>`; for a list, returns the first address. */
 export function parseAddress(value: string | undefined): MailAddress | undefined {
-  if (!value) return undefined;
-  const decoded = decodeEncodedWords(value).trim();
-  const angle = ANGLE_ADDRESS.exec(decoded);
-  if (angle) {
-    const name = unquote(angle[1] ?? "");
-    const address = (angle[2] ?? "").toLowerCase();
-    return name ? { address, name } : { address };
-  }
-  const bare = BARE_ADDRESS.exec(decoded);
-  return bare?.[1] ? { address: bare[1].toLowerCase() } : undefined;
+  return parseAddressList(value)[0];
 }
 
 /** Returns the domain of an address, lower-cased. */
@@ -93,14 +100,81 @@ export function domainOf(address: string): string {
   return address.slice(address.lastIndexOf("@") + 1).toLowerCase();
 }
 
-/** Extracts the identifier inside `<...>` from a List-ID header value. */
+/**
+ * Extracts the List-ID from a header value: the identifier inside `<...>`, or
+ * the whole value when it has no brackets and is a single token.
+ */
 export function parseListId(value: string | undefined): string | undefined {
   if (!value) return undefined;
-  const inner = /<([^<>]+)>/.exec(value)?.[1] ?? value;
-  const id = inner.trim().toLowerCase();
-  return id.length > 0 ? id : undefined;
+  const bracketed = /<([^<>]+)>/.exec(value)?.[1];
+  const id = (bracketed ?? value).trim().toLowerCase();
+  return id.length > 0 && !/\s/.test(id) ? id : undefined;
 }
 
-function unquote(name: string): string {
-  return name.trim().replace(/^"(.*)"$/, "$1").trim();
+/** Splits an address list on commas that are outside quotes, angle brackets and comments. */
+function splitAddressList(value: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  let angle = 0;
+  let comment = 0;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i] ?? "";
+    if (ch === "\\" && inQuotes) {
+      current += ch + (value[i + 1] ?? "");
+      i++;
+      continue;
+    }
+    if (ch === '"' && angle === 0 && comment === 0) inQuotes = !inQuotes;
+    else if (!inQuotes) {
+      if (ch === "<") angle++;
+      else if (ch === ">" && angle > 0) angle--;
+      else if (ch === "(" && angle === 0) comment++;
+      else if (ch === ")" && comment > 0) comment--;
+      else if (ch === "," && angle === 0 && comment === 0) {
+        parts.push(current);
+        current = "";
+        continue;
+      }
+    }
+    current += ch;
+  }
+  parts.push(current);
+  return parts.map((p) => p.trim()).filter(Boolean);
+}
+
+function parseSingleAddress(raw: string): MailAddress | undefined {
+  const withoutComments = stripComments(raw).trim();
+  // The address is the last angle-address; everything before it is the display name.
+  const angleMatches = [...withoutComments.matchAll(/<\s*([^<>\s]+)\s*>/g)];
+  const last = angleMatches[angleMatches.length - 1];
+  if (last) {
+    const address = (last[1] ?? "").toLowerCase();
+    if (!ADDRESS.test(address)) return undefined;
+    const name = cleanName(withoutComments.slice(0, last.index));
+    return name ? { address, name } : { address };
+  }
+  const bare = withoutComments.toLowerCase();
+  return ADDRESS.test(bare) ? { address: bare } : undefined;
+}
+
+function stripComments(value: string): string {
+  let result = "";
+  let depth = 0;
+  let inQuotes = false;
+  for (const ch of value) {
+    if (ch === '"' && depth === 0) inQuotes = !inQuotes;
+    if (!inQuotes && ch === "(") depth++;
+    if (depth === 0) result += ch;
+    if (!inQuotes && ch === ")" && depth > 0) depth--;
+  }
+  return result;
+}
+
+function cleanName(phrase: string): string {
+  const unquoted = phrase.trim().replace(/^"(.*)"$/s, "$1").replace(/\\(.)/g, "$1");
+  return decodeEncodedWords(unquoted)
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }

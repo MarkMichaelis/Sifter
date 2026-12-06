@@ -14,37 +14,93 @@ export const GmailCategory = z.enum([
 /** Linked Google content a filter can match with `has:`. */
 export const LinkedContent = z.enum(["drive", "document", "spreadsheet", "presentation", "youtube"]);
 
+/** An address, domain (`@example.com`) or list ID: one token, no spaces, quotes, grouping or leading minus. */
+const Token = z
+  .string()
+  .trim()
+  .min(1)
+  .regex(/^[^\s"(){}-][^\s"(){}]*$/, "Must be a single address, domain or ID without spaces, quotes or brackets.");
+
+/** Free search text: balanced quotes and parentheses, no braces, not blank. */
+const SearchText = z
+  .string()
+  .trim()
+  .min(1)
+  .refine((text) => !/[{}]/.test(text), "Braces are not allowed.")
+  .refine((text) => (text.match(/"/g) ?? []).length % 2 === 0, "Quotes must be balanced.")
+  .refine(balancedParentheses, "Parentheses must be balanced.");
+
 /**
  * Provider-neutral match criteria. Every field is optional; a message must
  * satisfy all fields that are present. List-valued fields match any value.
+ * At least one field must actually narrow the match: modifiers such as
+ * `excludeChats`, `hasAttachment: false` or `doesNotHave` can't stand alone.
  */
 export const Criteria = z
   .object({
-    from: z.array(z.string().min(1)).min(1).optional(),
-    to: z.array(z.string().min(1)).min(1).optional(),
-    cc: z.array(z.string().min(1)).min(1).optional(),
-    deliveredTo: z.array(z.string().min(1)).min(1).optional(),
-    listId: z.array(z.string().min(1)).min(1).optional(),
-    subjectWords: z.string().min(1).optional(),
-    hasWords: z.string().min(1).optional(),
-    doesNotHave: z.string().min(1).optional(),
+    from: z.array(Token).min(1).optional(),
+    to: z.array(Token).min(1).optional(),
+    cc: z.array(Token).min(1).optional(),
+    deliveredTo: z.array(Token).min(1).optional(),
+    listId: z.array(Token).min(1).optional(),
+    subjectWords: SearchText.optional(),
+    hasWords: SearchText.optional(),
+    doesNotHave: SearchText.optional(),
     largerThanBytes: z.number().int().positive().optional(),
     smallerThanBytes: z.number().int().positive().optional(),
     hasAttachment: z.boolean().optional(),
-    filename: z.string().min(1).optional(),
+    filename: Token.optional(),
     category: GmailCategory.optional(),
     hasLinked: LinkedContent.optional(),
-    header: z.object({ name: z.string().min(1), value: z.string().min(1) }).strict().optional(),
+    header: z
+      .object({
+        name: z.string().regex(/^[A-Za-z0-9-]+$/, "Header names may only contain letters, digits and hyphens."),
+        value: Token,
+      })
+      .strict()
+      .optional(),
     excludeChats: z.boolean().optional(),
   })
   .strict()
-  .refine((c) => Object.values(c).some((v) => v !== undefined), {
-    message: "A rule needs at least one criterion.",
-  })
+  .refine(
+    (c) =>
+      c.from !== undefined ||
+      c.to !== undefined ||
+      c.cc !== undefined ||
+      c.deliveredTo !== undefined ||
+      c.listId !== undefined ||
+      c.subjectWords !== undefined ||
+      c.hasWords !== undefined ||
+      c.filename !== undefined ||
+      c.category !== undefined ||
+      c.hasLinked !== undefined ||
+      c.header !== undefined ||
+      c.largerThanBytes !== undefined ||
+      c.smallerThanBytes !== undefined ||
+      c.hasAttachment === true,
+    { message: "A rule needs at least one criterion that narrows which messages match." },
+  )
   .refine((c) => !(c.largerThanBytes && c.smallerThanBytes), {
     message: "Gmail filters support only one size comparison per filter.",
   });
 export type Criteria = z.infer<typeof Criteria>;
+
+function balancedParentheses(text: string): boolean {
+  let depth = 0;
+  let inQuotes = false;
+  for (const ch of text) {
+    if (ch === '"') inQuotes = !inQuotes;
+    if (inQuotes) continue;
+    if (ch === "(") depth++;
+    if (ch === ")" && --depth < 0) return false;
+  }
+  return depth === 0;
+}
+
+/** Gmail's system label names, which a user label must never shadow. */
+const RESERVED_LABELS = new Set([
+  "inbox", "spam", "trash", "unread", "starred", "important", "sent", "draft", "chat",
+]);
 
 /**
  * What a rule does. The schema is strict, so forwarding, permanent deletion
@@ -52,7 +108,16 @@ export type Criteria = z.infer<typeof Criteria>;
  */
 export const Actions = z
   .object({
-    addLabels: z.array(z.string().min(1)).min(1).optional(),
+    addLabels: z
+      .array(
+        z
+          .string()
+          .trim()
+          .min(1)
+          .refine((name) => !RESERVED_LABELS.has(name.toLowerCase()) && !/^category_/i.test(name), "That is a Gmail system label."),
+      )
+      .min(1)
+      .optional(),
     skipInbox: z.boolean().optional(),
     markRead: z.boolean().optional(),
     star: z.boolean().optional(),
@@ -63,6 +128,9 @@ export const Actions = z
   .strict()
   .refine((a) => Object.values(a).some((v) => v !== undefined && v !== false), {
     message: "A rule needs at least one action.",
+  })
+  .refine((a) => !(a.trash && (a.star || a.neverSpam || a.markNotImportant)), {
+    message: "Moving to Trash can't be combined with starring, never-spam or not-important.",
   });
 export type Actions = z.infer<typeof Actions>;
 
@@ -86,7 +154,7 @@ export type Rule = z.infer<typeof Rule>;
 export const GroupMember = z
   .object({
     kind: z.enum(["address", "domain", "listId"]),
-    value: z.string().min(1),
+    value: Token,
   })
   .strict();
 export type GroupMember = z.infer<typeof GroupMember>;

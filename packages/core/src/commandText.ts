@@ -4,51 +4,87 @@
  */
 
 const QUOTE_MARKERS: RegExp[] = [
-  /^On .+wrote:\s*$/m,
-  /^On .+\r?\n.+wrote:\s*$/m,
-  /^-{2,}\s*Original Message\s*-{2,}\s*$/im,
-  /^-{2,}\s*Forwarded message\s*-{2,}\s*$/im,
-  /^From:\s.+\r?\n(Sent|Date):\s/im,
+  // Gmail attribution, which can wrap over up to three lines.
+  /^On [^\n]*(\n[^\n]*){0,2}wrote:\s*$/m,
+  /^-{2,}\s*(Original Message|Forwarded message|Ursprüngliche Nachricht|Message d'origine)\s*-{2,}\s*$/im,
+  // Outlook-style quoted headers in common languages: a From line followed within
+  // three lines by a Sent or Date line.
+  /^(From|Von|De|Da|Van):\s[^\n]*(\n[^\n]*){0,2}\n(Sent|Date|Gesendet|Datum|Envoyé|Enviado|Inviato|Verzonden):\s/im,
   /^_{10,}\s*$/m,
 ];
 
+export interface ExtractedCommand {
+  /** The user's own words. */
+  text: string;
+  /** Whether a quoted original was found and removed. */
+  quoteFound: boolean;
+}
+
 /**
  * Returns just the user's own words from a reply: everything before the
- * quoted original, without `>` quote lines or a `-- ` signature.
+ * quoted original, without `>` quote lines or a `-- ` signature, and whether
+ * a quoted original was found.
  */
-export function extractCommandText(body: string): string {
+export function extractCommand(body: string): ExtractedCommand {
   let text = body.replace(/\r\n/g, "\n");
-  let cut = text.length;
+  let cut = -1;
   for (const marker of QUOTE_MARKERS) {
     const match = marker.exec(text);
-    if (match && match.index < cut) cut = match.index;
+    if (match && (cut < 0 || match.index < cut)) cut = match.index;
   }
-  text = text.slice(0, cut);
+  const hasQuoteLines = /^\s*>/m.test(text);
+  if (cut >= 0) text = text.slice(0, cut);
   const signature = text.search(/^-- ?$/m);
   if (signature >= 0) text = text.slice(0, signature);
-  return text
+  const result = text
     .split("\n")
     .filter((line) => !line.trimStart().startsWith(">"))
     .join("\n")
     .trim();
+  return { text: result, quoteFound: cut >= 0 || hasQuoteLines };
+}
+
+/** Returns just the user's own words from a reply. */
+export function extractCommandText(body: string): string {
+  return extractCommand(body).text;
 }
 
 export interface CommandOptions {
-  /** Apply immediately without a preview ("confirm" or "apply"). */
+  /** Apply immediately without a preview: a standalone "confirm" or "apply". */
   applyWithoutPreview: boolean;
   /** Only apply to new mail, not to messages already in the inbox ("don't process inbox"). */
   newMailOnly: boolean;
 }
 
+export interface ReadOptions {
+  /**
+   * Whether the quoted original was found and removed. When a reply's quote
+   * couldn't be found, the text may contain the original message, so
+   * "confirm" and "apply" are ignored and the preview is always shown.
+   */
+  quoteRemoved?: boolean;
+}
+
+const STANDALONE_APPLY = /^(please\s+|yes,?\s+)?(confirm(ed)?|apply)(\s+(it|this|that|now|them))?$/;
+
 /**
  * Reads the keywords that change how a command is applied.
  *
- * Only "confirm" and "apply" skip the preview. "Skip" is deliberately not a
- * keyword, because it is ambiguous with actions such as "skip the inbox".
+ * "Confirm" and "apply" only count as a sentence or line of their own ("Archive
+ * these. Confirm."), never inside other text such as "apply the Receipts
+ * label" or "don't apply yet". "Skip" is deliberately not a keyword, because it
+ * is ambiguous with actions such as "skip the inbox".
  */
-export function readCommandOptions(commandText: string): CommandOptions {
+export function readCommandOptions(commandText: string, options: ReadOptions = {}): CommandOptions {
   const text = commandText.toLowerCase().replace(/[‘’]/g, "'");
-  const newMailOnly = /\b(don'?t|do not|no)\s+process(ing)?\s+(the\s+)?inbox\b/.test(text);
-  const applyWithoutPreview = /\b(confirm(ed)?|apply)\b/.test(text);
+  const newMailOnly =
+    /\b(don'?t|do not|no)\s+(process|touch|apply\s+to)(ing)?\s+(the\s+|my\s+)?(inbox|existing(\s+(mail|messages|emails))?|old\s+(mail|messages|emails))\b/.test(text) ||
+    /\bnew\s+(mail|messages|emails)\s+only\b/.test(text) ||
+    /\bonly\s+(for\s+|to\s+)?new\s+(mail|messages|emails)\b/.test(text);
+  const sentences = text
+    .split(/[\n.!?;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const applyWithoutPreview = options.quoteRemoved !== false && sentences.some((s) => STANDALONE_APPLY.test(s));
   return { applyWithoutPreview, newMailOnly };
 }

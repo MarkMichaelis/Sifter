@@ -46,18 +46,19 @@ export function toGmailFilterCriteria(criteria: Criteria): GmailFilterCriteria {
 
 /**
  * Turns criteria into a single Gmail search string, used to preview and
- * count the messages a rule would match.
+ * count the messages a rule would match. It is built from exactly the same
+ * compiled fields as the filter, so the preview can't diverge from it.
  */
 export function toGmailSearchQuery(criteria: Criteria): string {
+  const filter = toGmailFilterCriteria(criteria);
   const terms: string[] = [];
-  if (criteria.from) terms.push(`from:${group(criteria.from)}`);
-  if (criteria.to) terms.push(`to:${group(criteria.to)}`);
-  if (criteria.subjectWords) terms.push(`subject:(${criteria.subjectWords})`);
-  if (criteria.hasAttachment) terms.push("has:attachment");
-  if (criteria.largerThanBytes) terms.push(`larger:${criteria.largerThanBytes}`);
-  if (criteria.smallerThanBytes) terms.push(`smaller:${criteria.smallerThanBytes}`);
-  terms.push(...queryTerms(criteria));
-  if (criteria.doesNotHave) terms.push(`-(${criteria.doesNotHave})`);
+  if (filter.from) terms.push(`from:(${filter.from})`);
+  if (filter.to) terms.push(`to:(${filter.to})`);
+  if (filter.subject) terms.push(`subject:(${filter.subject})`);
+  if (filter.hasAttachment) terms.push("has:attachment");
+  if (filter.size && filter.sizeComparison) terms.push(`${filter.sizeComparison}:${filter.size}`);
+  if (filter.query) terms.push(filter.query);
+  if (filter.negatedQuery) terms.push(`-(${filter.negatedQuery})`);
   return terms.join(" ");
 }
 
@@ -90,7 +91,8 @@ function queryTerms(criteria: Criteria): string[] {
   if (criteria.category) terms.push(`category:${criteria.category}`);
   if (criteria.hasLinked) terms.push(`has:${criteria.hasLinked}`);
   if (criteria.header) terms.push(`header:${criteria.header.name}:${quoteIfNeeded(criteria.header.value)}`);
-  if (criteria.hasWords) terms.push(criteria.hasWords);
+  // Free text is grouped so an OR inside it can't change the precedence of the other terms.
+  if (criteria.hasWords) terms.push(`(${criteria.hasWords})`);
   return terms;
 }
 
@@ -102,6 +104,7 @@ function group(values: readonly string[]): string {
   return values.length === 1 ? quoteIfNeeded(values[0] ?? "") : `(${orList(values)})`;
 }
 
+/** Values are validated by the schema as single tokens; this guards direct callers too. */
 function quoteIfNeeded(value: string): string {
-  return /[\s()"]/.test(value) ? `"${value.replace(/"/g, "")}"` : value;
+  return /[\s(){}"]/.test(value) || value.startsWith("-") ? `"${value.replace(/"/g, "")}"` : value;
 }
