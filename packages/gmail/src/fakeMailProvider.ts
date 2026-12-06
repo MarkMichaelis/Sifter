@@ -116,7 +116,9 @@ export class FakeMailProvider implements MailProvider {
       .filter((m) => !m.labelIds.includes("TRASH") && !m.labelIds.includes("SPAM") && matches(m, parsed))
       .sort((a, b) => (a.addedAt > b.addedAt ? -1 : 1))
       .map((m) => m.id);
-    return { ids: found.slice(0, options.max ?? 100), estimatedTotal: found.length };
+    const max = options.max ?? 100;
+    if (max <= 0) return { ids: [], estimatedTotal: 0 };
+    return { ids: found.slice(0, max), estimatedTotal: found.length };
   }
 
   async applyActions(ids: readonly string[], actions: Actions): Promise<void> {
@@ -140,7 +142,8 @@ export class FakeMailProvider implements MailProvider {
 
   async trash(ids: readonly string[]): Promise<void> {
     for (const id of ids) {
-      const m = this.require(id);
+      const m = this.messages.get(id);
+      if (!m) continue; // already gone counts as trashed, as with Gmail
       if (!m.labelIds.includes("TRASH")) m.labelIds = [...m.labelIds.filter((l) => l !== "INBOX"), "TRASH"];
     }
   }
@@ -170,7 +173,14 @@ export class FakeMailProvider implements MailProvider {
     return { id, threadId: this.require(id).threadId };
   }
 
-  async watch(): Promise<{ historyId: string; expiration: number }> {
+  async watch(labelNames: readonly string[]): Promise<{ historyId: string; expiration: number }> {
+    if (!labelNames.length) throw new Error("Watch needs at least one label.");
+    const system = new Set(["INBOX", "SENT", "UNREAD", "STARRED", "IMPORTANT", "TRASH", "SPAM"]);
+    for (const name of labelNames) {
+      if (!system.has(name.toUpperCase()) && !this.labelIds.has(name.toLowerCase())) {
+        throw new Error(`Can't watch label ${JSON.stringify(name)}: it doesn't exist.`);
+      }
+    }
     return { historyId: this.historyId, expiration: Date.now() + 7 * 24 * 3600_000 };
   }
 

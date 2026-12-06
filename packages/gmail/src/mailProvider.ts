@@ -38,7 +38,10 @@ export interface MailProvider {
   /**
    * Creates a filter from validated criteria and actions; returns its ID.
    * Creating one identical to an existing filter returns that filter's ID, so
-   * a retried apply is safe. Gmail allows only one added label per filter.
+   * a retried apply is safe. Because of that, the returned ID may belong to a
+   * filter that already existed: a caller replacing filters must never delete
+   * an old ID that is also among the new ones. Gmail allows only one added
+   * label per filter.
    */
   createFilter(criteria: Criteria, actions: Actions): Promise<string>;
 
