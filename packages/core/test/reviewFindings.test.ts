@@ -261,7 +261,7 @@ describe("re-review: remaining items", () => {
   });
 });
 
-describe("re-review N2: group detection needs corroboration the sender can't supply", () => {
+describe("re-review N2: a single forged header doesn't make From a group", () => {
   it("doesn't let a forged X-Original-From redirect the match", () => {
     const identity = identifySender(
       headers("From: Promo <promo@spam.example>", "To: user@example.com", "X-Original-From: Boss <boss@corp.example>"),
@@ -278,5 +278,23 @@ describe("re-review N2: group detection needs corroboration the sender can't sup
     );
     expect(identity.appearsFromOwner).toBe(false);
     expect(identity.address).toBe("messages-noreply@linkedin.com");
+  });
+});
+
+describe("re-review R1: a rule never keys on the original sender alone", () => {
+  it.each([
+    ["To", "To: promo@spam.example"],
+    ["List-ID", "List-ID: <promo.spam.example>"],
+  ])("still includes the visible From address when the rewrite is corroborated by a forged %s", (_label, corroboration) => {
+    const identity = identifySender(
+      headers("From: promo@spam.example", corroboration, "Delivered-To: user@example.com", "X-Original-From: boss@corp.example"),
+      OWNER,
+    );
+    const suggestion = suggestMatch(identity);
+    expect(suggestion.enforcement).toBe("sifter");
+    expect(suggestion.criteria).toEqual({
+      from: ["promo@spam.example"],
+      header: { name: "X-Original-From", value: "boss@corp.example" },
+    });
   });
 });
