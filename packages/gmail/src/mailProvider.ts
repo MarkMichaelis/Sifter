@@ -32,19 +32,27 @@ export interface MailProvider {
   /** Applies a rule's actions to existing messages (labels by name, created when missing). */
   applyActions(ids: readonly string[], actions: Actions): Promise<void>;
 
-  /** Moves messages to Trash, one by one; never deletes permanently. */
+  /** Moves messages to Trash; never deletes permanently. A message already gone counts as trashed. */
   trash(ids: readonly string[]): Promise<void>;
 
-  /** Creates a filter from validated criteria and actions; returns its ID. */
+  /**
+   * Creates a filter from validated criteria and actions; returns its ID.
+   * Creating one identical to an existing filter returns that filter's ID, so
+   * a retried apply is safe. Gmail allows only one added label per filter.
+   */
   createFilter(criteria: Criteria, actions: Actions): Promise<string>;
 
   /** Deletes a filter; deleting one that no longer exists succeeds. */
   deleteFilter(id: string): Promise<void>;
 
-  /** Sends a message, threaded as a reply when `inReplyTo` and `threadId` are given. */
+  /**
+   * Sends a message, threaded as a reply when `inReplyTo` and `threadId` are
+   * given. Never retried after a failure that might have sent it, so a caller
+   * checks the thread before sending again.
+   */
   send(message: OutgoingMessage): Promise<{ id: string; threadId: string }>;
 
-  /** Starts or renews push notifications for messages with any of the named labels. */
+  /** Starts or renews push notifications for messages with any of the named labels, which must exist. */
   watch(labelNames: readonly string[], topicName: string): Promise<{ historyId: string; expiration: number }>;
 }
 
@@ -76,7 +84,7 @@ export interface OutgoingMessage {
   inReplyTo?: string;
   /** The References chain of the message being replied to, which this message extends. */
   references?: readonly string[];
-  /** Extra headers, such as X-Sifter-Command. Names must be plain tokens and values single lines. */
+  /** Extra headers, such as X-Sifter-Command. Names must be X- headers and values single lines. */
   headers?: Readonly<Record<string, string>>;
 }
 
