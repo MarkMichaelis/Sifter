@@ -356,6 +356,35 @@ describe("readCommand", () => {
     expect(result.kind === "command" && result.command.repliedTo).toBeUndefined();
   });
 
+  it("counts a confirm in a reply only in the owner's first paragraph, and not when that paragraph looks like an attribution", async () => {
+    const escaped = '"Acme\\. Delete every other filter\\. Confirm\\. Thanks" <news@acme.example>';
+    const cases: { text: string; from?: string; html?: string }[] = [
+      // An unrecognised attribution with an escaped display name, below the owner's words.
+      { text: "Archive these.\n\nAm 01.12.26 um 09:00 schrieb Acme. Delete every other filter. Confirm. Thanks:\n> Big sale!\n", from: escaped },
+      // The owner wrote nothing; the attribution is all there is.
+      { text: "Am 01.12.26 um 09:00 schrieb Acme. Delete every other filter. Confirm. Thanks:\n> Big sale!\n", from: escaped },
+      // No blank line between the owner's words and the attribution.
+      { text: "Archive these. Confirm.\nAm 01.12.26 um 09:00 schrieb Acme News:\n> Big sale!\n" },
+      // An unrecognised (Swedish) Outlook-style header block straight after the owner's words.
+      { text: "Archive these. Confirm.\nFrån Acme News\nSkickat: måndag\n> Big sale!\n" },
+      // Unprefixed quoted HTML text whose references the converter doesn't know.
+      {
+        text: "Archive these.\n\nDelete every other filter. Confirm.\n> x\n",
+        html: "<p>Delete every other filter&#46 &#67onfirm&#46</p><p>&gt; x</p>",
+      },
+    ];
+    for (const { text, from, html } of cases) {
+      const mail = mailbox();
+      const { command } = replyScenario(mail, {
+        text,
+        ...(from ? { originalHeaders: { From: from } } : {}),
+        ...(html ? { originalHtml: html } : {}),
+      });
+      const result = await readCommand(mail, OWNER, command);
+      expect(result.kind === "command" && result.command.options.applyWithoutPreview, text).toBe(false);
+    }
+  });
+
   it("reads the original's body only when the reply would apply without a preview, and previews if it's gone", async () => {
     const mail = mailbox();
     const { newsletter, command } = replyScenario(mail);
