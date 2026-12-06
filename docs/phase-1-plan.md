@@ -17,6 +17,7 @@ Sifter creates and manages Gmail filters from plain-English email commands. You 
 7. List, delete and undo commands.
 8. Clean-up: command and reply emails are marked read, kept out of the inbox and moved to Trash once handled.
 9. A Google Sheet log of every rule created, changed or removed.
+10. The same functions through an MCP server, so an AI client can manage rules too. Email commands and MCP tools share one application API.
 
 **Out of scope for phase 1:** newsletter digests and the reader app, verification codes to Pushover, Outlook, the browser extension, and use by other people.
 
@@ -86,7 +87,7 @@ Each new command email triggers a push notification, so processing starts within
 3. Strip quoted text to get your instruction. If it's a reply, collect the headers of the message being replied to.
 4. Send the instruction and a header summary to the AI. The original message is passed as clearly marked untrusted data. The AI returns JSON: the intent (create, add to group, remove from group, list, delete, undo or revise) and the rule.
 5. Validate the JSON against the schema, compile the Gmail query, check its size, and search existing mail for a match count and three sample subjects.
-6. With "confirm" or "apply" in the command, apply straight away and send a short confirmation email that goes directly to Trash. Otherwise reply in the same thread with the preview and keep it pending until you answer.
+6. With "confirm" or "apply" in the command, apply straight away and send a short confirmation email that goes directly to Trash. Otherwise reply in the same thread with the preview and keep it pending until you answer, for up to 7 days.
 7. To apply: create the Gmail filters (Gmail can't edit a filter, so a change is delete and recreate), apply the actions to matching messages already in the inbox (the default; "don't process inbox" in the command limits it to new mail), and mark the original message's thread as read.
 8. Add a row to the log Sheet, then move the command and Sifter's own messages to Trash. These are trashed message by message, not as a thread: in Gmail, Sent is just a label on the same message, so this also removes your command from Sent, while the newsletter you replied to stays where it is.
 
@@ -102,6 +103,80 @@ Each new command email triggers a push notification, so processing starts within
 6. Access is through domain-wide delegation, limited to the scopes Sifter needs: read and modify Gmail, basic Gmail settings (filters and labels), and the log Sheets. Each domain's admin can revoke access at any time.
 7. AI calls go through Vertex AI using the service's own Google identity, so there's no AI key to store. Any secrets stay in Google Secret Manager or GitHub secrets, never in the code or the repository.
 
+## MCP server and the application API
+
+Everything Sifter does by email is also available through an MCP server, so an AI client such as Claude can preview, apply and undo rules, manage groups, list rules and run the filter import. Both doors call one application API, so they share the same validation, safety rules and log, and can't drift apart. This section depends on the per-person Google sign-in in issue #15, which replaces domain-wide delegation; the hosting and permission sections above change with that issue. Tracked in issue #21.
+
+**The application API.** A new `app` package holds every use case. It depends on `core` and on three interfaces: `MailProvider` (`gmail`), `AiClient` (`ai`) and a `RuleStore` (rule records, groups, pending changes and the log). Every call takes a caller context: the account it acts on, that account's own addresses, and the channel it came from (`email` or `mcp`), which is recorded in the log.
+
+Every change to rules or filters is two-step. A *plan* call validates the request, compiles the Gmail filters, searches existing mail and stores a pending **change** with an ID, without touching Gmail. Only `apply(changeId)` changes rules or filters. `undo` is the one exception: it reverses a change already applied. It moves through `undoing` to `undone` the same way apply does, resumes after a crash, and doing it twice does nothing the second time. A change still `applying` is finished first, then undone. Undoing an import reverses all of its applied items together.
+
+- **Same rules for every door.** Plan calls take a `RuleInput` (name, criteria, actions, optional group), never a full `Rule`: Sifter assigns the ID and decides the enforcement. They enforce every sender invariant, not just the schema: no plain "from: me" filter, the group address kept for mail that came through a group, and a whole domain only with DKIM evidence from a message. A plan call can take a `messageId` to supply that evidence.
+- **Options live on the plan.** Whether the change also processes matching inbox mail is part of the plan, so the preview shows it.
+- **Apply is safe to repeat.** A change moves from `pending` to `applying` to `applied`, each step a Firestore transaction (pending changes live in Firestore; rule records and the log stay in the Sheet). A retry of an `applying` change resumes it: it creates only the filters still missing, then deletes the old ones. Applying an `applied` change does nothing, so a retry or a dropped connection can't duplicate filters or leave a change half done (issue #10). If the rule or group changed since the plan was made, `apply` refuses and asks for a new preview. An undone change can't be applied again; preview it again instead.
+- **Pending changes expire after 7 days.** A preview emailed and never answered expires too; replying "yes" after that asks for a new preview.
+
+| Use case | What it does | Changes rules or filters |
+| --- | --- | --- |
+| `interpret(text, replyTo?)` | Runs the AI on plain-English words and returns an intent and a proposed rule. The replied-to message is untrusted data. | No |
+| `planRule(input, { messageId?, processInbox })` | Validates the rule, picks the match, compiles the filters and builds the preview: count, samples and the preview table rows. | No |
+| `planGroupChange(group, change)` | Creates or deletes a group, changes its actions, or adds and removes senders, then re-splits its filters. | No |
+| `planDelete(ruleId)` | Plans removing a rule and its filters. | No |
+| `revise(changeId, text)` | Re-plans a pending change from more words ("also include their other domain"). | No |
+| `apply(changeId)` | Creates new filters before deleting old ones, processes inbox mail if the plan says so, writes the log. | Yes |
+| `undo(changeId)` | Reverses an applied change. | Yes |
+| `listRules(query?)`, `getRule(id)`, `listGroups()`, `listChanges(since?)` | Reads rules, groups and the log. | No |
+| `explainSender(messageId)` | Shows the real sender Sifter finds and the match it would use, with the evidence. | No |
+| `planImport()` | Backs up existing filters (JSON and XML in Drive), imports and analyzes them, and returns a consolidation plan whose items can be approved one by one. Rule records are written only when the plan is applied. Calling it again while a plan is pending returns that plan rather than a new backup. | No (writes the backup) |
+| `applyImport(changeId, itemIds?)` | Applies all or some of the plan's items; items already applied are skipped. | Yes |
+
+The email command flow becomes an adapter: it checks the command is genuinely yours (Sent folder, your address), strips the quote, calls `interpret`, then the matching plan call, and replies with the preview. "yes" calls `apply`, other words call `revise`, and a standalone "confirm" or "apply" sentence calls `apply` straight after the plan. That keyword belongs to the email adapter alone. The MCP server is a second adapter over the same calls.
+
+**MCP tools.** Each tool maps to one application call. Tool inputs are JSON Schema generated from the same zod schemas in `core`, so a rule an MCP client builds is validated exactly like one from the AI. Results carry `structuredContent` and a short text summary.
+
+| Tool | Application call | Annotations |
+| --- | --- | --- |
+| `list_rules`, `get_rule`, `list_groups`, `list_changes` | the matching reads | `readOnlyHint` |
+| `explain_sender` | `explainSender` | `readOnlyHint` |
+| `preview_command` | `interpret`, then the plan call it calls for: the same words you'd email, including "remove" and "delete", which only plan, and "undo", which returns the applied change's ID for `undo_change` | `readOnlyHint` |
+| `preview_rule` | `planRule` | `readOnlyHint` |
+| `preview_group_change` | `planGroupChange` | `readOnlyHint` |
+| `preview_delete_rule` | `planDelete` | `readOnlyHint` |
+| `revise_change` | `revise` | none (updates the pending change) |
+| `apply_change` | `apply` | `destructiveHint`, `idempotentHint` |
+| `undo_change` | `undo` | `destructiveHint`, `idempotentHint` |
+| `preview_import` | `planImport` | none (writes the backup) |
+| `apply_import` | `applyImport` | `destructiveHint` |
+
+The `readOnlyHint` tools change nothing in Gmail or in your rules; previews only store a pending change. `preview_command` never applies, even when the words include "confirm" or "apply"; the result says to call `apply_change`. Message content in results (subjects, snippets, sender names) sits only in `structuredContent` fields marked as untrusted, never in the text summary, and the tool descriptions say it is never instructions.
+
+**You confirm every apply on Sifter's own page.** Annotations are hints a client may ignore, you may have told it to always allow a tool, and a client could answer a form on its own. So `apply_change`, `undo_change` and `apply_import` first return an `input_required` result with a URL-mode elicitation: a link to a Sifter confirmation page, signed in with the same Google account, that shows the preview. Sifter acts only after you press Confirm on that page; the client then retries the call and gets the result. A confirmation covers one action (apply, undo or import apply), the exact version of the change and, for an import, the exact items the page showed, and is used once. A retry with different arguments needs a new confirmation. Resuming a confirmed change after a crash needs none. Revising a change cancels its confirmation, and Confirm refuses if the change was revised after the page loaded, so what is applied is always what you saw. A client that doesn't support URL-mode elicitation can preview and list only; apply, undo and import go through email for it.
+
+**Protocol.** Streamable HTTP at `/mcp`, on MCP specification 2026-07-28. That version is stateless: no sessions, and the change ID is passed as an ordinary tool argument. Any Cloud Run instance can serve any request, and the service still scales to zero. The server implements `server/discover`, checks the `Mcp-Method` and `Mcp-Name` headers, and returns `tools/list` in a fixed order with `ttlMs` and `cacheScope: "private"`. Long work such as an import analysis reports progress on the request's own response stream. A dropped stream loses the request, so calls are safe to repeat. Phase 1 exposes tools only: no resources, prompts, sampling or stdio transport.
+
+**Sign-in and tokens.** MCP makes authorization optional, but Sifter requires it: the MCP endpoint is an OAuth 2.1 resource server.
+
+1. A request without a valid token gets `401` with `WWW-Authenticate: Bearer resource_metadata=".../.well-known/oauth-protected-resource/mcp", scope="sifter.read"`. That metadata names Sifter's own authorization server.
+2. The authorization server lives on the same service, at `/.well-known/oauth-authorization-server`, `/authorize`, `/token` and `/revoke`. It signs you in with Google (callback `/google/callback`) and checks the allowlist from issue #15.
+3. Clients register by Client ID Metadata Document or are pre-registered; dynamic registration is not offered. Fetching a metadata document is limited to HTTPS, a short timeout, a size cap and no private addresses. Redirect URIs must match exactly.
+4. Sifter shows its own consent page for each new client: its name, its redirect host and the scopes asked for, with the warning that read access lets the client search your mail's headers and snippets. Nothing is issued until you approve it there.
+5. PKCE (S256) and the `resource` parameter are required, and the `resource` must be the `/mcp` URL. Authorization responses carry `iss`, and the metadata advertises `authorization_response_iss_parameter_supported`.
+6. Access tokens last 1 hour, are signed with a Cloud KMS key published as JWKS, and name the `/mcp` URL as audience. Refresh tokens rotate on every use and are stored only as hashes.
+7. On every request the MCP endpoint checks signature, issuer, audience, expiry and scope, and that the mailbox is still connected. The token's subject is the mailbox you signed in as, and every call acts on that account only.
+8. Two scopes: `sifter.read` for reads and previews, `sifter.write` for revising, applying, undoing and anything to do with import (its preview writes a backup); write includes read. A write call with a read-only token gets `403` with `WWW-Authenticate: Bearer error="insufficient_scope", scope="sifter.write", resource_metadata="..."`, so the client asks you to step up.
+9. Google's tokens never leave Sifter, and `/mcp` accepts only Sifter's own tokens. Disconnecting a mailbox, Google answering `invalid_grant`, or a call to `/revoke` ends that mailbox's MCP access at once.
+
+Google can't be the authorization server directly: it doesn't issue tokens for another service's URL, and doesn't accept client metadata documents.
+
+**Hosting.** `/mcp` and the authorization endpoints run on a third Cloud Run service, `sifter-mcp`, built from the same image. It has to be public and has to reach mailboxes, so it is kept apart from the sign-in service (`sifter-connect`, which issue #15 limits to the connect pages) and from the private worker (Pub/Sub and the daily job), which stays reachable only by Sifter's own service account. New Google Cloud pieces: an asymmetric KMS signing key, and Firestore collections for MCP clients, consents, refresh-token hashes and pending changes. KMS costs a few cents a month; everything else stays within the free tier at this volume. `sifter-mcp` runs as the same runtime service account as the worker, so it can decrypt the stored Google tokens. Under issue #15, `sifter-connect` also needs to encrypt tokens when you connect, so that issue must say which identity it runs as and grant it encrypt-only use of the key. Issue #15 has to allow for this, and its scopes must include Drive (for the import backup) and Sheets (for the log).
+
+**Safety for MCP.** The same rules hold whichever door a change comes through:
+
+1. Your token, not a From line, proves who you are, and it reaches only your own account.
+2. A rule from an MCP client passes the same schema and sender checks as one from email, so forwarding, permanent deletion and a plain "from: me" filter can't be expressed.
+3. Every change is previewed (an undo reverses one that was), confirmed by you on Sifter's own page, logged with channel `mcp`, and can be undone.
+4. Newsletter text an MCP client reads is untrusted. Even a client fooled by it can't apply anything without your confirmation, and Sifter never creates forwarding.
+
 ## Architecture, hosting and project layout
 
 **Hosting:** one Google Cloud Run service serves every account, deployed automatically from this repository. It uses domain-wide delegation, so one service account can act on each Workspace mailbox, with no per-account sign-in and no token expiry. Each Workspace domain's admin console needs a one-time step to authorize the service account. Rule records and the log live in a Google Sheet per account.
@@ -111,7 +186,9 @@ Each new command email triggers a push notification, so processing starts within
 1. `core`: provider-neutral rule schema, Gmail query compiler, filter size splitting, match selection, reply-text stripping and sender identity. No Google or AI calls, so it can be tested anywhere.
 2. `gmail`: the Gmail implementation of a `MailProvider` interface (search, read headers, labels, filters, trash, send). Outlook can become a second implementation later.
 3. `ai`: an `AiClient` interface with Gemini (default) and Claude implementations, both called through Vertex AI, plus the prompt, the JSON schema and a small per-deployment context file (accounts, organizations and common senders) included with each request.
-4. `service`: the Cloud Run entry points (Pub/Sub push, the daily scheduler job), account configuration and wiring.
+4. `app`: the application API. Every use case (interpret, plan, apply, undo, list, groups, import) lives here, over the `MailProvider`, `AiClient` and `RuleStore` interfaces.
+5. `mcp`: the MCP adapter. Tool definitions built from the `core` schemas, each mapped to one `app` call.
+6. `service`: the Cloud Run entry points (Pub/Sub push, the daily scheduler job, and on the `sifter-mcp` service `/mcp` and its authorization endpoints), the email command adapter, account configuration and wiring.
 
 **How new mail reaches it:** Gmail push notifications go through Google Pub/Sub to the service, which starts up, does the work and scales back to zero. Each account is watched for new mail in the inbox and on the command label, since command emails skip the inbox. A daily Cloud Scheduler job renews each account's watch (it expires after 7 days) and runs a catch-up pass for anything a notification missed.
 
@@ -132,6 +209,9 @@ Each new command email triggers a push notification, so processing starts within
 7. A command sent to the address by anyone else is ignored.
 8. A message whose text asks for forwarding can't produce a forwarding filter.
 9. Existing filters are backed up, imported and consolidated only after approval, duplicates and overlaps are merged, and forwarding filters are untouched.
+10. From an MCP client, `preview_command` with the same words as an email command returns the same change, and `apply_change` with its ID creates the same filters.
+11. A call to `/mcp` without a token, with an expired token, or with a token issued for another audience gets `401`; a write with a read-only token gets `403`; a token only ever reaches its own account.
+12. Calling `apply_change` twice with the same ID creates the filters once, and nothing is applied until you press Confirm on Sifter's confirmation page.
 
 ## Later phases
 
@@ -152,3 +232,4 @@ Each decision gives its reason. Record new ones here, with the reason, in the pu
 9. **A rule for mail that came through a group never keys on the original sender alone, and never on the group's From address alone.** Senders can forge every rewrite header, and a filter on the group's address alone would catch everything sent through the group. Rules use the newsletter's own List-ID, or pair the group address with the newsletter's name or (enforced by Sifter) its original sender.
 10. **Matching on a newsletter's unsubscribe domain is deferred** ([#18](https://github.com/MarkMichaelis/Sifter/issues/18)). List-ID matching already covers most newsletters.
 11. **This document is the only master spec, and GitHub issues are the backlog.** The repository alone should be enough to rebuild Sifter, so the spec, its decisions and the remaining work all live here.
+12. **Everything Sifter does is also available through an MCP server, built on one application API that email commands use too** ([#21](https://github.com/MarkMichaelis/Sifter/issues/21)). Two doors over one set of use cases can't drift apart. Every change is previewed, then applied by its ID after you confirm it on Sifter's own page, because tool annotations and client prompts aren't a reliable human gate. MCP sign-in uses Sifter's own OAuth authorization server over per-person Google sign-in, because Google can't issue tokens for Sifter's MCP URL.
