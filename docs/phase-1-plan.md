@@ -39,7 +39,7 @@ Everything happens by email to the command address (`you+sift@yourdomain.com` or
 
 **Example preview:** "This matches 23 messages, for example: 'Your March invoice', 'Invoice 4471 is ready', 'Payment received'. Filter: `list:billing.acme.example` → label Receipts, skip inbox. Reply 'yes' to apply."
 
-**Preview table:** the preview shows a table of the matching emails, one row per message: date received, the real sender (and the From address when it differs), the To address it arrived at, the subject, the mailing-list ID if any, and where the message is now (inbox or label, read or unread). When a rule matches on words in the message, each row also shows a short snippet with a few words on each side of the match and the matched words highlighted, so it's clear why it matched. Large matches show the 20 most recent rows plus the total count.
+**Preview table:** the preview shows a table of the matching emails, one row per message: date received, the real sender (and the From address when it differs), the To address it arrived at, the subject, the mailing-list ID if any, and where the message is now (inbox or label, read or unread). When a rule matches on words in the message, each row also shows a short snippet with a few words on each side of the match and the matched words highlighted, so it's clear why it matched. Any other criterion the rule uses gets its own column, showing that message's value for it: for example size, attachment names, the delivered-to address, Cc, Gmail category or a matched header. Criteria the rule doesn't use aren't shown. Large matches show the 20 most recent rows plus the total count.
 
 ## Rule model and how matches are chosen
 
