@@ -8,13 +8,14 @@ Nothing here is tied to particular domains: the accounts Sifter manages are conf
 
 | Resource | Purpose |
 | --- | --- |
-| Cloud Run service `sifter` | The service. Private: only Sifter's own service account can call it. Scales to zero when idle. |
-| Service account `sifter-runtime` | What the service runs as. Acts on each Workspace mailbox through domain-wide delegation, signing its own tokens, so no key file ever exists. |
-| Service account `sifter-deploy` | What GitHub Actions deploys as. Can push images and deploy the service, nothing else. |
-| Workload Identity Federation pool `github` | Lets only this GitHub repository's workflows act as `sifter-deploy`, without a stored key. |
-| Artifact Registry repository `sifter` | Holds the service's container images. |
-| Pub/Sub topic `sifter-gmail` and push subscription `sifter-gmail-push` | Gmail publishes new-mail notifications to the topic; the subscription delivers them to the service within seconds. |
-| Cloud Scheduler job `sifter-daily` | Calls the service once a day to renew each mailbox's Gmail watch (watches expire after 7 days) and catch up on anything missed. |
+| Cloud Run service `sifter` | The service. Private: only the `sifter-invoker` account can call it. Scales to zero when idle. |
+| Service account `sifter-runtime` | What the service runs as. Acts on Workspace mailboxes through domain-wide delegation, signing its own tokens, so no key file ever exists. Nothing else runs as it. |
+| Service account `sifter-invoker` | What Pub/Sub and Cloud Scheduler use to call the service. It can call the service and nothing else. |
+| Service account `sifter-deploy` | What GitHub Actions deploys as. It can deploy new revisions of Cloud Run services and push images to Sifter's image repository. It can't change who may call a service. |
+| Workload Identity Federation pool `github` | Lets only workflows running on the `main` branch of this GitHub repository (pinned by its numeric ID) act as `sifter-deploy`, without a stored key. |
+| Artifact Registry repository `sifter` | Holds the service's container images. Keeps the 10 newest and deletes images older than 30 days. |
+| Pub/Sub topic `sifter-gmail` and push subscription `sifter-gmail-push` | Gmail publishes new-mail notifications to the topic; the subscription delivers them to the service within seconds. Failed deliveries are retried with back-off for up to a day. |
+| Cloud Scheduler job `sifter-daily` | Calls the service once a day to renew each mailbox's Gmail watch (watches expire after 7 days) and catch up on anything missed. Retried up to 5 times if it fails. |
 
 At personal volume all of this stays within Google Cloud's free tiers. A billing account must still be linked, so setting a small budget alert is a good idea.
 
@@ -52,7 +53,7 @@ These are identifiers, not secrets. Until they exist, the Deploy workflow skips 
 
 ## 4. Deploy
 
-Run the **Deploy** workflow from the repository's **Actions** tab (or merge anything to `main`). It builds the container, pushes it to Artifact Registry and deploys it to Cloud Run.
+Run the **Deploy** workflow from the repository's **Actions** tab on the `main` branch (or merge anything to `main`). Deploys only work from `main`; Google Cloud rejects any other branch. It builds the container, pushes it to Artifact Registry and deploys it to Cloud Run.
 
 ## 5. Connect notifications, the daily job and the accounts
 
@@ -75,7 +76,7 @@ Each Workspace domain's admin does this once, in the [Admin console](https://adm
 4. Enter these OAuth scopes, comma-separated:
 
    ```
-   https://www.googleapis.com/auth/gmail.modify,https://www.googleapis.com/auth/gmail.settings.basic,https://www.googleapis.com/auth/spreadsheets,https://www.googleapis.com/auth/drive.file
+   https://www.googleapis.com/auth/gmail.modify,https://www.googleapis.com/auth/gmail.settings.basic,https://www.googleapis.com/auth/drive.file
    ```
 
 5. Click **Authorize**.
@@ -83,9 +84,10 @@ Each Workspace domain's admin does this once, in the [Admin console](https://adm
 | Scope | Why Sifter needs it |
 | --- | --- |
 | `gmail.modify` | Read headers, apply labels, archive, mark read, move to Trash, and send previews and confirmations. Can't permanently delete. |
-| `gmail.settings.basic` | Create, list and delete filters and labels. Can't set up forwarding. |
-| `spreadsheets` | Write the rule log Sheet. |
-| `drive.file` | Save filter backups, only in files Sifter itself creates. |
+| `gmail.settings.basic` | Create, list and delete filters and labels. Google also allows this scope to create a filter that forwards to an address already verified for forwarding; Sifter's code can't express forwarding at all, and that, not the scope, is the guarantee. |
+| `drive.file` | Create and update the rule log Sheet and the filter backups, limited to files Sifter itself creates. |
+
+> **What domain-wide delegation covers.** Authorizing the client ID lets Sifter's runtime account act on **every mailbox in that domain**, not only the accounts listed in step 5. Sifter's code only touches the configured accounts, but the permission itself is domain-wide. That is fine for a domain where you are the only user. For a domain with other people's mailboxes, weigh it first: the alternative is per-user sign-in (OAuth consent with refresh tokens kept in Secret Manager), which limits access to the mailboxes that signed in.
 
 The admin can remove the entry at any time to cut off Sifter's access to that domain.
 
@@ -93,7 +95,7 @@ The admin can remove the entry at any time to cut off Sifter's access to that do
 
 ```sh
 URL=$(gcloud run services describe sifter --region us-west1 --format 'value(status.url)')
-curl -H "Authorization: Bearer $(gcloud auth print-identity-token)" "$URL/healthz"
+curl -H "Authorization: Bearer $(gcloud auth print-identity-token)" "$URL/health"
 ```
 
 A healthy service answers with `{"status":"ok",...}` and the number of configured accounts. Logs are under **Cloud Run → sifter → Logs**.
