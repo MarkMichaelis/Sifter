@@ -35,7 +35,7 @@ Invariants agents must preserve:
 - Every pull request that changes behavior (what Sifter matches, accepts, applies, previews or refuses) updates `docs/phase-1-plan.md` in the same pull request.
 - A new or changed decision goes in the spec's **Decisions** list, with its reason, in the pull request that makes it.
 - GitHub issues are the backlog. Each feature not yet built has an issue labeled `enhancement` that links the spec section it builds; defects are labeled `bug`. A feature issue closes only when its pull request ships the code and updates the spec (`Closes #<n>`).
-- The repository is public: never put personal names, addresses, account names or domains in the spec or in issues.
+- The repository is public: never put personal names, email addresses, mailbox account names or mail domains in the spec or in issues. Links to this repository's own GitHub pages are fine.
 
 ## Tech Stack
 
