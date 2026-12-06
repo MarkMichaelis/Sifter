@@ -77,7 +77,15 @@ export function identifySender(headers: HeaderMap, owner: OwnerIdentity): Sender
   const to = allHeaders(headers, "To").flatMap((value) => parseAddressList(value).map((a) => a.address));
   const looksRewritten = viaName !== undefined || originalFrom !== undefined || originalSender !== undefined;
   for (const address of deliveredTo) ownerAddresses.add(canonicalAddress(address));
-  if (looksRewritten) for (const address of to) ownerAddresses.add(canonicalAddress(address));
+  if (looksRewritten) {
+    for (const address of to) ownerAddresses.add(canonicalAddress(address));
+    // A "'X' via Group" name, or an original sender that differs from From, means
+    // From is the group's own address whatever To says.
+    const differsFromOriginal = [originalFrom, originalSender].some(
+      (original) => original !== undefined && from !== undefined && canonicalAddress(original.address) !== canonicalAddress(from.address),
+    );
+    if (from && (viaName !== undefined || differsFromOriginal)) ownerAddresses.add(canonicalAddress(from.address));
+  }
   const appearsFromOwner = isOwner(from?.address);
 
   const candidates: Array<[IdentitySource, MailAddress | undefined]> = [
@@ -107,7 +115,7 @@ export function identifySender(headers: HeaderMap, owner: OwnerIdentity): Sender
     ...new Set(
       receivingResults
         .split(";")
-        .filter((part) => /\bdkim=pass\b/i.test(part))
+        .filter((part) => /^\s*dkim=pass\b/i.test(part))
         .flatMap((part) => [...part.matchAll(/header\.[di]=@?([A-Za-z0-9.-]+)/g)].map((m) => (m[1] ?? "").toLowerCase())),
     ),
   ].filter((d) => d && !isOwnerDomain(d));

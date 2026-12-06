@@ -75,7 +75,7 @@ describe("finding 9: confirm and apply", () => {
   it.each(["Archive these. Confirm.", "Archive these\nconfirm", "Label these Receipts. Apply!", "Archive these. Please confirm."])(
     "skips the preview for a standalone instruction %j",
     (text) => {
-      expect(readCommandOptions(text).applyWithoutPreview).toBe(true);
+      expect(readCommandOptions(text, { quoteRemoved: true }).applyWithoutPreview).toBe(true);
     },
   );
 
@@ -221,5 +221,42 @@ describe("finding 15: action combinations and reserved labels", () => {
 
   it("drops a forward field even when it is present in the input", () => {
     expect(Actions.safeParse({ skipInbox: true, forward: "x@evil.example" }).success).toBe(false);
+  });
+});
+
+describe("re-review: remaining items", () => {
+  it("finding 7: recognizes a group rewrite even when To is the newsletter's list address", () => {
+    const identity = identifySender(
+      headers(
+        "From: \"'Some Newsletter' via Other Group\" <othergroup@example.org>",
+        "To: subscribers@newsletter.example",
+        "Delivered-To: user@example.com",
+        "List-ID: <othergroup.example.org>",
+        "X-Original-From: Some Newsletter <news@newsletter.example>",
+      ),
+      OWNER,
+    );
+    expect(identity.appearsFromOwner).toBe(true);
+    expect(identity.listId).toBeUndefined();
+    expect(suggestMatch(identity).criteria).toEqual({ from: ["othergroup@example.org"], hasWords: '"Some Newsletter"' });
+  });
+
+  it("N1: fails closed by default when the quoted text wasn't found", () => {
+    const { text } = extractCommand("Archive these\n\nBegin forwarded message:\nApply\nApply now!");
+    expect(readCommandOptions(text).applyWithoutPreview).toBe(false);
+    expect(readCommandOptions("Archive these. Confirm.").applyWithoutPreview).toBe(false);
+    expect(readCommandOptions("Archive these. Confirm.", { quoteRemoved: true }).applyWithoutPreview).toBe(true);
+  });
+
+  it("N1: 'apply now' is a call to action, not a confirmation", () => {
+    expect(readCommandOptions("Apply now", { quoteRemoved: true }).applyWithoutPreview).toBe(false);
+  });
+
+  it("dkim=pass only counts as the clause's result", () => {
+    const identity = identifySender(
+      headers("From: Bank <alerts@bank.example>", "Authentication-Results: mx.example.com; dkim=fail (dkim=pass) header.i=@bank.example"),
+      OWNER,
+    );
+    expect(identity.signingDomains).toEqual([]);
   });
 });
