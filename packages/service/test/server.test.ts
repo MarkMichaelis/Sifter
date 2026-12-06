@@ -47,7 +47,7 @@ describe("service endpoints", () => {
   });
 
   it("reports health", async () => {
-    const res = await fetch(`${base}/healthz`);
+    const res = await fetch(`${base}/health`);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ status: "ok", version: "test", accounts: 1 });
   });
@@ -58,7 +58,7 @@ describe("service endpoints", () => {
       body: pushBody({ emailAddress: "User@Example.com", historyId: "99" }),
     });
     expect(res.status).toBe(204);
-    expect(received).toEqual([{ emailAddress: "User@Example.com", historyId: "99" }]);
+    expect(received).toEqual([{ emailAddress: "user@example.com", historyId: "99" }]);
   });
 
   it("acknowledges but ignores unknown accounts and malformed messages", async () => {
@@ -94,7 +94,16 @@ describe("service endpoints", () => {
     await new Promise((resolve) => failing.close(resolve));
   });
 
-  it("returns 404 for anything else", async () => {
+  it("acknowledges an oversized body instead of making Pub/Sub retry it forever", async () => {
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const res = await fetch(`${base}/pubsub/gmail`, { method: "POST", body: "x".repeat(70 * 1024) });
+    stdout.mockRestore();
+    expect(res.status).toBe(204);
+    expect(received).toEqual([]);
+  });
+
+  it("returns 404 for anything else, including the old /healthz path", async () => {
+    expect((await fetch(`${base}/healthz`)).status).toBe(404);
     expect((await fetch(`${base}/`)).status).toBe(404);
   });
 });

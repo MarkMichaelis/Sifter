@@ -13,7 +13,7 @@ import { createServer as createHttpServer, type IncomingMessage, type Server, ty
 export interface ServiceConfig {
   /** Workspace mailboxes Sifter manages, lower-cased. */
   accounts: readonly string[];
-  /** Build identifier reported by /healthz. */
+  /** Build identifier reported by /health. */
   version: string;
 }
 
@@ -44,14 +44,16 @@ export function createServer(config: ServiceConfig, handlers: ServiceHandlers): 
   return createHttpServer(async (req, res) => {
     try {
       const path = new URL(req.url ?? "/", "http://localhost").pathname;
-      if (req.method === "GET" && path === "/healthz") {
+      // Not /healthz: Cloud Run reserves some paths ending in "z" on run.app URLs.
+      if (req.method === "GET" && path === "/health") {
         return send(res, 200, { status: "ok", version: config.version, accounts: accounts.size });
       }
       if (req.method === "POST" && path === "/pubsub/gmail") {
-        const notification = parsePushNotification(await readBody(req));
+        const body = await readBody(req);
+        const notification = body === undefined ? undefined : parsePushNotification(body);
         if (!notification) {
           // Acknowledge malformed messages so Pub/Sub doesn't redeliver them forever.
-          log("WARNING", "Ignored a malformed Pub/Sub push message.");
+          log("WARNING", "Ignored a malformed or oversized Pub/Sub push message.");
           return send(res, 204);
         }
         if (!accounts.has(notification.emailAddress.toLowerCase())) {
@@ -60,7 +62,7 @@ export function createServer(config: ServiceConfig, handlers: ServiceHandlers): 
           });
           return send(res, 204);
         }
-        await handlers.onGmailNotification(notification);
+        await handlers.onGmailNotification({ ...notification, emailAddress: notification.emailAddress.toLowerCase() });
         return send(res, 204);
       }
       if (req.method === "POST" && path === "/jobs/daily") {
@@ -70,7 +72,7 @@ export function createServer(config: ServiceConfig, handlers: ServiceHandlers): 
       return send(res, 404, { error: "Not found" });
     } catch (error) {
       log("ERROR", "Request failed.", { error: error instanceof Error ? error.message : String(error) });
-      // A 5xx makes Pub/Sub and Cloud Scheduler retry, which is what we want for real failures.
+      // A 5xx makes Pub/Sub (and Cloud Scheduler, as configured by the setup script) retry.
       return send(res, 500, { error: "Internal error" });
     }
   });
@@ -97,20 +99,22 @@ export function parsePushNotification(body: string): GmailNotification | undefin
   }
 }
 
-function readBody(req: IncomingMessage): Promise<string> {
+/** Reads the request body, or returns undefined when it is larger than the limit. */
+function readBody(req: IncomingMessage): Promise<string | undefined> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
+    let tooLarge = false;
     req.on("data", (chunk: Buffer) => {
       size += chunk.length;
       if (size > MAX_BODY_BYTES) {
-        reject(new Error("Request body too large."));
-        req.destroy();
+        tooLarge = true;
+        chunks.length = 0;
         return;
       }
-      chunks.push(chunk);
+      if (!tooLarge) chunks.push(chunk);
     });
-    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("end", () => resolve(tooLarge ? undefined : Buffer.concat(chunks).toString("utf8")));
     req.on("error", reject);
   });
 }

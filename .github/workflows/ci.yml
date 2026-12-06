@@ -33,6 +33,6 @@ jobs:
         run: docker build -t sifter-service .
       - name: Smoke-test the container
         run: |
-          docker run -d --rm -p 8080:8080 -e SIFTER_ACCOUNTS=user@example.com --name sifter sifter-service
-          for i in $(seq 1 20); do curl -fsS localhost:8080/healthz && exit 0; sleep 1; done
+          docker run -d -p 8080:8080 -e SIFTER_ACCOUNTS=user@example.com --name sifter sifter-service
+          for i in $(seq 1 20); do curl -fsS localhost:8080/health && exit 0; sleep 1; done
           docker logs sifter; exit 1

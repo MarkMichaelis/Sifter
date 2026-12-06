@@ -18,7 +18,8 @@ permissions:
 
 jobs:
   deploy:
-    if: ${{ vars.GCP_PROJECT_ID != '' }}
+    # Google Cloud only trusts workflows on main (see infra/Setup-GoogleCloud.ps1).
+    if: ${{ vars.GCP_PROJECT_ID != '' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     env:
       IMAGE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/sifter/service:${{ github.sha }}
@@ -44,9 +45,10 @@ jobs:
           service: sifter
           region: ${{ vars.GCP_REGION }}
           image: ${{ env.IMAGE }}
+          # The service stays private: new services don't allow unauthenticated
+          # calls, and the deploy account can't change who may call it.
           flags: >-
             --service-account=${{ vars.GCP_RUNTIME_SA }}
-            --no-allow-unauthenticated
             --min-instances=0
             --max-instances=2
             --memory=512Mi
