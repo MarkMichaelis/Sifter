@@ -436,6 +436,23 @@ describe("readCommand", () => {
     }
   });
 
+  it("always previews when any header of the original, such as Mail-Reply-To, points replies at the command address", async () => {
+    const cases: Record<string, string>[] = [
+      { "Mail-Reply-To": "user+sift@example.com" },
+      { "Mail-Followup-To": "user+sifter@example.com" },
+      { "List-Post": "<mailto:user+sift@example.com>" },
+    ];
+    for (const originalHeaders of cases) {
+      const mail = mailbox();
+      const { command } = replyScenario(mail, {
+        originalHeaders,
+        text: "Confirmed.\n\nOn Mon, 1 Dec 2026 at 09:00, Acme News <news@acme.example> wrote:\n> Big sale!\n",
+      });
+      const result = await readCommand(mail, OWNER, command);
+      expect(result.kind === "command" && result.command.options.applyWithoutPreview, JSON.stringify(originalHeaders)).toBe(false);
+    }
+  });
+
   it("finds the sender's address in a kept line even when the From header doesn't parse", async () => {
     const mail = mailbox();
     const { command } = replyScenario(mail, {
