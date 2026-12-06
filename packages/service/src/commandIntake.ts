@@ -245,25 +245,25 @@ async function ownWordsOnly(
   if (firstParagraph.split("\n").some((line) => looksAddedByClient(line))) return false;
   // An unrecognised header block further down means quoted text was kept.
   if (text.split("\n").some((line) => looksAddedByClient(line, { allowAddress: true }))) return false;
-  const originalHeaders = headersFromList(original.headers);
-  // Checked on the raw value as well, so a form the parser can't read
-  // ("Group: a@b;", a quoted local part, a trailing dot) can't hide it.
-  const pointsAtCommand = ["Reply-To", "To", "Cc", "From", "Sender"].some((name) =>
-    allHeaders(originalHeaders, name).some(
-      (value) =>
-        parseAddressList(value).some((a) => isCommandAddress(a.address, owner)) ||
-        rawAddresses(value).some((a) => isCommandAddress(a, owner) || /\+sift(er)?@/.test(a)),
-    ),
-  );
-  if (pointsAtCommand) return false;
-  let renderings: string[];
+  let full: MailMessage;
   try {
-    const full = await mail.getMessage(original.id, { body: true });
-    renderings = [...(full.texts ?? [full.text ?? ""]), firstHeader(originalHeaders, "Subject") ?? ""];
+    full = await mail.getMessage(original.id, { body: true });
   } catch (error) {
     if (error instanceof GmailApiError && error.status === 404) return false;
     throw error;
   }
+  const originalHeaders = headersFromList(full.headers.length ? full.headers : original.headers);
+  // Every header is checked, not just Reply-To/To/Cc/From/Sender: clients
+  // also reply to Mail-Reply-To, Mail-Followup-To or List-Post. The raw value
+  // is scanned too, so a form the parser can't read ("Group: a@b;", a quoted
+  // local part, a trailing dot) can't hide the command address.
+  const pointsAtCommand = [...full.headers, ...original.headers].some(
+    ({ value }) =>
+      parseAddressList(value).some((a) => isCommandAddress(a.address, owner)) ||
+      rawAddresses(value.replace(/mailto:/gi, " ")).some((a) => isCommandAddress(a, owner) || /\+sift(er)?@/.test(a)),
+  );
+  if (pointsAtCommand) return false;
+  const renderings = [...(full.texts ?? [full.text ?? ""]), firstHeader(originalHeaders, "Subject") ?? ""];
   // The sender also controls its address headers, whose display names a
   // client writes into the attribution line above the quote.
   const addressHeaders = ["From", "Sender", "Reply-To", "To", "Cc"].flatMap((name) => allHeaders(originalHeaders, name));
