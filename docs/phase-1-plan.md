@@ -8,7 +8,7 @@ Sifter creates and manages Gmail filters from plain-English email commands. You 
 
 1. Commands sent by email to `+sift` or `+sifter`, from the Gmail app on any device.
 2. AI turns your words into a structured rule; ordinary code (not the AI) builds and deploys the Gmail filter.
-3. A preview with a match count by default, skipped when the command includes "confirm", "apply" or "skip".
+3. A preview with a match count by default, skipped when the command includes "confirm" or "apply".
 4. Grouped rules such as "Auto-archive": one rule, many senders, automatically split into several Gmail filters to stay under the size limit.
 5. Matching on the real sender (List-ID and other headers), including newsletters that appear to come from your own address.
 6. Rules Sifter enforces itself when a Gmail filter can't express them.
@@ -51,6 +51,8 @@ Everything happens by email to the command address (`you+sift@yourdomain.com` or
 
 **Groups:** a group such as "Auto-archive" holds one set of actions and a list of senders. Sifter compiles the list into as many Gmail filters as needed, each kept under about 1,200 characters (Gmail's practical limit is about 1,500), and rebuilds them when a sender is added or removed.
 
+A group entry with extra conditions, such as "archive mail from this address only when the subject mentions invoice", can't be folded into the group's sender list without losing the condition. It becomes its own filter with the group's actions, still tagged as part of the group so it appears when you list the group.
+
 **How the match is chosen,** first that applies:
 
 1. Anything you state explicitly ("only from this address", "subject mentions invoice") wins.
@@ -58,7 +60,7 @@ Everything happens by email to the command address (`you+sift@yourdomain.com` or
 3. The sender is an automated address (noreply, notifications and similar): match the sender's domain.
 4. Otherwise: match the exact sender address.
 
-**Mail that appears to be from you:** Sifter works out the real sender from List-ID, Sender, Return-Path, List-Unsubscribe and related headers. It uses the List-ID when there is one. Otherwise it matches your address plus a distinctive term, such as the newsletter's name or its unsubscribe domain. If neither is reliable, the rule is enforced by Sifter itself. It never creates a plain "from: me" filter.
+**Mail that appears to be from you:** Sifter works out the real sender from List-ID, Sender, Return-Path, List-Unsubscribe and related headers. It uses the List-ID when there is one. Otherwise it matches your address plus a distinctive term, such as the newsletter's name or its unsubscribe domain. If neither is reliable, the rule is enforced by Sifter itself. It never creates a plain "from: me" filter. "Me" includes every address the message was delivered to: when the From address is also the To or Delivered-To address (a group such as a family or company Google Group rewriting From), Sifter ignores it as the sender, even if that group isn't configured.
 
 **Sifter-enforced rules:** for criteria Gmail filters can't express, Sifter checks new inbox mail and applies the actions itself. These take up to about a minute and only work while Sifter is running.
 
@@ -82,9 +84,9 @@ Each new command email triggers a push notification, so processing starts within
 3. Strip quoted text to get your instruction. If it's a reply, collect the headers of the message being replied to.
 4. Send the instruction and a header summary to the AI. The original message is passed as clearly marked untrusted data. The AI returns JSON: the intent (create, add to group, remove from group, list, delete, undo or revise) and the rule.
 5. Validate the JSON against the schema, compile the Gmail query, check its size, and search existing mail for a match count and three sample subjects.
-6. With "confirm", "apply" or "skip" in the command, apply straight away and send a short confirmation email that goes directly to Trash. Otherwise reply in the same thread with the preview and keep it pending until you answer.
+6. With "confirm" or "apply" in the command, apply straight away and send a short confirmation email that goes directly to Trash. Otherwise reply in the same thread with the preview and keep it pending until you answer.
 7. To apply: create the Gmail filters (Gmail can't edit a filter, so a change is delete and recreate), apply the actions to matching messages already in the inbox (the default; "don't process inbox" in the command limits it to new mail), and mark the original message's thread as read.
-8. Add a row to the log Sheet, then move the command and Sifter's own messages in that thread to Trash.
+8. Add a row to the log Sheet, then move the command and Sifter's own messages to Trash. These are trashed message by message, not as a thread: in Gmail, Sent is just a label on the same message, so this also removes your command from Sent, while the newsletter you replied to stays where it is.
 
 **When something goes wrong:** if the AI can't make sense of the instruction, Sifter replies asking you to rephrase. If applying fails, the command stays where it is under an `_sift/error` label with the reason, and nothing is half-applied.
 
@@ -140,5 +142,6 @@ Verification codes to Pushover, newsletter digests (ported from an earlier C# pr
 3. Existing filters are imported, consolidated and managed after approval.
 4. New rules also process matching inbox messages by default; "don't process inbox" limits them to new mail.
 5. Applying without a preview sends a confirmation email straight to Trash.
+8. Only "confirm" and "apply" skip the preview. "Skip" is not a keyword, because it is ambiguous with actions such as "skip the inbox".
 6. Gemini on Vertex AI is the default model; Claude on Vertex AI is a configurable alternative.
 7. Public repository, so CI minutes are free. Test fixtures are anonymized and header-only; no newsletter content is committed. Process tooling is installed on the development machine, not committed.
