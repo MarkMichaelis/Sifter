@@ -84,7 +84,7 @@ Each new command email triggers a push notification, so processing starts within
 5. Validate the JSON against the schema, compile the Gmail query, check its size, and search existing mail for a match count and three sample subjects.
 6. With "confirm", "apply" or "skip" in the command, apply straight away and send a short confirmation email that goes directly to Trash. Otherwise reply in the same thread with the preview and keep it pending until you answer.
 7. To apply: create the Gmail filters (Gmail can't edit a filter, so a change is delete and recreate), apply the actions to matching messages already in the inbox (the default; "don't process inbox" in the command limits it to new mail), and mark the original message's thread as read.
-8. Add a row to the log Sheet, then move the command and Sifter's own messages in that thread to Trash.
+8. Add a row to the log Sheet, then move the command and Sifter's own messages to Trash. These are trashed message by message, not as a thread: in Gmail, Sent is just a label on the same message, so this also removes your command from Sent, while the newsletter you replied to stays where it is.
 
 **When something goes wrong:** if the AI can't make sense of the instruction, Sifter replies asking you to rephrase. If applying fails, the command stays where it is under an `_sift/error` label with the reason, and nothing is half-applied.
 
