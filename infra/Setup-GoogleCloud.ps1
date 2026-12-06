@@ -56,7 +56,7 @@ function Test-Gcloud {
     $output = & gcloud @Arguments --project $ProjectId --quiet 2>&1
     if ($LASTEXITCODE -eq 0) { return $true }
     $text = $output -join "`n"
-    if ($text -match 'NOT_FOUND|not found|does not exist|was not found') { return $false }
+    if ($text -match 'NOT_FOUND|not found|does not exist|was not found|Cannot find') { return $false }
     throw "gcloud $($Arguments -join ' ') failed:`n$text"
 }
 
