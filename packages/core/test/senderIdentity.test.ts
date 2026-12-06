@@ -134,8 +134,14 @@ describe("suggestMatch", () => {
       address: "news@sender.example",
       domain: "sender.example",
       appearsFromOwner: true,
+      via: { address: "group@example.com" },
+      source: "reply-to",
       signingDomains: [],
     });
     expect(suggestion.enforcement).toBe("sifter");
+    expect(suggestion.criteria).toEqual({
+      from: ["group@example.com"],
+      header: { name: "Reply-To", value: "news@sender.example" },
+    });
   });
 });

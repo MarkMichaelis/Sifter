@@ -73,12 +73,15 @@ export function suggestMatch(identity: SenderIdentity): MatchSuggestion {
         explanation: `It arrives from your own address ${identity.via.address}, so this matches that address together with the name "${identity.displayName}".`,
       };
     }
-    if (identity.address) {
+    if (identity.via && identity.address) {
+      // Both the group address and the original sender are required, so a
+      // sender who forges the rewrite headers can't point a rule at someone else.
+      const header = ORIGINAL_SENDER_HEADER[identity.source ?? "x-original-from"] ?? "X-Original-From";
       return {
-        criteria: { from: [identity.address] },
+        criteria: { from: [identity.via.address], header: { name: header, value: identity.address } },
         enforcement: "sifter",
         basis: "sifter-enforced",
-        explanation: `It appears to come from you, so Sifter matches the real sender ${identity.address} itself rather than with a Gmail filter.`,
+        explanation: `It arrives from your own address ${identity.via.address}, so Sifter matches that address together with the original sender ${identity.address} itself rather than with a Gmail filter.`,
       };
     }
   }
@@ -114,6 +117,14 @@ export function suggestMatch(identity: SenderIdentity): MatchSuggestion {
 function signedBySameOrganization(domain: string, signingDomains: readonly string[]): boolean {
   return signingDomains.some((d) => d === domain || domain.endsWith(`.${d}`) || d.endsWith(`.${domain}`));
 }
+
+/** The header each identity source corresponds to. */
+const ORIGINAL_SENDER_HEADER: Partial<Record<string, string>> = {
+  "x-original-from": "X-Original-From",
+  "x-original-sender": "X-Original-Sender",
+  sender: "Sender",
+  "reply-to": "Reply-To",
+};
 
 function quote(text: string): string {
   return `"${text.replace(/"/g, "")}"`;
