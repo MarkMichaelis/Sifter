@@ -1,5 +1,7 @@
 # Sifter: Phase 1 Plan (Filters)
 
+This is Sifter's master spec: what it does and why. Together with the code, it should be enough to rebuild Sifter from scratch. Work still to do is tracked as [GitHub issues](https://github.com/MarkMichaelis/Sifter/issues), each linking the section it builds.
+
 ## Summary and scope
 
 Sifter creates and manages Gmail filters from plain-English email commands. You reply to a message (or write a fresh email) addressed to a dedicated plus address, describe the rule in your own words, and Sifter turns it into a Gmail filter. Phase 1 covers filters only, for several Google Workspace accounts, written in TypeScript and running on Google Cloud Run within the free tier.
@@ -97,7 +99,7 @@ Each new command email triggers a push notification, so processing starts within
 3. The AI only proposes structured JSON. Validated code builds every filter, and the allowed actions are a fixed list without forwarding or permanent deletion.
 4. Existing filters are backed up before import, and changes to them only happen after you approve the consolidation plan. Filters that forward mail are never touched.
 5. Handled emails go to Trash, recoverable for 30 days, rather than being deleted permanently.
-6. Access is through domain-wide delegation, limited to the scopes Sifter needs: read and modify Gmail, basic Gmail settings (filters and labels), and the log Sheets. Each domain's admin can revoke access at any time.
+6. Access is through domain-wide delegation, limited to the scopes Sifter needs: read and modify Gmail, basic Gmail settings (filters and labels), and the log Sheets. No public Google app verification or periodic re-sign-in is needed, and each domain's admin can revoke access at any time.
 7. AI calls go through Vertex AI using the service's own Google identity, so there's no AI key to store. Any secrets stay in Google Secret Manager or GitHub secrets, never in the code or the repository.
 
 ## Architecture, hosting and project layout
@@ -137,11 +139,16 @@ Verification codes to Pushover, newsletter digests (ported from an earlier C# pr
 
 ## Decisions
 
-1. Several Google Workspace accounts, one Cloud Run deployment, rules kept separate per account.
-2. The app is Sifter; commands are accepted at both `+sift` and `+sifter`.
-3. Existing filters are imported, consolidated and managed after approval.
-4. New rules also process matching inbox messages by default; "don't process inbox" limits them to new mail.
-5. Applying without a preview sends a confirmation email straight to Trash.
-6. Only "confirm" and "apply" skip the preview. "Skip" is not a keyword, because it is ambiguous with actions such as "skip the inbox".
-7. Gemini on Vertex AI is the default model; Claude on Vertex AI is a configurable alternative.
-8. Public repository, so CI minutes are free. Test fixtures are anonymized and header-only; no newsletter content is committed. Process tooling is installed on the development machine, not committed.
+Each decision gives its reason. Record new ones here, with the reason, in the pull request that makes them.
+
+1. **Several Google Workspace accounts, one Cloud Run deployment, rules kept separate per account.** Domain-wide delegation lets one service act on every mailbox with no per-account sign-in or token expiry. Keeping rules per account means a command can only affect the account it was sent from. Personal Gmail accounts are out because domain-wide delegation only works for Workspace.
+2. **The app is Sifter; commands are accepted at both `+sift` and `+sifter`.** Plus addresses need no setup and work from the Gmail app on any device, and accepting both spellings means either one works.
+3. **Existing filters are imported, consolidated and managed after approval.** Sifter should manage every filter, not only the ones it created. A backup first and an approval step keep the takeover safe, and forwarding filters are never touched.
+4. **New rules also process matching inbox messages by default; "don't process inbox" limits them to new mail.** A new rule usually means "deal with this kind of mail", including what is already waiting in the inbox.
+5. **Applying without a preview sends a confirmation email straight to Trash.** It leaves a record that can be looked up later without cluttering the inbox.
+6. **Only "confirm" and "apply" skip the preview.** "Skip" is not a keyword, because it is ambiguous with actions such as "skip the inbox".
+7. **Gemini on Vertex AI is the default model; Claude on Vertex AI is a configurable alternative.** Vertex AI uses the service's own Google identity, so there is no AI key to store. It doesn't use the data for training, and it works even where a Workspace domain has the Gemini app switched off. Both models are compared on the same sample commands.
+8. **Public repository.** GitHub Actions minutes are free and other people can use Sifter. Test fixtures are anonymized and header-only, no newsletter content is committed, and process tooling is installed on the development machine rather than committed.
+9. **A rule for mail that came through a group never keys on the original sender alone, and never on the group's From address alone.** Senders can forge every rewrite header, and a filter on the group's address alone would catch everything sent through the group. Rules use the newsletter's own List-ID, or pair the group address with the newsletter's name or (enforced by Sifter) its original sender.
+10. **Matching on a newsletter's unsubscribe domain is deferred** ([#18](https://github.com/MarkMichaelis/Sifter/issues/18)). List-ID matching already covers most newsletters.
+11. **This document is the only master spec, and GitHub issues are the backlog.** The repository alone should be enough to rebuild Sifter, so the spec, its decisions and the remaining work all live here.

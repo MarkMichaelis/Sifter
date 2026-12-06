@@ -46,4 +46,4 @@ Run `npm run typecheck` and `npm test` after every code change and fix every err
 - This repository is **public**. Never commit real email content, personal addresses, account or domain names, tokens or secrets. Accounts and domains are configuration only.
 - Write the failing test first for any behaviour change, especially in sender identity, rule validation and Gmail query compilation; `packages/core/test/reviewFindings.test.ts` shows the pattern.
 - Never weaken the safety invariants in `project.instructions.md` to make a test pass.
-- `docs/phase-1-plan.md` is the public copy of the master spec (a Claude Doc). Every PR that changes behavior updates it in the same PR; see **Keeping the Spec in Step** in `project.instructions.md`.
+- `docs/phase-1-plan.md` is the only master spec, and GitHub issues are the backlog. Every PR that changes behavior updates the spec, new decisions go in its Decisions list with their reasons, and a feature issue closes only when its PR ships the code and updates the spec. See **The Spec and the Backlog** in `project.instructions.md`.
