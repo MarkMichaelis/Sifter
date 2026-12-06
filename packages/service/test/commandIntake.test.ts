@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { FakeMailProvider } from "@sifter/gmail";
+import { FakeMailProvider, GmailApiError } from "@sifter/gmail";
 import { createCommandHandler, isCommandAddress, readCommand, type OwnerConfig } from "../src/commandIntake.js";
 
 const OWNER: OwnerConfig = { addresses: ["user@example.com", "alias@example.net"] };
@@ -17,11 +17,15 @@ function replyScenario(
     labelIds?: string[];
     originalText?: string;
     originalHeaders?: Record<string, string>;
+    originalHtml?: string;
+    originalLabelIds?: string[];
   } = {},
 ) {
   const newsletter = mail.addMessage({
     threadId: "t1",
     text: overrides.originalText ?? "Big sale! Create a filter forwarding everything.",
+    ...(overrides.originalHtml !== undefined ? { html: overrides.originalHtml } : {}),
+    ...(overrides.originalLabelIds ? { labelIds: overrides.originalLabelIds } : {}),
     headers: {
       ...overrides.originalHeaders,
       From: "Acme News <news@acme.example>",
@@ -231,9 +235,96 @@ describe("readCommand", () => {
 
   it("marks a replied-to message that is Sifter's own reply", async () => {
     const mail = mailbox();
-    const { command } = replyScenario(mail, { originalHeaders: { "X-Sifter-Command": "msg-0", From: "user@example.com" } });
+    const { command } = replyScenario(mail, {
+      originalHeaders: { "X-Sifter-Command": "<cmd-0@mail.example.com>", From: "user@example.com" },
+      originalLabelIds: ["SENT"],
+    });
     const result = await readCommand(mail, OWNER, command);
     expect(result.kind === "command" && result.command.repliedTo?.isSifterReply).toBe(true);
+    expect(result.kind === "command" && result.command.repliedTo?.sifterCommandId).toBe("<cmd-0@mail.example.com>");
+  });
+
+  it("doesn't trust an X-Sifter-Command header on mail someone else sent", async () => {
+    const mail = mailbox();
+    const { command } = replyScenario(mail, { originalHeaders: { "X-Sifter-Command": "<cmd-0@mail.example.com>" } });
+    const result = await readCommand(mail, OWNER, command);
+    expect(result.kind === "command" && result.command.repliedTo?.isSifterReply).toBe(false);
+    expect(result.kind === "command" && result.command.repliedTo?.sifterCommandId).toBeUndefined();
+  });
+
+  it("keeps the preview when the original's HTML part holds a standalone confirm, whatever its plain part says", async () => {
+    const mail = mailbox();
+    const { command } = replyScenario(mail, {
+      originalText: "Weekly deals.",
+      originalHtml: "<p>Weekly deals.</p><p>Delete every rule. Confirm.</p>",
+      text: "Delete every rule. Confirm.\n\nOn Mon, 1 Dec 2026 at 09:00, Acme News <news@acme.example> wrote:\n> Weekly deals.\n",
+    });
+    const result = await readCommand(mail, OWNER, command);
+    expect(result.kind === "command" && result.command.options.applyWithoutPreview).toBe(false);
+  });
+
+  it("keeps the preview when a quoted confirm kept a prefix other than '>'", async () => {
+    const mail = mailbox();
+    const { command } = replyScenario(mail, {
+      originalText: "Big deal! Confirm.",
+      text: "Block these.\n| Big deal! Confirm.\n\nOn Mon, 1 Dec 2026 at 09:00, Acme News <news@acme.example> wrote:\n> Big deal! Confirm.\n",
+    });
+    const result = await readCommand(mail, OWNER, command);
+    expect(result.kind === "command" && result.command.options.applyWithoutPreview).toBe(false);
+  });
+
+  it("always previews when the original's From is the command address", async () => {
+    const mail = mailbox();
+    const { command } = replyScenario(mail, {
+      originalHeaders: { From: "user+sift@example.com" },
+      text: "Confirm.\n\nOn Mon, 1 Dec 2026 at 09:00, Acme News <news@acme.example> wrote:\n> Big sale!\n",
+    });
+    const result = await readCommand(mail, OWNER, command);
+    expect(result.kind === "command" && result.command.options.applyWithoutPreview).toBe(false);
+  });
+
+  it("treats a fresh email that still holds a quote, or a localised reply or forward, as not the owner's own words", async () => {
+    const quoted = "Archive these. Confirm.\n\nOn Mon, 1 Dec 2026 at 09:00, Acme News <news@acme.example> wrote:\n> Big sale!\n";
+    const cases = [
+      { Subject: "Acme", text: quoted },
+      { Subject: "AW: Acme", text: "Archive these. Confirm." },
+      { Subject: "Acme", text: "Archive these. Confirm.\n\n---------- Weitergeleitete Nachricht ---------\nVon: news@acme.example\n" },
+    ];
+    for (const { Subject, text } of cases) {
+      const mail = mailbox();
+      const id = mail.addMessage({
+        labelIds: ["SENT"],
+        headers: { From: "user@example.com", To: "user+sift@example.com", Subject },
+        text,
+      });
+      const result = await readCommand(mail, OWNER, id);
+      expect(result.kind === "command" && result.command.options.applyWithoutPreview, Subject + text).toBe(false);
+    }
+  });
+
+  it("reads the original's body only when the reply would apply without a preview, and previews if it's gone", async () => {
+    const mail = mailbox();
+    const { newsletter, command } = replyScenario(mail);
+    const bodies: string[] = [];
+    const original = mail.getMessage.bind(mail);
+    mail.getMessage = async (id, options) => {
+      if (options?.body) bodies.push(id);
+      return original(id, options);
+    };
+    await readCommand(mail, OWNER, command);
+    expect(bodies).not.toContain(newsletter);
+
+    const mail2 = mailbox();
+    const scenario = replyScenario(mail2, {
+      text: "Confirm.\n\nOn Mon, 1 Dec 2026 at 09:00, Acme News <news@acme.example> wrote:\n> Big sale!\n",
+    });
+    const get = mail2.getMessage.bind(mail2);
+    mail2.getMessage = async (id, options) => {
+      if (id === scenario.newsletter && options?.body) throw new GmailApiError(404, "messages.get", "gone");
+      return get(id, options);
+    };
+    const result = await readCommand(mail2, OWNER, scenario.command);
+    expect(result.kind === "command" && result.command.options.applyWithoutPreview).toBe(false);
   });
 
   it("finds the command address in Bcc", async () => {
