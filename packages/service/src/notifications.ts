@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { HistoryExpiredError } from "@sifter/gmail";
 import { isHistoryId, log, RetryLaterError, type GmailNotification } from "./server.js";
+
+export { HistoryExpiredError };
 
 /**
  * Idempotent processing of Gmail push notifications.
@@ -43,14 +46,6 @@ export interface MailboxHistory {
    * when the mailbox no longer has history that far back.
    */
   listAddedMessages(account: string, startHistoryId: string): Promise<{ messageIds: string[]; historyId: string }>;
-}
-
-/** The mailbox's history no longer reaches back to the requested history ID. */
-export class HistoryExpiredError extends Error {
-  constructor(startHistoryId: string) {
-    super(`Mailbox history no longer reaches back to ${startHistoryId}.`);
-    this.name = "HistoryExpiredError";
-  }
 }
 
 export type ClaimResult = { status: "claimed"; token: string } | { status: "done" } | { status: "busy" };

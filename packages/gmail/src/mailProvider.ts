@@ -1,0 +1,89 @@
+import type { Actions, Criteria } from "@sifter/core";
+
+/**
+ * The mailbox operations Sifter needs, independent of the mail service. One
+ * provider acts on one mailbox. Criteria and actions are `core`'s
+ * provider-neutral types and labels are named, never provider IDs; each
+ * implementation compiles them itself, so a rule can't reach a mail service
+ * without passing through `core`'s schema (which has no forwarding and no
+ * permanent deletion).
+ */
+export interface MailProvider {
+  /** The mailbox this provider acts on. */
+  readonly account: string;
+
+  /**
+   * IDs of messages added after `startHistoryId`, oldest first, across all
+   * pages, and the mailbox's history ID as of the first page (never newer
+   * than the records listed). Throws HistoryExpiredError when the mailbox no
+   * longer has history that far back.
+   */
+  listAddedMessages(startHistoryId: string): Promise<{ messageIds: string[]; historyId: string }>;
+
+  /** Reads one message: its headers (all, or only those named), labels and, when asked, its plain-text body. */
+  getMessage(id: string, options?: { headers?: readonly string[]; body?: boolean }): Promise<MailMessage>;
+
+  /** Reads every message of a thread, Trash included where the service allows, with only the named headers. */
+  getThread(threadId: string, headers: readonly string[]): Promise<MailMessage[]>;
+
+  /** Finds messages matching the criteria, newest first, up to `max` (default 100), with the service's estimate of the total. */
+  search(criteria: Criteria, options?: { max?: number }): Promise<{ ids: string[]; estimatedTotal: number }>;
+
+  /** Applies a rule's actions to existing messages (labels by name, created when missing). */
+  applyActions(ids: readonly string[], actions: Actions): Promise<void>;
+
+  /** Moves messages to Trash, one by one; never deletes permanently. */
+  trash(ids: readonly string[]): Promise<void>;
+
+  /** Creates a filter from validated criteria and actions; returns its ID. */
+  createFilter(criteria: Criteria, actions: Actions): Promise<string>;
+
+  /** Deletes a filter; deleting one that no longer exists succeeds. */
+  deleteFilter(id: string): Promise<void>;
+
+  /** Sends a message, threaded as a reply when `inReplyTo` and `threadId` are given. */
+  send(message: OutgoingMessage): Promise<{ id: string; threadId: string }>;
+
+  /** Starts or renews push notifications for messages with any of the named labels. */
+  watch(labelNames: readonly string[], topicName: string): Promise<{ historyId: string; expiration: number }>;
+}
+
+export interface MessageHeader {
+  name: string;
+  value: string;
+}
+
+export interface MailMessage {
+  id: string;
+  threadId: string;
+  /** Provider label IDs, including system labels such as INBOX, UNREAD, SENT and TRASH. */
+  labelIds: string[];
+  headers: MessageHeader[];
+  snippet: string;
+  /** When the message was received, in milliseconds since the epoch. */
+  internalDate: number;
+  /** The plain-text body, when asked for (HTML-only messages are converted to text). */
+  text?: string;
+}
+
+export interface OutgoingMessage {
+  to: readonly string[];
+  subject: string;
+  text: string;
+  /** The thread to add the message to. */
+  threadId?: string;
+  /** The Message-ID of the message being replied to. */
+  inReplyTo?: string;
+  /** The References chain of the message being replied to, which this message extends. */
+  references?: readonly string[];
+  /** Extra headers, such as X-Sifter-Command. Names must be plain tokens and values single lines. */
+  headers?: Readonly<Record<string, string>>;
+}
+
+/** The mailbox's history no longer reaches back to the requested history ID. */
+export class HistoryExpiredError extends Error {
+  constructor(startHistoryId: string) {
+    super(`Mailbox history no longer reaches back to ${startHistoryId}.`);
+    this.name = "HistoryExpiredError";
+  }
+}
