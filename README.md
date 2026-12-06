@@ -54,6 +54,14 @@ Later phases: newsletter digests and a reader, verification codes to Pushover, O
 
 ## Development
 
+Requires Node.js 22 or later.
+
+```sh
+npm install
+npm run typecheck
+npm test
+```
+
 Development uses the IntelliSDLC.ai process tools, installed on the development machine or Codespace with their global install script. They aren't part of this repository.
 
 ## License
