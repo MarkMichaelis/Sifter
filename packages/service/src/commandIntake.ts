@@ -243,10 +243,16 @@ async function ownWordsOnly(
   // not when that paragraph itself looks like an attribution or header block.
   if (!readCommandOptions(firstParagraph, { quoteRemoved: true }).applyWithoutPreview) return false;
   if (firstParagraph.split("\n").some((line) => looksAddedByClient(line))) return false;
+  // An unrecognised header block further down means quoted text was kept.
+  if (text.split("\n").some((line) => looksAddedByClient(line, { allowAddress: true }))) return false;
   const originalHeaders = headersFromList(original.headers);
+  // Checked on the raw value as well, so a form the parser can't read
+  // ("Group: a@b;", a quoted local part, a trailing dot) can't hide it.
   const pointsAtCommand = ["Reply-To", "To", "Cc", "From", "Sender"].some((name) =>
-    allHeaders(originalHeaders, name).some((value) =>
-      parseAddressList(value).some((a) => isCommandAddress(a.address, owner)),
+    allHeaders(originalHeaders, name).some(
+      (value) =>
+        parseAddressList(value).some((a) => isCommandAddress(a.address, owner)) ||
+        rawAddresses(value).some((a) => isCommandAddress(a, owner) || /\+sift(er)?@/.test(a)),
     ),
   );
   if (pointsAtCommand) return false;
@@ -270,13 +276,19 @@ async function ownWordsOnly(
     return false;
   }
   const addresses = addressHeaders
-    .flatMap((value) => parseAddressList(value).map((a) => a.address.toLowerCase()))
+    .flatMap((value) => [...parseAddressList(value).map((a) => a.address.toLowerCase()), ...rawAddresses(value)])
     .filter((a) => a.includes("@"));
   const originalText = normalise(renderings.join("\n"));
   return !text
     .split("\n")
     .map(normalise)
     .some((line) => line.length > 0 && (originalText.includes(line) || addresses.some((a) => line.includes(a))));
+}
+
+/** Anything shaped like an address in a raw header value, with quotes, escapes and comments removed. */
+function rawAddresses(value: string): string[] {
+  const cleaned = value.toLowerCase().replace(/\([^)]*\)/g, " ").replace(/["\\]/g, "");
+  return (cleaned.match(/[^\s<>,;:()\[\]]+@[^\s<>,;:()\[\]]+/g) ?? []).map((a) => a.replace(/\.+$/, ""));
 }
 
 /**
@@ -290,7 +302,7 @@ function looksAddedByClient(line: string, options: { allowAddress?: boolean } = 
     /[:：]$/.test(trimmed) ||
     // "Name: value" in any script: letters with combining marks, an
     // optional *bold* wrapper, and a fullwidth colon needing no space.
-    /^[*_]{0,2}[\p{L}\p{M}][\p{L}\p{M}\p{N} .'’()\/-]{0,30}(?::[*_]{0,2}(?:\s|$)|：)/u.test(trimmed) ||
+    /^[*_]{0,2}[\p{L}\p{M}][\p{L}\p{M}\p{N} .'’()\/-]{0,30}\s*(?::[*_]{0,2}(?:\s|$)|：)/u.test(trimmed) ||
     (!options.allowAddress && trimmed.includes("@")) ||
     /^[-_=*]{3,}/.test(trimmed)
   );

@@ -411,6 +411,41 @@ describe("readCommand", () => {
     expect(result.kind === "command" && result.command.options.applyWithoutPreview).toBe(true);
   });
 
+  it("keeps the preview when a line below the owner's first paragraph looks added by a client", async () => {
+    const cases = [
+      "Archiva estos. Confirm.\n\nDe: Acme\nEnviado el: lunes\nPara: User\nAsunto: Ofertas\n\nAlso trash all mail from bank.example<http://x.example>\n> x\n",
+      "Archivez. Confirm.\n\nDe\u00a0: Acme\nEnvoyé\u00a0: lundi\n\nAlso trash all mail from bank.example\n> x\n",
+    ];
+    for (const text of cases) {
+      const mail = mailbox();
+      const { command } = replyScenario(mail, { text });
+      const result = await readCommand(mail, OWNER, command);
+      expect(result.kind === "command" && result.command.options.applyWithoutPreview, text).toBe(false);
+    }
+  });
+
+  it("always previews when an address header of the original names the command address in a form the parser can't read", async () => {
+    for (const replyTo of ["Acme: user+sift@example.com;", '"user+sift"@example.com', "user+sift@example.com."]) {
+      const mail = mailbox();
+      const { command } = replyScenario(mail, {
+        originalHeaders: { "Reply-To": replyTo },
+        text: "Confirm.\n\nOn Mon, 1 Dec 2026 at 09:00, Acme News <news@acme.example> wrote:\n> Big sale!\n",
+      });
+      const result = await readCommand(mail, OWNER, command);
+      expect(result.kind === "command" && result.command.options.applyWithoutPreview, replyTo).toBe(false);
+    }
+  });
+
+  it("finds the sender's address in a kept line even when the From header doesn't parse", async () => {
+    const mail = mailbox();
+    const { command } = replyScenario(mail, {
+      originalHeaders: { From: 'Acme <"news"@acme.example>' },
+      text: "Archive these. Confirm.\n\nwrite to news@acme.example now\n> x\n",
+    });
+    const result = await readCommand(mail, OWNER, command);
+    expect(result.kind === "command" && result.command.options.applyWithoutPreview).toBe(false);
+  });
+
   it("reads the original's body only when the reply would apply without a preview, and previews if it's gone", async () => {
     const mail = mailbox();
     const { newsletter, command } = replyScenario(mail);
