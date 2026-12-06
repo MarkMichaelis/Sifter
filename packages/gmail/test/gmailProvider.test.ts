@@ -156,6 +156,23 @@ describe("GmailProvider.getMessage", () => {
     expect((await provider.getMessage("m1", { body: true })).text).toBe("Confirm's\u2026 Confirm.");
   });
 
+  it("converts HTML the way a client shows it: comments, '>' in attributes, references without a semicolon", async () => {
+    const html = {
+      ...full,
+      payload: {
+        mimeType: "text/html",
+        headers: [],
+        body: {
+          data: Buffer.from(
+            '<stylex>A&#46</stylex> Con<!-- > -->fi<span title=">">rm&#x2e <style>p{}</style>B',
+          ).toString("base64url"),
+        },
+      },
+    };
+    const { provider } = harness([at("GET", "/messages/m1", () => json(html))]);
+    expect((await provider.getMessage("m1", { body: true })).text).toBe("A. Confirm. B");
+  });
+
   it("asks only for the named headers when no body is needed", async () => {
     const { provider, requests } = harness([at("GET", "/messages/m1", () => json({ ...full, payload: { headers: [] } }))]);
 

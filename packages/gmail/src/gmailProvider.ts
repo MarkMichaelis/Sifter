@@ -447,14 +447,16 @@ function decode(part: GmailPart): string {
 /** Converts an HTML body to plain text, keeping line breaks at block ends. */
 export function htmlToText(html: string): string {
   return html
-    .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, "")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|div|li|tr|h[1-6])>/gi, "\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&#(\d{1,7});/g, (_, n: string) => codePoint(Number(n)))
-    .replace(/&#x([0-9a-f]{1,6});/gi, (_, n: string) => codePoint(parseInt(n, 16)))
-    .replace(/&([a-z]+);/gi, (entity, name: string) => NAMED_ENTITIES[name.toLowerCase()] ?? entity)
+    .replace(/<!--[\s\S]*?(-->|$)/g, "")
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
+    .replace(/<br\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi, "\n")
+    .replace(/<\/(p|div|li|tr|h[1-6])\s*>/gi, "\n")
+    .replace(/<(?:[^>"']|"[^"]*"|'[^']*')*>/g, "")
+    .replace(/&#(\d+);?/g, (_, n: string) => codePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);?/gi, (_, n: string) => codePoint(parseInt(n, 16)))
+    .replace(/&([a-z]+);?/gi, (entity, name: string) => NAMED_ENTITIES[name.toLowerCase()] ?? entity)
     .replace(INVISIBLE, "")
+    .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
@@ -475,6 +477,12 @@ const NAMED_ENTITIES: Record<string, string> = {
   lrm: "",
   rlm: "",
   hellip: "\u2026",
+  excl: "!",
+  period: ".",
+  quest: "?",
+  semi: ";",
+  colon: ":",
+  comma: ",",
   ndash: "\u2013",
   mdash: "\u2014",
   lsquo: "\u2018",
@@ -484,7 +492,7 @@ const NAMED_ENTITIES: Record<string, string> = {
 };
 
 function codePoint(n: number): string {
-  return Number.isInteger(n) && n > 0 && n <= 0x10ffff && (n < 0xd800 || n > 0xdfff) ? String.fromCodePoint(n) : "\ufffd";
+  return Number.isSafeInteger(n) && n > 0 && n <= 0x10ffff && (n < 0xd800 || n > 0xdfff) ? String.fromCodePoint(n) : "\ufffd";
 }
 
 const HEADER_NAME = /^X-[A-Za-z0-9-]+$/;

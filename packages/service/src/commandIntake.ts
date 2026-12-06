@@ -229,6 +229,13 @@ async function ownWordsOnly(
     nonBlank(firstHeader(headers, "In-Reply-To")) || nonBlank(firstHeader(headers, "References")) || REPLY_SUBJECT.test(subject);
   if (!isReply) return !quoteFound && !FORWARD_SUBJECT.test(subject);
   if (!original || !quoteFound) return false;
+  // Everything a client adds to a reply (attribution, header block, quoted
+  // text) comes after the owner's words, and every part of it is the
+  // sender's to shape. So only a confirm in the first paragraph counts, and
+  // not when that paragraph itself looks like an attribution or header block.
+  const firstParagraph = text.split(/\n\s*\n/)[0] ?? "";
+  if (!readCommandOptions(firstParagraph, { quoteRemoved: true }).applyWithoutPreview) return false;
+  if (firstParagraph.split("\n").some(looksAddedByClient)) return false;
   const originalHeaders = headersFromList(original.headers);
   const pointsAtCommand = ["Reply-To", "To", "Cc", "From", "Sender"].some((name) =>
     allHeaders(originalHeaders, name).some((value) =>
@@ -247,7 +254,11 @@ async function ownWordsOnly(
   // The sender also controls its address headers, whose display names a
   // client writes into the attribution line above the quote.
   const addressHeaders = ["From", "Sender", "Reply-To", "To", "Cc"].flatMap((name) => allHeaders(originalHeaders, name));
-  renderings.push(...addressHeaders);
+  renderings.push(
+    ...addressHeaders,
+    ...addressHeaders.map((value) => value.replace(/[\\"]/g, "")),
+    ...addressHeaders.flatMap((value) => parseAddressList(value).map((a) => a.name ?? "")),
+  );
   if (renderings.some((r) => readCommandOptions(r.replace(INVISIBLE, ""), { quoteRemoved: true }).applyWithoutPreview)) {
     return false;
   }
@@ -259,6 +270,21 @@ async function ownWordsOnly(
     .split("\n")
     .map(normalise)
     .some((line) => line.length > 0 && (originalText.includes(line) || addresses.some((a) => line.includes(a))));
+}
+
+/**
+ * A line a mail client may have written: one ending in a colon (an
+ * attribution in any language), a "Name: value" header line, one holding an
+ * address, or a separator rule.
+ */
+function looksAddedByClient(line: string): boolean {
+  const trimmed = line.trim();
+  return (
+    /[:：]$/.test(trimmed) ||
+    /^[\p{L}][\p{L} -]{0,24}[:：]\s/u.test(trimmed) ||
+    trimmed.includes("@") ||
+    /^[-_=*]{3,}/.test(trimmed)
+  );
 }
 
 // Common reply and forward subject prefixes, English and other languages.
