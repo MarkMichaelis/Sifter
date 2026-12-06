@@ -1,0 +1,170 @@
+import { Actions, Criteria, firstHeader, headersFromList, parseAddress, parseListId } from "@sifter/core";
+import {
+  HistoryExpiredError,
+  type MailMessage,
+  type MailProvider,
+  type OutgoingMessage,
+} from "./mailProvider.js";
+
+interface StoredMessage extends MailMessage {
+  addedAt: bigint;
+}
+
+/**
+ * An in-memory mailbox for tests of code that uses a MailProvider. Search
+ * understands only simple criteria (from, to, listId, subjectWords,
+ * hasWords) and throws on anything else rather than guess what Gmail would do.
+ */
+export class FakeMailProvider implements MailProvider {
+  readonly filters = new Map<string, { criteria: Criteria; actions: Actions }>();
+  readonly sent: OutgoingMessage[] = [];
+  private readonly messages = new Map<string, StoredMessage>();
+  private history = 1000n;
+  private expiredBefore = 0n;
+  private nextId = 1;
+
+  constructor(readonly account: string) {}
+
+  /** The mailbox's current history ID. */
+  get historyId(): string {
+    return String(this.history);
+  }
+
+  /** Adds a message as if it had just arrived; returns its ID. */
+  addMessage(message: {
+    headers?: Record<string, string>;
+    labelIds?: string[];
+    threadId?: string;
+    snippet?: string;
+    text?: string;
+  }): string {
+    const id = `msg-${this.nextId++}`;
+    this.history += 10n;
+    this.messages.set(id, {
+      id,
+      threadId: message.threadId ?? `thread-${id}`,
+      labelIds: message.labelIds ?? ["INBOX", "UNREAD"],
+      headers: Object.entries(message.headers ?? {}).map(([name, value]) => ({ name, value })),
+      snippet: message.snippet ?? "",
+      internalDate: Number(this.history),
+      text: message.text ?? "",
+      addedAt: this.history,
+    });
+    return id;
+  }
+
+  /** Makes history before this ID unavailable, as Gmail does after a while. */
+  expireHistoryBefore(historyId: string): void {
+    this.expiredBefore = BigInt(historyId);
+  }
+
+  async listAddedMessages(startHistoryId: string): Promise<{ messageIds: string[]; historyId: string }> {
+    const start = BigInt(startHistoryId);
+    if (start < this.expiredBefore) throw new HistoryExpiredError(startHistoryId);
+    const messageIds = [...this.messages.values()]
+      .filter((m) => m.addedAt > start)
+      .sort((a, b) => (a.addedAt < b.addedAt ? -1 : 1))
+      .map((m) => m.id);
+    return { messageIds, historyId: this.historyId };
+  }
+
+  async getMessage(id: string, options: { headers?: readonly string[]; body?: boolean } = {}): Promise<MailMessage> {
+    const stored = this.require(id);
+    const names = options.headers?.map((h) => h.toLowerCase());
+    return {
+      id: stored.id,
+      threadId: stored.threadId,
+      labelIds: [...stored.labelIds],
+      headers: stored.headers.filter((h) => !names || options.body || names.includes(h.name.toLowerCase())),
+      snippet: stored.snippet,
+      internalDate: stored.internalDate,
+      ...(options.body ? { text: stored.text ?? "" } : {}),
+    };
+  }
+
+  async getThread(threadId: string, headers: readonly string[]): Promise<MailMessage[]> {
+    const ids = [...this.messages.values()].filter((m) => m.threadId === threadId).map((m) => m.id);
+    return Promise.all(ids.map((id) => this.getMessage(id, { headers })));
+  }
+
+  async search(criteria: Criteria, options: { max?: number } = {}): Promise<{ ids: string[]; estimatedTotal: number }> {
+    const parsed = Criteria.parse(criteria);
+    const supported = new Set(["from", "to", "listId", "subjectWords", "hasWords"]);
+    for (const key of Object.keys(parsed)) {
+      if (!supported.has(key)) throw new Error(`FakeMailProvider can't evaluate the ${key} criterion.`);
+    }
+    const found = [...this.messages.values()]
+      .filter((m) => !m.labelIds.includes("TRASH") && !m.labelIds.includes("SPAM") && matches(m, parsed))
+      .sort((a, b) => (a.addedAt > b.addedAt ? -1 : 1))
+      .map((m) => m.id);
+    return { ids: found.slice(0, options.max ?? 100), estimatedTotal: found.length };
+  }
+
+  async applyActions(ids: readonly string[], actions: Actions): Promise<void> {
+    const parsed = Actions.parse(actions);
+    for (const id of ids) {
+      const m = this.require(id);
+      const labels = new Set(m.labelIds);
+      for (const name of parsed.addLabels ?? []) labels.add(name);
+      if (parsed.star) labels.add("STARRED");
+      if (parsed.skipInbox) labels.delete("INBOX");
+      if (parsed.markRead) labels.delete("UNREAD");
+      if (parsed.neverSpam) labels.delete("SPAM");
+      if (parsed.markNotImportant) labels.delete("IMPORTANT");
+      if (parsed.trash) labels.add("TRASH");
+      m.labelIds = [...labels];
+    }
+  }
+
+  async trash(ids: readonly string[]): Promise<void> {
+    for (const id of ids) {
+      const m = this.require(id);
+      if (!m.labelIds.includes("TRASH")) m.labelIds = [...m.labelIds.filter((l) => l !== "INBOX"), "TRASH"];
+    }
+  }
+
+  async createFilter(criteria: Criteria, actions: Actions): Promise<string> {
+    const id = `filter-${this.nextId++}`;
+    this.filters.set(id, { criteria: Criteria.parse(criteria), actions: Actions.parse(actions) });
+    return id;
+  }
+
+  async deleteFilter(id: string): Promise<void> {
+    this.filters.delete(id);
+  }
+
+  async send(message: OutgoingMessage): Promise<{ id: string; threadId: string }> {
+    this.sent.push(message);
+    const headers: Record<string, string> = { To: message.to.join(", "), Subject: message.subject, ...message.headers };
+    if (message.inReplyTo) headers["In-Reply-To"] = message.inReplyTo;
+    const id = this.addMessage({ headers, labelIds: ["SENT"], threadId: message.threadId, text: message.text });
+    return { id, threadId: this.require(id).threadId };
+  }
+
+  async watch(): Promise<{ historyId: string; expiration: number }> {
+    return { historyId: this.historyId, expiration: Date.now() + 7 * 24 * 3600_000 };
+  }
+
+  private require(id: string): StoredMessage {
+    const m = this.messages.get(id);
+    if (!m) throw new Error(`No message ${id}.`);
+    return m;
+  }
+}
+
+function matches(message: StoredMessage, criteria: Criteria): boolean {
+  const headers = headersFromList(message.headers);
+  const contains = (value: string | undefined, needle: string) => (value ?? "").toLowerCase().includes(needle.toLowerCase());
+  if (criteria.from) {
+    const from = parseAddress(firstHeader(headers, "From"))?.address ?? "";
+    if (!criteria.from.some((f) => contains(from, f))) return false;
+  }
+  if (criteria.to && !criteria.to.some((t) => contains(firstHeader(headers, "To"), t))) return false;
+  if (criteria.listId) {
+    const listId = parseListId(firstHeader(headers, "List-Id")) ?? "";
+    if (!criteria.listId.some((l) => listId.toLowerCase() === l.toLowerCase())) return false;
+  }
+  if (criteria.subjectWords && !contains(firstHeader(headers, "Subject"), criteria.subjectWords)) return false;
+  if (criteria.hasWords && !contains(`${message.snippet} ${message.text ?? ""}`, criteria.hasWords)) return false;
+  return true;
+}

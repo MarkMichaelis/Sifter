@@ -1,0 +1,57 @@
+import { describe, expect, it } from "vitest";
+import { FakeMailProvider, HistoryExpiredError } from "../src/index.js";
+
+const ACCOUNT = "user@example.com";
+
+describe("FakeMailProvider", () => {
+  it("reports added messages from history, oldest first", async () => {
+    const mail = new FakeMailProvider(ACCOUNT);
+    const start = mail.historyId;
+    const m1 = mail.addMessage({ headers: { From: "news@example.com", Subject: "One" } });
+    const m2 = mail.addMessage({ headers: { From: "news@example.com", Subject: "Two" } });
+
+    expect(await mail.listAddedMessages(start)).toEqual({ messageIds: [m1, m2], historyId: mail.historyId });
+    expect((await mail.listAddedMessages(mail.historyId)).messageIds).toEqual([]);
+  });
+
+  it("can pretend its history has expired", async () => {
+    const mail = new FakeMailProvider(ACCOUNT);
+    mail.expireHistoryBefore(String(BigInt(mail.historyId) + 1n));
+    await expect(mail.listAddedMessages("1")).rejects.toBeInstanceOf(HistoryExpiredError);
+  });
+
+  it("searches on the criteria it understands, newest first, and refuses the rest", async () => {
+    const mail = new FakeMailProvider(ACCOUNT);
+    const a = mail.addMessage({ headers: { From: "News <news@example.com>", "List-Id": "<news.example.com>", Subject: "Weekly" } });
+    mail.addMessage({ headers: { From: "other@example.org", Subject: "Invoice 4471" } });
+    const c = mail.addMessage({ headers: { From: "news@example.com", Subject: "Your invoice" } });
+
+    expect((await mail.search({ listId: ["news.example.com"] })).ids).toEqual([a]);
+    expect((await mail.search({ from: ["news@example.com"] })).ids).toEqual([c, a]);
+    expect((await mail.search({ from: ["news@example.com"], subjectWords: "invoice" })).ids).toEqual([c]);
+    await expect(mail.search({ category: "promotions" })).rejects.toThrow(/can't evaluate/);
+  });
+
+  it("applies actions, trashes and keeps filters and sent mail for assertions", async () => {
+    const mail = new FakeMailProvider(ACCOUNT);
+    const id = mail.addMessage({ headers: { Subject: "Hi" }, labelIds: ["INBOX", "UNREAD"] });
+
+    await mail.applyActions([id], { addLabels: ["Receipts"], skipInbox: true, markRead: true });
+    expect((await mail.getMessage(id)).labelIds).toEqual(["Receipts"]);
+
+    await mail.trash([id]);
+    expect((await mail.getMessage(id)).labelIds).toContain("TRASH");
+
+    const filterId = await mail.createFilter({ listId: ["news.example.com"] }, { skipInbox: true });
+    expect(mail.filters.get(filterId)).toEqual({ criteria: { listId: ["news.example.com"] }, actions: { skipInbox: true } });
+    await mail.deleteFilter(filterId);
+    await mail.deleteFilter(filterId);
+    expect(mail.filters.size).toBe(0);
+
+    const sent = await mail.send({ to: [ACCOUNT], subject: "Re: Hi", text: "ok", threadId: "t-x", headers: { "X-Sifter-Command": id } });
+    expect(mail.sent).toHaveLength(1);
+    const thread = await mail.getThread("t-x", ["X-Sifter-Command"]);
+    expect(thread.map((m) => m.id)).toEqual([sent.id]);
+    expect(thread[0]?.headers).toEqual([{ name: "X-Sifter-Command", value: id }]);
+  });
+});

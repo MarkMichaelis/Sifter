@@ -8,6 +8,7 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
-    "@sifter/core": "0.1.0"
+    "@sifter/core": "0.1.0",
+    "@sifter/gmail": "0.1.0"
   }
 }
