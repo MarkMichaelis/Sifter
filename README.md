@@ -50,6 +50,10 @@ Later phases: newsletter digests and a reader, verification codes to Pushover, O
 ## Repository contents
 
 - [`docs/phase-1-plan.md`](docs/phase-1-plan.md): the phase 1 plan and decisions.
+- [`docs/hosting-setup.md`](docs/hosting-setup.md): setting up Google Cloud, deployment and Workspace authorization.
+- [`packages/core`](packages/core): the provider-neutral rules engine (sender identity, rule schema, Gmail compilation).
+- [`packages/service`](packages/service): the Cloud Run service.
+- [`infra/Setup-GoogleCloud.ps1`](infra/Setup-GoogleCloud.ps1): creates the Google Cloud resources; safe to re-run.
 - [`tests/fixtures/newsletter-headers/`](tests/fixtures/newsletter-headers/): anonymized, header-only newsletter fixtures for sender identity and matching tests.
 
 ## Development

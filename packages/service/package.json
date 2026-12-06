@@ -1,0 +1,13 @@
+{
+  "name": "@sifter/service",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@sifter/core": "0.1.0"
+  }
+}
