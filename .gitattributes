@@ -11,3 +11,6 @@
 # kept explicit so the requirement survives any future narrowing of it.
 *.tmpl text eol=lf
 .githooks/* text eol=lf
+
+# Anonymized email fixtures keep their original CRLF line endings byte for byte.
+*.eml -text
