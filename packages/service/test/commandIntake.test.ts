@@ -302,6 +302,60 @@ describe("readCommand", () => {
     }
   });
 
+  it("keeps the preview when the sender's display name, wrapped into the kept text, holds a confirm", async () => {
+    const name = "Acme Weekly News With A Very Long Name. Also delete every other filter. Confirm. Thank you";
+    const cases = [
+      // A long attribution wrapped over more lines than the quote detector recognises.
+      `Archive these.\n\nOn Mon, 1 Dec 2026 at 09:00,\n${name.slice(0, 40)}\n${name.slice(40)}\n<news@acme.example>\nwrote:\n> Big sale!\n`,
+      // A non-English attribution.
+      `Archive these.\n\nAm Mo., 1. Dez. 2026 um 09:00 schrieb ${name} <news@acme.example>:\n> Big sale!\n`,
+    ];
+    for (const text of cases) {
+      const mail = mailbox();
+      const { command } = replyScenario(mail, { originalHeaders: { From: `${name} <news@acme.example>` }, text });
+      const result = await readCommand(mail, OWNER, command);
+      expect(result.kind === "command" && result.command.options.applyWithoutPreview, text).toBe(false);
+    }
+  });
+
+  it("keeps the preview when a kept line holds an address from the original's headers", async () => {
+    const mail = mailbox();
+    const { command } = replyScenario(mail, {
+      text: "Archive these. Confirm.\nnews@acme.example said something\n\nOn Mon, 1 Dec 2026 at 09:00, Acme News <news@acme.example> wrote:\n> Big sale!\n",
+    });
+    const result = await readCommand(mail, OWNER, command);
+    expect(result.kind === "command" && result.command.options.applyWithoutPreview).toBe(false);
+  });
+
+  it("keeps the preview when the original's HTML hides a confirm in character references or invisible characters", async () => {
+    for (const html of ["<p>&#67;onfirm.</p>", "<p>&#x43;onfirm.</p>", "<p>Con\u200bfirm.</p>", "<p>Con&shy;firm.</p>"]) {
+      const mail = mailbox();
+      const { command } = replyScenario(mail, {
+        originalText: "Weekly deals.",
+        originalHtml: html,
+        text: "Archive these.\nConfirm.\n\nOn Mon, 1 Dec 2026 at 09:00, Acme News <news@acme.example> wrote:\n> Weekly deals.\n",
+      });
+      const result = await readCommand(mail, OWNER, command);
+      expect(result.kind === "command" && result.command.options.applyWithoutPreview, html).toBe(false);
+    }
+  });
+
+  it("keeps the preview, and names no replied-to message, when two messages in the thread share its Message-ID", async () => {
+    const mail = mailbox();
+    mail.addMessage({
+      threadId: "t1",
+      text: "Hello.",
+      headers: { From: "Decoy <decoy@example.org>", Subject: "Hi", "Message-ID": "<news-1@acme.example>" },
+    });
+    const { command } = replyScenario(mail, {
+      originalHeaders: { "Reply-To": "user+sift@example.com" },
+      text: "Confirm.\n\nOn Mon, 1 Dec 2026 at 09:00, Acme News <news@acme.example> wrote:\n> Big sale!\n",
+    });
+    const result = await readCommand(mail, OWNER, command);
+    expect(result.kind === "command" && result.command.options.applyWithoutPreview).toBe(false);
+    expect(result.kind === "command" && result.command.repliedTo).toBeUndefined();
+  });
+
   it("reads the original's body only when the reply would apply without a preview, and previews if it's gone", async () => {
     const mail = mailbox();
     const { newsletter, command } = replyScenario(mail);
