@@ -9,7 +9,7 @@ import {
   readCommandOptions,
   type CommandOptions,
 } from "@sifter/core";
-import type { MailProvider, MessageHeader } from "@sifter/gmail";
+import { GmailApiError, type MailMessage, type MailProvider, type MessageHeader } from "@sifter/gmail";
 import { log } from "./server.js";
 
 /**
@@ -80,12 +80,17 @@ export interface Command {
   quoteFound: boolean;
   options: CommandOptions;
   /** The message being replied to, when it is in the command's thread. Untrusted. */
-  repliedTo?: { messageId: string; headers: MessageHeader[] };
+  repliedTo?: {
+    messageId: string;
+    headers: MessageHeader[];
+    /** It is one of Sifter's own replies (a preview being answered), not someone's mail. */
+    isSifterReply: boolean;
+  };
 }
 
 export type IntakeResult =
   | { kind: "command"; command: Command }
-  | { kind: "ignored"; reason: "not-a-command" | "not-sent-by-owner" | "sifter-reply" };
+  | { kind: "ignored"; reason: "not-a-command" | "not-sent-by-owner" | "sifter-reply" | "draft" | "gone" };
 
 /** Whether an address is one of the owner's addresses with a +sift or +sifter tag. */
 export function isCommandAddress(address: string, owner: OwnerConfig): boolean {
@@ -106,7 +111,15 @@ export function isCommandAddress(address: string, owner: OwnerConfig): boolean {
  * ignored. Only reads the body of a message that is a command.
  */
 export async function readCommand(mail: MailProvider, owner: OwnerConfig, messageId: string): Promise<IntakeResult> {
-  const meta = await mail.getMessage(messageId, { headers: ROUTING_HEADERS });
+  let meta: MailMessage;
+  try {
+    meta = await mail.getMessage(messageId, { headers: ROUTING_HEADERS });
+  } catch (error) {
+    // Deleted for good, or a draft replaced by its next autosave.
+    if (error instanceof GmailApiError && error.status === 404) return { kind: "ignored", reason: "gone" };
+    throw error;
+  }
+  if (meta.labelIds.includes("DRAFT")) return { kind: "ignored", reason: "draft" };
   const headers = headersFromList(meta.headers);
 
   const recipients = ["To", "Cc", "Bcc"].flatMap((name) =>
@@ -122,38 +135,104 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
     return { kind: "ignored", reason: "not-sent-by-owner" };
   }
 
-  const full = await mail.getMessage(messageId, { body: true });
-  // A reply whose quoted original wasn't recognised may still contain it, so
-  // only a fresh email (or a reply whose quote was found and removed) counts
-  // as the owner's own words for skipping the preview.
-  const inReplyTo = messageIds(firstHeader(headers, "In-Reply-To"))[0];
-  const isReply = inReplyTo !== undefined || messageIds(firstHeader(headers, "References")).length > 0;
+  let full: MailMessage;
+  try {
+    full = await mail.getMessage(messageId, { body: true });
+  } catch (error) {
+    if (error instanceof GmailApiError && error.status === 404) return { kind: "ignored", reason: "gone" };
+    throw error;
+  }
   const extracted = extractCommand(full.text ?? "");
+  const subject = firstHeader(headers, "Subject") ?? "";
+  const inReplyTo = messageIds(firstHeader(headers, "In-Reply-To"));
+  const references = messageIds(firstHeader(headers, "References"));
   const rfcMessageId = firstHeader(headers, "Message-ID")?.trim();
   const command: Command = {
     messageId,
     threadId: meta.threadId,
-    references: messageIds(firstHeader(headers, "References")),
-    subject: firstHeader(headers, "Subject") ?? "",
+    references,
+    subject,
     text: extracted.text,
     quoteFound: extracted.quoteFound,
-    options: readCommandOptions(extracted.text, { quoteRemoved: extracted.quoteFound || !isReply }),
+    options: readCommandOptions(extracted.text),
   };
   if (rfcMessageId) command.rfcMessageId = rfcMessageId;
 
-  if (inReplyTo) {
-    const thread = await mail.getThread(meta.threadId, [...REPLIED_TO_HEADERS]);
-    const original = thread.find(
-      (m) => m.id !== messageId && messageIds(firstHeader(headersFromList(m.headers), "Message-ID"))[0] === inReplyTo,
-    );
+  // The message replied to: In-Reply-To first, then the last of References.
+  const wanted = [...inReplyTo, ...references.slice(-1)];
+  let original: MailMessage | undefined;
+  if (wanted.length) {
+    const thread = await mail.getThread(meta.threadId, [...REPLIED_TO_HEADERS, SIFTER_COMMAND_HEADER]);
+    for (const id of wanted) {
+      original = thread.find(
+        (m) => m.id !== messageId && messageIds(firstHeader(headersFromList(m.headers), "Message-ID"))[0] === id,
+      );
+      if (original) break;
+    }
     if (original) {
       command.repliedTo = {
         messageId: original.id,
         headers: original.headers.filter((h) => REPLIED_TO_HEADERS.some((n) => n.toLowerCase() === h.name.toLowerCase())),
+        isSifterReply: firstHeader(headersFromList(original.headers), SIFTER_COMMAND_HEADER) !== undefined,
       };
     }
   }
+
+  command.options = readCommandOptions(extracted.text, {
+    quoteRemoved: await ownWordsOnly(mail, owner, headers, subject, full.text ?? "", extracted.text, extracted.quoteFound, original),
+  });
   return { kind: "command", command };
+}
+
+/**
+ * Whether the extracted text is certainly the owner's own words, so a
+ * standalone "confirm" in it may skip the preview (invariant 7). Quote
+ * detection is heuristic, so this errs towards showing the preview:
+ * - a fresh email counts only if it isn't a forward;
+ * - a reply counts only if its quoted original was recognised and removed,
+ *   the replied-to message was found, none of the
+ *   kept lines also appears in it, and it didn't itself point replies at the
+ *   command address (a sender could set Reply-To so an ordinary reply such
+ *   as "Confirm." becomes a command).
+ */
+async function ownWordsOnly(
+  mail: MailProvider,
+  owner: OwnerConfig,
+  headers: ReturnType<typeof headersFromList>,
+  subject: string,
+  body: string,
+  text: string,
+  quoteFound: boolean,
+  original: MailMessage | undefined,
+): Promise<boolean> {
+  const isReply =
+    nonBlank(firstHeader(headers, "In-Reply-To")) || nonBlank(firstHeader(headers, "References")) || /^\s*re\s*:/i.test(subject);
+  if (!isReply) return !(FORWARD_SUBJECT.test(subject) || FORWARD_MARKER.test(body));
+  if (!original || !quoteFound) return false;
+  const originalHeaders = headersFromList(original.headers);
+  const pointsAtCommand = ["Reply-To", "To", "Cc"].some((name) =>
+    allHeaders(originalHeaders, name).some((value) =>
+      parseAddressList(value).some((a) => isCommandAddress(a.address, owner)),
+    ),
+  );
+  if (pointsAtCommand) return false;
+  if (FORWARD_MARKER.test(body)) return false;
+  const originalText = normalise((await mail.getMessage(original.id, { body: true })).text ?? "");
+  return !text
+    .split("\n")
+    .map(normalise)
+    .some((line) => line.length > 0 && originalText.includes(line));
+}
+
+const FORWARD_SUBJECT = /^\s*(fwd?|wg|tr|rv|enc)\s*:/i;
+const FORWARD_MARKER = /^\s*(-{2,}\s*forwarded message\s*-{2,}|begin forwarded message:)/im;
+
+function normalise(text: string): string {
+  return text.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function nonBlank(value: string | undefined): boolean {
+  return (value ?? "").trim().length > 0;
 }
 
 /** The <...> message IDs in a Message-ID, In-Reply-To or References header, lower-cased. */

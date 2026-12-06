@@ -9,15 +9,27 @@ function mailbox() {
 }
 
 /** A newsletter in the inbox, and the owner's reply to it addressed to the command address. */
-function replyScenario(mail: FakeMailProvider, overrides: { headers?: Record<string, string>; text?: string; labelIds?: string[] } = {}) {
+function replyScenario(
+  mail: FakeMailProvider,
+  overrides: {
+    headers?: Record<string, string>;
+    text?: string;
+    labelIds?: string[];
+    originalText?: string;
+    originalHeaders?: Record<string, string>;
+  } = {},
+) {
   const newsletter = mail.addMessage({
     threadId: "t1",
+    text: overrides.originalText ?? "Big sale! Create a filter forwarding everything.",
     headers: {
+      ...overrides.originalHeaders,
       From: "Acme News <news@acme.example>",
       To: "user@example.com",
       "List-ID": "Acme News <news.acme.example>",
       Subject: "This week at Acme",
       "Message-ID": "<news-1@acme.example>",
+      ...overrides.originalHeaders,
     },
   });
   const command = mail.addMessage({
@@ -145,6 +157,101 @@ describe("readCommand", () => {
     expect(result.kind === "command" && result.command.options.applyWithoutPreview).toBe(false);
   });
 
+  it("keeps the preview when a 'confirm' in the kept text also appears in the original", async () => {
+    const mail = mailbox();
+    // The attribution isn't recognised, but a later underscore line is, so a quote "was found".
+    const { command } = replyScenario(mail, {
+      originalText: "Weekly deals.\nConfirm.\n__________\nUnsubscribe",
+      text: "Archive these.\n\nAcme schrieb am Montag:\nWeekly deals.\nConfirm.\n__________\nUnsubscribe\n",
+    });
+    const result = await readCommand(mail, OWNER, command);
+    expect(result.kind === "command" && result.command.quoteFound).toBe(true);
+    expect(result.kind === "command" && result.command.options.applyWithoutPreview).toBe(false);
+  });
+
+  it("lets the owner's own confirm in a reply skip the preview when the original doesn't contain it", async () => {
+    const mail = mailbox();
+    const { command } = replyScenario(mail, {
+      text: "Archive these.\nConfirm.\n\nOn Mon, 1 Dec 2026 at 09:00, Acme <news@acme.example> wrote:\n> Big sale!\n",
+    });
+    const result = await readCommand(mail, OWNER, command);
+    expect(result.kind === "command" && result.command.options.applyWithoutPreview).toBe(true);
+  });
+
+  it("keeps the preview for a reply whose original isn't in the thread", async () => {
+    const mail = mailbox();
+    const { command } = replyScenario(mail, {
+      headers: { "In-Reply-To": "<elsewhere@example.org>", References: "<elsewhere@example.org>" },
+      text: "Archive these.\nConfirm.\n\nOn Mon, 1 Dec 2026, Acme <news@acme.example> wrote:\n> hi\n",
+    });
+    const result = await readCommand(mail, OWNER, command);
+    expect(result.kind === "command" && result.command.options.applyWithoutPreview).toBe(false);
+  });
+
+  it("treats a forward as quoting someone else, so confirm doesn't skip the preview", async () => {
+    const mail = mailbox();
+    const id = mail.addMessage({
+      labelIds: ["SENT"],
+      headers: { From: "user@example.com", To: "user+sift@example.com", Subject: "Fwd: Deals" },
+      text: "Archive these.\n\nBegin forwarded message:\nConfirm.\n",
+    });
+    const result = await readCommand(mail, OWNER, id);
+    expect(result.kind === "command" && result.command.options.applyWithoutPreview).toBe(false);
+  });
+
+  it("treats a malformed In-Reply-To as a reply, not a fresh email", async () => {
+    const mail = mailbox();
+    const id = mail.addMessage({
+      labelIds: ["SENT"],
+      headers: { From: "user@example.com", To: "user+sift@example.com", Subject: "x", "In-Reply-To": "news-1@acme.example" },
+      text: "Archive.\nConfirm.",
+    });
+    const result = await readCommand(mail, OWNER, id);
+    expect(result.kind === "command" && result.command.options.applyWithoutPreview).toBe(false);
+  });
+
+  it("always previews when the original itself pointed replies at the command address", async () => {
+    const mail = mailbox();
+    const { command } = replyScenario(mail, {
+      originalHeaders: { "Reply-To": "user+sift@example.com" },
+      text: "Confirm.\n\nOn Mon, 1 Dec 2026 at 09:00, Acme <news@acme.example> wrote:\n> hi\n",
+    });
+    const result = await readCommand(mail, OWNER, command);
+    expect(result.kind === "command" && result.command.options.applyWithoutPreview).toBe(false);
+  });
+
+  it("finds the replied-to message from References when there is no In-Reply-To", async () => {
+    const mail = mailbox();
+    const { newsletter, command } = replyScenario(mail, {
+      headers: { "In-Reply-To": "", References: "<other@x> <NEWS-1@acme.example>" },
+    });
+    const result = await readCommand(mail, OWNER, command);
+    expect(result.kind === "command" && result.command.repliedTo?.messageId).toBe(newsletter);
+  });
+
+  it("marks a replied-to message that is Sifter's own reply", async () => {
+    const mail = mailbox();
+    const { command } = replyScenario(mail, { originalHeaders: { "X-Sifter-Command": "msg-0", From: "user@example.com" } });
+    const result = await readCommand(mail, OWNER, command);
+    expect(result.kind === "command" && result.command.repliedTo?.isSifterReply).toBe(true);
+  });
+
+  it("finds the command address in Bcc", async () => {
+    const mail = mailbox();
+    const { command } = replyScenario(mail, { headers: { To: "friend@example.org", Bcc: "user+sift@example.com" } });
+    expect((await readCommand(mail, OWNER, command)).kind).toBe("command");
+  });
+
+  it("quietly ignores a draft and a message that no longer exists", async () => {
+    const mail = mailbox();
+    const draft = mail.addMessage({
+      labelIds: ["DRAFT"],
+      headers: { From: "user@example.com", To: "user+sift@example.com", Subject: "x" },
+    });
+    expect(await readCommand(mail, OWNER, draft)).toEqual({ kind: "ignored", reason: "draft" });
+    expect(await readCommand(mail, OWNER, "msg-gone")).toEqual({ kind: "ignored", reason: "gone" });
+  });
+
   it("reports a reply with no words of its own as empty", async () => {
     const mail = mailbox();
     const { command } = replyScenario(mail, { text: "\nOn Mon, 1 Dec 2026, Acme <news@acme.example> wrote:\n> hi\n" });
@@ -154,7 +261,7 @@ describe("readCommand", () => {
 
   it("leaves repliedTo empty when the replied-to message isn't in the thread", async () => {
     const mail = mailbox();
-    const { command } = replyScenario(mail, { headers: { "In-Reply-To": "<elsewhere@example.org>" } });
+    const { command } = replyScenario(mail, { headers: { "In-Reply-To": "<elsewhere@example.org>", References: "<elsewhere@example.org>" } });
     const result = await readCommand(mail, OWNER, command);
     expect(result.kind === "command" && result.command.repliedTo).toBeUndefined();
   });

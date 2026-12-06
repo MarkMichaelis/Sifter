@@ -1,5 +1,5 @@
 import { Actions, Criteria, firstHeader, headersFromList, parseAddress, parseListId } from "@sifter/core";
-import { assertFilterLabels, buildMime } from "./gmailProvider.js";
+import { assertFilterLabels, buildMime, GmailApiError } from "./gmailProvider.js";
 import {
   HistoryExpiredError,
   type MailMessage,
@@ -186,7 +186,7 @@ export class FakeMailProvider implements MailProvider {
 
   private require(id: string): StoredMessage {
     const m = this.messages.get(id);
-    if (!m) throw new Error(`No message ${id}.`);
+    if (!m) throw new GmailApiError(404, "messages.get", `no message ${id}`);
     return m;
   }
 }
