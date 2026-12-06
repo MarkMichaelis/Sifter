@@ -8,7 +8,7 @@ Sifter creates and manages Gmail filters from plain-English email commands. You 
 
 1. Commands sent by email to `+sift` or `+sifter`, from the Gmail app on any device.
 2. AI turns your words into a structured rule; ordinary code (not the AI) builds and deploys the Gmail filter.
-3. A preview with a match count by default, skipped when the command includes "confirm", "apply" or "skip".
+3. A preview with a match count by default, skipped when the command includes "confirm" or "apply".
 4. Grouped rules such as "Auto-archive": one rule, many senders, automatically split into several Gmail filters to stay under the size limit.
 5. Matching on the real sender (List-ID and other headers), including newsletters that appear to come from your own address.
 6. Rules Sifter enforces itself when a Gmail filter can't express them.
@@ -84,7 +84,7 @@ Each new command email triggers a push notification, so processing starts within
 3. Strip quoted text to get your instruction. If it's a reply, collect the headers of the message being replied to.
 4. Send the instruction and a header summary to the AI. The original message is passed as clearly marked untrusted data. The AI returns JSON: the intent (create, add to group, remove from group, list, delete, undo or revise) and the rule.
 5. Validate the JSON against the schema, compile the Gmail query, check its size, and search existing mail for a match count and three sample subjects.
-6. With "confirm", "apply" or "skip" in the command, apply straight away and send a short confirmation email that goes directly to Trash. Otherwise reply in the same thread with the preview and keep it pending until you answer.
+6. With "confirm" or "apply" in the command, apply straight away and send a short confirmation email that goes directly to Trash. Otherwise reply in the same thread with the preview and keep it pending until you answer.
 7. To apply: create the Gmail filters (Gmail can't edit a filter, so a change is delete and recreate), apply the actions to matching messages already in the inbox (the default; "don't process inbox" in the command limits it to new mail), and mark the original message's thread as read.
 8. Add a row to the log Sheet, then move the command and Sifter's own messages to Trash. These are trashed message by message, not as a thread: in Gmail, Sent is just a label on the same message, so this also removes your command from Sent, while the newsletter you replied to stays where it is.
 
@@ -142,5 +142,6 @@ Verification codes to Pushover, newsletter digests (ported from an earlier C# pr
 3. Existing filters are imported, consolidated and managed after approval.
 4. New rules also process matching inbox messages by default; "don't process inbox" limits them to new mail.
 5. Applying without a preview sends a confirmation email straight to Trash.
+8. Only "confirm" and "apply" skip the preview. "Skip" is not a keyword, because it is ambiguous with actions such as "skip the inbox".
 6. Gemini on Vertex AI is the default model; Claude on Vertex AI is a configurable alternative.
 7. Public repository, so CI minutes are free. Test fixtures are anonymized and header-only; no newsletter content is committed. Process tooling is installed on the development machine, not committed.

@@ -34,7 +34,7 @@ export function extractCommandText(body: string): string {
 }
 
 export interface CommandOptions {
-  /** Apply immediately without a preview ("confirm", "apply" or "skip"). */
+  /** Apply immediately without a preview ("confirm" or "apply"). */
   applyWithoutPreview: boolean;
   /** Only apply to new mail, not to messages already in the inbox ("don't process inbox"). */
   newMailOnly: boolean;
@@ -43,14 +43,12 @@ export interface CommandOptions {
 /**
  * Reads the keywords that change how a command is applied.
  *
- * "skip" only means "skip the preview" when it isn't part of an action such
- * as "skip the inbox", so "label these Receipts and skip the inbox" still
- * gets a preview.
+ * Only "confirm" and "apply" skip the preview. "Skip" is deliberately not a
+ * keyword, because it is ambiguous with actions such as "skip the inbox".
  */
 export function readCommandOptions(commandText: string): CommandOptions {
   const text = commandText.toLowerCase().replace(/[‘’]/g, "'");
   const newMailOnly = /\b(don'?t|do not|no)\s+process(ing)?\s+(the\s+)?inbox\b/.test(text);
-  const withoutActionSkips = text.replace(/\bskip(ping)?\s+(the\s+)?(inbox|spam)\b/g, " ");
-  const applyWithoutPreview = /\b(confirm(ed)?|apply|skip(\s+(the\s+)?preview)?)\b/.test(withoutActionSkips);
+  const applyWithoutPreview = /\b(confirm(ed)?|apply)\b/.test(text);
   return { applyWithoutPreview, newMailOnly };
 }
