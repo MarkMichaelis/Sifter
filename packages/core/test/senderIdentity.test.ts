@@ -96,11 +96,13 @@ describe("suggestMatch", () => {
       const identity = identifySender(loadFixture(name), OWNER);
       if (!identity.address && !identity.listId) continue;
       const suggestion = suggestMatch(identity);
-      const plainFromOwner =
-        suggestion.enforcement === "gmail" &&
-        suggestion.criteria.from?.some((f) => OWNER.addresses.includes(f)) &&
-        !suggestion.criteria.hasWords;
-      expect(plainFromOwner, name).toBeFalsy();
+      const ownAddresses = [...OWNER.addresses, ...(identity.via ? [identity.via.address] : [])];
+      const usesOwnAddress = suggestion.criteria.from?.some((f) => ownAddresses.includes(f)) ?? false;
+      if (usesOwnAddress) {
+        expect(suggestion.basis, name).toBe("owner-address-and-name");
+        expect(suggestion.criteria.hasWords, name).toMatch(/^".+"$/);
+      }
+      expect(suggestion.criteria.listId ?? [], name).not.toContain("group.example.com");
     }
   });
 
@@ -118,7 +120,7 @@ describe("suggestMatch", () => {
 
   it("matches the whole domain for automated senders and the exact address otherwise", () => {
     expect(
-      suggestMatch({ address: "noreply@online.zdnet.com", domain: "online.zdnet.com", appearsFromOwner: false, signingDomains: [] })
+      suggestMatch({ address: "noreply@online.zdnet.com", domain: "online.zdnet.com", appearsFromOwner: false, signingDomains: ["zdnet.com"] })
         .criteria,
     ).toEqual({ from: ["@online.zdnet.com"] });
     expect(

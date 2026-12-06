@@ -46,7 +46,7 @@ describe("Gmail compilation", () => {
       }),
     ).toEqual({
       from: "group@example.com",
-      query: 'list:wcd.nytimes.com deliveredto:user+sift@example.com category:promotions "NYT Wirecutter"',
+      query: 'list:wcd.nytimes.com deliveredto:user+sift@example.com category:promotions ("NYT Wirecutter")',
       size: 1_000_000,
       sizeComparison: "larger",
     });
@@ -68,6 +68,12 @@ describe("Gmail compilation", () => {
       removeLabelIds: ["INBOX", "UNREAD", "SPAM", "IMPORTANT"],
     });
     expect(action).not.toHaveProperty("forward");
+  });
+
+  it("never passes through a forward field, even from unvalidated input, and maps trash", () => {
+    const smuggled = { trash: true, forward: "x@evil.example" } as unknown as Parameters<typeof toGmailFilterAction>[0];
+    const action = toGmailFilterAction(smuggled, (name) => name);
+    expect(action).toEqual({ addLabelIds: ["TRASH"] });
   });
 });
 
@@ -112,8 +118,12 @@ describe("command text", () => {
     expect(extractCommandText(body)).toBe("Archive anything like this.");
   });
 
-  it("drops a signature and an Outlook-style quoted header", () => {
-    const body = "Label these Receipts\n-- \nMark\nFrom: Acme <billing@acme.example>\nSent: Monday\n";
+  it("drops a signature", () => {
+    expect(extractCommandText("Label these Receipts\n-- \nMark\n")).toBe("Label these Receipts");
+  });
+
+  it("drops an Outlook-style quoted header with no signature before it", () => {
+    const body = "Label these Receipts\nFrom: Acme <billing@acme.example>\nSent: Monday\nApply now!";
     expect(extractCommandText(body)).toBe("Label these Receipts");
   });
 

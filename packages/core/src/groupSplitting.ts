@@ -11,8 +11,9 @@ export const DEFAULT_MAX_FILTER_CHARS = 1200;
  * Splits a group's members into as few filter criteria as possible, each
  * under the size limit. Addresses and domains go in `from`; mailing-list IDs
  * go in a `list:` query, because Gmail matches them through search operators.
- * Output is deterministic (sorted and de-duplicated), so rebuilding a group
- * after one member changes only touches the chunks that changed.
+ * Output is deterministic (sorted and de-duplicated): the same members always
+ * produce the same filters. Adding or removing a member can shift every later
+ * chunk, so a rebuild replaces all of the group's filters.
  */
 export function splitGroup(group: Group, maxChars = DEFAULT_MAX_FILTER_CHARS): Criteria[] {
   const senders = unique(group.members.filter((m) => m.kind !== "listId").map(senderValue));

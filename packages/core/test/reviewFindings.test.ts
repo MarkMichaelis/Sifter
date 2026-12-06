@@ -1,0 +1,225 @@
+/**
+ * Regression tests for the independent review of the core package (issue #8).
+ * Each block reproduces a finding before the fix.
+ */
+import { describe, expect, it } from "vitest";
+import { parseAddress, parseAddressList, parseHeaderBlock, parseListId } from "../src/headers.js";
+import { identifySender } from "../src/senderIdentity.js";
+import { suggestMatch } from "../src/matchSelection.js";
+import { Actions, Criteria } from "../src/rules.js";
+import { toGmailFilterCriteria, toGmailSearchQuery } from "../src/gmailQuery.js";
+import { extractCommand, extractCommandText, readCommandOptions } from "../src/commandText.js";
+import { OWNER } from "./fixtures.js";
+
+const headers = (...lines: string[]) => parseHeaderBlock(lines.join("\r\n"));
+
+describe("finding 7: an unconfigured group's own List-ID", () => {
+  it("is never used as the match", () => {
+    const identity = identifySender(
+      headers(
+        "From: \"'Some Newsletter' via Other Group\" <othergroup@example.org>",
+        "To: othergroup@example.org",
+        "Delivered-To: user@example.com",
+        "List-ID: <othergroup.example.org>",
+        "X-Original-From: Some Newsletter <news@newsletter.example>",
+      ),
+      OWNER,
+    );
+    expect(identity.listId).toBeUndefined();
+    const suggestion = suggestMatch(identity);
+    expect(suggestion.criteria.listId).toBeUndefined();
+    expect(suggestion.criteria.from).not.toContain("othergroup.example.org");
+  });
+});
+
+describe("finding 8: owner detection", () => {
+  it("treats the owner's plus aliases as the owner", () => {
+    const identity = identifySender(
+      headers("From: Me <user+news@example.com>", "To: user@example.com", "Reply-To: News <news@sender.example>"),
+      OWNER,
+    );
+    expect(identity.appearsFromOwner).toBe(true);
+    expect(identity.address).toBe("news@sender.example");
+  });
+
+  it("does not trust a To header that merely repeats the sender", () => {
+    const identity = identifySender(
+      headers("From: Acme <news@acme.example>", "To: news@acme.example", "Delivered-To: user@example.com"),
+      OWNER,
+    );
+    expect(identity.appearsFromOwner).toBe(false);
+    expect(identity.address).toBe("news@acme.example");
+    expect(suggestMatch(identity).criteria).toEqual({ from: ["news@acme.example"] });
+  });
+
+  it("still treats a group that rewrites From as the owner when it is the delivery address", () => {
+    const identity = identifySender(
+      headers("From: Group <family@example.org>", "Delivered-To: family@example.org", "Reply-To: Shop <deals@shop.example>"),
+      OWNER,
+    );
+    expect(identity.appearsFromOwner).toBe(true);
+    expect(identity.address).toBe("deals@shop.example");
+  });
+});
+
+describe("finding 9: confirm and apply", () => {
+  it.each([
+    "Apply the Receipts label to these",
+    "Don't apply yet, show me a preview",
+    "Archive mail asking me to confirm my subscription",
+    "Label these 'Order confirmed'",
+  ])("does not skip the preview for %j", (text) => {
+    expect(readCommandOptions(text).applyWithoutPreview).toBe(false);
+  });
+
+  it.each(["Archive these. Confirm.", "Archive these\nconfirm", "Label these Receipts. Apply!", "Archive these. Please confirm."])(
+    "skips the preview for a standalone instruction %j",
+    (text) => {
+      expect(readCommandOptions(text).applyWithoutPreview).toBe(true);
+    },
+  );
+
+  it("fails closed when a reply's quoted text could not be found", () => {
+    const { text, quoteFound } = extractCommand("Archive these\n\nApply now to win a prize!\nApply");
+    expect(quoteFound).toBe(false);
+    expect(readCommandOptions(text, { quoteRemoved: quoteFound }).applyWithoutPreview).toBe(false);
+  });
+
+  it("strips German Outlook quoted headers", () => {
+    const body = "Archive these\n\nVon: Shop <deals@shop.example>\nGesendet: Montag\nApply now!";
+    expect(extractCommandText(body)).toBe("Archive these");
+  });
+
+  it("strips a three-line Gmail attribution", () => {
+    const body = "Archive these\n\nOn Mon, Dec 7, 2026 at 9:00 AM Some Very Long Newsletter Name\n<news@sender.example>\nwrote:\n> hi";
+    expect(extractCommandText(body)).toBe("Archive these");
+  });
+
+  it("recognizes more ways of saying new mail only", () => {
+    for (const text of ["Archive these, do not process my inbox", "archive this sender, don't process existing mail", "new mail only"]) {
+      expect(readCommandOptions(text).newMailOnly, text).toBe(true);
+    }
+  });
+});
+
+describe("finding 10: widening to a whole domain", () => {
+  it("never widens to a shared mailbox domain", () => {
+    for (const address of ["info.acme@gmail.com", "support+abc@gmail.com", "news@substack.com"]) {
+      const domain = address.split("@")[1] ?? "";
+      const suggestion = suggestMatch({ address, domain, appearsFromOwner: false, signingDomains: [domain] });
+      expect(suggestion.criteria, address).toEqual({ from: [address] });
+    }
+  });
+
+  it("only widens when the domain signed the message", () => {
+    const unsigned = suggestMatch({ address: "noreply@shop.example", domain: "shop.example", appearsFromOwner: false, signingDomains: [] });
+    expect(unsigned.criteria).toEqual({ from: ["noreply@shop.example"] });
+    const signed = suggestMatch({
+      address: "noreply@mail.shop.example",
+      domain: "mail.shop.example",
+      appearsFromOwner: false,
+      signingDomains: ["shop.example"],
+    });
+    expect(signed.criteria).toEqual({ from: ["@mail.shop.example"] });
+  });
+});
+
+describe("finding 11: address parsing", () => {
+  it("is not steered by an encoded display name", () => {
+    expect(parseAddress("<attacker@evil.example> =?utf-8?Q?=3Cuser=40example.com=3E?=")?.address).toBe("attacker@evil.example");
+  });
+
+  it("ignores an address-like display name and a trailing comment", () => {
+    expect(parseAddress('"ceo@bank.example" <attacker@evil.example> (hi)')).toEqual({
+      address: "attacker@evil.example",
+      name: "ceo@bank.example",
+    });
+  });
+
+  it("strips control characters from decoded names", () => {
+    const parsed = parseAddress("=?utf-8?Q?Evil=0D=0Auser=40example.com?= <attacker@evil.example>");
+    expect(parsed?.address).toBe("attacker@evil.example");
+    expect(parsed?.name).not.toMatch(/[\r\n]/);
+  });
+
+  it("parses address lists and takes the first address for a single-address header", () => {
+    expect(parseAddressList("A <a@a.example>, \"B, Jr.\" <b@b.example>, c@c.example").map((a) => a.address)).toEqual([
+      "a@a.example",
+      "b@b.example",
+      "c@c.example",
+    ]);
+    expect(parseAddress("A <a@a.example>, B <b@b.example>")).toEqual({ address: "a@a.example", name: "A" });
+  });
+
+  it("decodes base64 and language-tagged encoded words", () => {
+    expect(parseAddress("=?UTF-8?B?Sm91cm5hbCBvZiBCdXNpbmVzcw==?= <c@j.example>")?.name).toBe("Journal of Business");
+    expect(parseAddress("=?utf-8*en?Q?Hello?= <h@h.example>")?.name).toBe("Hello");
+  });
+
+  it("rejects a List-ID without angle brackets that contains spaces", () => {
+    expect(parseListId("my newsletter list")).toBeUndefined();
+    expect(parseListId("Name <id.example.com>")).toBe("id.example.com");
+  });
+});
+
+describe("finding 12: match-everything criteria", () => {
+  it.each([{ hasAttachment: false }, { excludeChats: true }, { doesNotHave: "x" }, { from: [" "] }, { hasWords: "   " }])(
+    "rejects %j",
+    (criteria) => {
+      expect(Criteria.safeParse(criteria).success).toBe(false);
+    },
+  );
+
+  it("accepts a real criterion alongside modifiers", () => {
+    expect(Criteria.safeParse({ hasAttachment: true, excludeChats: true }).success).toBe(true);
+    expect(Criteria.safeParse({ from: ["a@x.example"], doesNotHave: "refund" }).success).toBe(true);
+  });
+});
+
+describe("finding 13: query escaping", () => {
+  it("rejects unbalanced parentheses and quotes, braces, and odd header names", () => {
+    expect(Criteria.safeParse({ subjectWords: "invoice) OR (in:anywhere" }).success).toBe(false);
+    expect(Criteria.safeParse({ hasWords: '"unterminated' }).success).toBe(false);
+    expect(Criteria.safeParse({ hasWords: "{a b}" }).success).toBe(false);
+    expect(Criteria.safeParse({ header: { name: "x OR in:anywhere", value: "v" } }).success).toBe(false);
+    expect(Criteria.safeParse({ from: ["-boss@x.example"] }).success).toBe(false);
+  });
+
+  it("groups free text so it can't change the precedence of other terms", () => {
+    const criteria = Criteria.parse({ listId: ["l.example"], hasWords: "a OR b" });
+    expect(toGmailFilterCriteria(criteria).query).toBe("list:l.example (a OR b)");
+  });
+
+  it("builds the preview query from exactly the same compiled fields as the filter", () => {
+    const criteria = Criteria.parse({ from: ["a@x.example"], subjectWords: "invoice", doesNotHave: "refund", hasWords: "a OR b" });
+    const filter = toGmailFilterCriteria(criteria);
+    expect(toGmailSearchQuery(criteria)).toBe(`from:(${filter.from}) subject:(${filter.subject}) ${filter.query} -(${filter.negatedQuery})`);
+  });
+});
+
+describe("finding 14: signing domains", () => {
+  it("only counts DKIM passes from the receiving server's header", () => {
+    const identity = identifySender(
+      headers(
+        "From: Bank <alerts@bank.example>",
+        "Authentication-Results: mx.example.com; dkim=fail header.i=@bank.example; dkim=pass header.d=mailer.example",
+        "Authentication-Results: evil.example; dkim=pass header.d=evil.example",
+      ),
+      OWNER,
+    );
+    expect(identity.signingDomains).toEqual(["mailer.example"]);
+  });
+});
+
+describe("finding 15: action combinations and reserved labels", () => {
+  it("rejects trash combined with star or never-spam, and system label names", () => {
+    expect(Actions.safeParse({ trash: true, star: true }).success).toBe(false);
+    expect(Actions.safeParse({ trash: true, neverSpam: true }).success).toBe(false);
+    expect(Actions.safeParse({ addLabels: ["TRASH"] }).success).toBe(false);
+    expect(Actions.safeParse({ addLabels: ["Spam"] }).success).toBe(false);
+  });
+
+  it("drops a forward field even when it is present in the input", () => {
+    expect(Actions.safeParse({ skipInbox: true, forward: "x@evil.example" }).success).toBe(false);
+  });
+});

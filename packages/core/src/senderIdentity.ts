@@ -3,6 +3,7 @@ import {
   domainOf,
   firstHeader,
   parseAddress,
+  parseAddressList,
   parseListId,
   type HeaderMap,
   type MailAddress,
@@ -54,43 +55,60 @@ const VIA_PATTERN = /^['‘“"]?(.*?)['’”"]?\s+via\s+.+$/i;
  * skipping any value that is itself one of the owner's addresses.
  */
 export function identifySender(headers: HeaderMap, owner: OwnerIdentity): SenderIdentity {
-  const ownerAddresses = new Set(owner.addresses.map((a) => a.toLowerCase()));
-  const ownerDomains = new Set([...ownerAddresses].map(domainOf));
-  const isOwner = (address: string | undefined) => !!address && ownerAddresses.has(address.toLowerCase());
+  const ownerAddresses = new Set(owner.addresses.map(canonicalAddress));
+  const ownerDomains = new Set(owner.addresses.map(domainOf));
+  const isOwner = (address: string | undefined) => !!address && ownerAddresses.has(canonicalAddress(address));
   const isOwnerDomain = (domain: string | undefined) =>
     !!domain && [...ownerDomains].some((d) => domain === d || domain.endsWith(`.${d}`));
 
   const from = parseAddress(firstHeader(headers, "From"));
+  const viaName = from?.name ? VIA_PATTERN.exec(from.name)?.[1]?.trim() : undefined;
+  const originalFrom = parseAddress(firstHeader(headers, "X-Original-From"));
+  const originalSender = parseAddress(firstHeader(headers, "X-Original-Sender"));
+
   // A From address that is also where the message was delivered (a group or
   // forwarding address rewriting From) says nothing about the real sender,
-  // even if it isn't in the configured owner list.
-  const recipients = ["To", "Delivered-To", "X-Original-To"].flatMap((name) =>
-    allHeaders(headers, name).flatMap((value) => value.split(",").flatMap((part) => parseAddress(part)?.address ?? [])),
+  // even if it isn't configured. Delivered-To and X-Original-To are stamped by
+  // the receiving server and are trusted. To is written by the sender, so it
+  // only counts when the message also shows the signs of a group rewrite.
+  const deliveredTo = ["Delivered-To", "X-Original-To"].flatMap((name) =>
+    allHeaders(headers, name).flatMap((value) => parseAddressList(value).map((a) => a.address)),
   );
-  for (const recipient of recipients) ownerAddresses.add(recipient);
+  const to = allHeaders(headers, "To").flatMap((value) => parseAddressList(value).map((a) => a.address));
+  const looksRewritten = viaName !== undefined || originalFrom !== undefined || originalSender !== undefined;
+  for (const address of deliveredTo) ownerAddresses.add(canonicalAddress(address));
+  if (looksRewritten) for (const address of to) ownerAddresses.add(canonicalAddress(address));
   const appearsFromOwner = isOwner(from?.address);
 
   const candidates: Array<[IdentitySource, MailAddress | undefined]> = [
     ["from", appearsFromOwner ? undefined : from],
-    ["x-original-from", parseAddress(firstHeader(headers, "X-Original-From"))],
-    ["x-original-sender", parseAddress(firstHeader(headers, "X-Original-Sender"))],
+    ["x-original-from", originalFrom],
+    ["x-original-sender", originalSender],
     ["sender", parseAddress(firstHeader(headers, "Sender"))],
     ["reply-to", parseAddress(firstHeader(headers, "Reply-To"))],
   ];
   const real = candidates.find(([, value]) => value && !isOwner(value.address));
 
   const via = appearsFromOwner && from ? from : undefined;
-  const viaName = from?.name ? VIA_PATTERN.exec(from.name)?.[1]?.trim() : undefined;
   const displayName = real?.[1]?.name ?? viaName ?? (appearsFromOwner ? undefined : from?.name);
 
+  // Google Groups add their own List-ID in the form <groupname.domain>; that
+  // ID matches everything sent through the group, so it is never the newsletter's.
   const listId = parseListId(firstHeader(headers, "List-ID"));
-  const ownListId = listId !== undefined && isOwnerDomain(listId);
+  const groupListIds = new Set(
+    [...ownerAddresses].map((address) => address.replace("@", ".")),
+  );
+  const ownListId = listId !== undefined && (isOwnerDomain(listId) || groupListIds.has(listId));
 
+  // Only the topmost Authentication-Results header is added by the receiving
+  // server; later ones can be forged by the sender. Only DKIM passes count.
+  const receivingResults = allHeaders(headers, "Authentication-Results")[0] ?? "";
   const signingDomains = [
     ...new Set(
-      allHeaders(headers, "Authentication-Results").flatMap((value) =>
-        [...value.matchAll(/header\.[di]=@?([A-Za-z0-9.-]+)/g)].map((m) => (m[1] ?? "").toLowerCase()),
-      ),
+      receivingResults
+        .split(";")
+        .filter((part) => /\bdkim=pass\b/i.test(part))
+        .flatMap((part) => [...part.matchAll(/header\.[di]=@?([A-Za-z0-9.-]+)/g)].map((m) => (m[1] ?? "").toLowerCase())),
     ),
   ].filter((d) => d && !isOwnerDomain(d));
 
@@ -114,4 +132,12 @@ export function identifySender(headers: HeaderMap, owner: OwnerIdentity): Sender
   if (via) identity.via = via;
   if (returnPathDomain) identity.returnPathDomain = returnPathDomain;
   return identity;
+}
+
+/** Lower-cases an address and removes a plus tag, so user+news@x.com matches user@x.com. */
+export function canonicalAddress(address: string): string {
+  const lower = address.toLowerCase();
+  const at = lower.lastIndexOf("@");
+  if (at < 0) return lower;
+  return `${lower.slice(0, at).split("+")[0]}${lower.slice(at)}`;
 }

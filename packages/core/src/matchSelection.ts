@@ -19,6 +19,24 @@ export interface MatchSuggestion {
 const AUTOMATED_LOCAL_PART =
   /^(no-?reply|do-?not-?reply|donotreply|notifications?|notify|alerts?|news(letters?)?|updates?|info|hello|team|mailer|bounces?|marketing|email|postmaster|digest|support)([+._-].*)?$/i;
 
+/**
+ * Domains shared by many unrelated senders: public mailbox providers and
+ * newsletter platforms. Matching a whole one of these would catch strangers.
+ */
+const SHARED_DOMAINS = new Set([
+  "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com",
+  "yahoo.com", "ymail.com", "icloud.com", "me.com", "mac.com", "aol.com",
+  "proton.me", "protonmail.com", "gmx.com", "gmx.net", "mail.com", "zoho.com", "fastmail.com",
+  "substack.com", "beehiiv.com", "ghost.io", "mailchimp.com", "convertkit.com", "kit.com",
+  "medium.com", "buttondown.email", "googlegroups.com", "groups.io",
+]);
+
+/** True when the domain is shared by many unrelated senders. */
+export function isSharedDomain(domain: string): boolean {
+  const lower = domain.toLowerCase();
+  return [...SHARED_DOMAINS].some((d) => lower === d || lower.endsWith(`.${d}`));
+}
+
 /** True when an address looks machine-sent (noreply@, notifications@ and similar). */
 export function isAutomatedAddress(address: string): boolean {
   return AUTOMATED_LOCAL_PART.test(address.slice(0, address.lastIndexOf("@")));
@@ -27,7 +45,9 @@ export function isAutomatedAddress(address: string): boolean {
 /**
  * Chooses default criteria for "filter messages like this one", following the
  * plan's order: List-ID, then the sender's domain for automated senders, then
- * the exact sender address. Anything the user states explicitly is applied by
+ * the exact sender address. A domain is only widened to when the message was
+ * DKIM-signed by that organization and the domain isn't a shared mailbox or
+ * newsletter-platform domain. Anything the user states explicitly is applied by
  * the caller on top of this suggestion and always wins.
  *
  * Never returns a plain "from: owner" filter: for mail that only appears to
@@ -63,7 +83,13 @@ export function suggestMatch(identity: SenderIdentity): MatchSuggestion {
     }
   }
 
-  if (identity.address && identity.domain && isAutomatedAddress(identity.address)) {
+  if (
+    identity.address &&
+    identity.domain &&
+    isAutomatedAddress(identity.address) &&
+    !isSharedDomain(identity.domain) &&
+    signedBySameOrganization(identity.domain, identity.signingDomains)
+  ) {
     return {
       criteria: { from: [`@${identity.domain}`] },
       enforcement: "gmail",
@@ -82,6 +108,11 @@ export function suggestMatch(identity: SenderIdentity): MatchSuggestion {
   }
 
   throw new Error("The sender could not be identified from the message headers.");
+}
+
+/** True when one of the DKIM-passing domains is the sender's domain or a parent or child of it. */
+function signedBySameOrganization(domain: string, signingDomains: readonly string[]): boolean {
+  return signingDomains.some((d) => d === domain || domain.endsWith(`.${d}`) || d.endsWith(`.${domain}`));
 }
 
 function quote(text: string): string {
