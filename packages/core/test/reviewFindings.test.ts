@@ -323,4 +323,12 @@ describe("re-review: a name with no letters or digits never stands in for the re
     );
     expect(suggestMatch(identity).criteria).toEqual({ from: ["group@example.com"], hasWords: '"Weekly News"' });
   });
+
+  it("accepts a name in a script whose vowel signs are combining marks", () => {
+    const identity = identifySender(
+      headers("From: group@example.com", "Delivered-To: user@example.com", "X-Original-From: दैनिक <news@corp.example>"),
+      OWNER,
+    );
+    expect(suggestMatch(identity).criteria).toEqual({ from: ["group@example.com"], hasWords: '"दैनिक"' });
+  });
 });
