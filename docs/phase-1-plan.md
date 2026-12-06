@@ -39,9 +39,13 @@ Everything happens by email to the command address (`you+sift@yourdomain.com` or
 
 **Example preview:** "This matches 23 messages, for example: 'Your March invoice', 'Invoice 4471 is ready', 'Payment received'. Filter: `list:billing.acme.example` → label Receipts, skip inbox. Reply 'yes' to apply."
 
+**Preview table:** the preview shows a table of the matching emails, one row per message: date received, the real sender (and the From address when it differs), the To address it arrived at, the subject, the mailing-list ID if any, and where the message is now (inbox or label, read or unread). When a rule matches on words in the message, each row also shows a short snippet with a few words on each side of the match and the matched words highlighted, so it's clear why it matched. Large matches show the 20 most recent rows plus the total count.
+
 ## Rule model and how matches are chosen
 
 **Each rule records:** a name; provider-neutral match criteria (List-ID, sender address, sender domain, to, subject words, has words, excluded words); actions; how it is enforced (a Gmail filter, or by Sifter itself); group membership; the IDs of the Gmail filters it produced; and the command that created it. Gmail filters are treated as compiled output of these records, never as the record itself.
+
+**Criteria Gmail filters can use**, all supported in the rule schema: From, To (including Cc), Subject, has the words, doesn't have, size (larger or smaller than), has attachment, and excluding chats. Inside "has the words" Gmail also accepts operators, which the schema covers too: `list:` (mailing-list ID), `deliveredto:` (the address it was actually delivered to, useful for plus addresses and groups), `cc:`, `filename:` (attachment name or type), `has:` for Drive, Docs, Sheets, Slides or YouTube links, `category:` (Promotions, Updates and so on), exact phrases, OR, exclusions and grouping. Gmail search also documents a `header:` operator for custom header values; phase 1 tests whether filters honor it, since matching on headers like Sender would handle newsletters that appear to come from you without a Sifter-enforced rule.
 
 **Allowed actions:** add a label, skip the inbox, mark as read, star, never send to spam, mark not important, move to Trash. Forwarding and permanent deletion are not in the schema at all.
 
