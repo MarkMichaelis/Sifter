@@ -164,13 +164,13 @@ describe("GmailProvider.getMessage", () => {
         headers: [],
         body: {
           data: Buffer.from(
-            '<stylex>A&#46</stylex> Con<!-- > -->fi<span title=">">rm&#x2e <style>p{}</style>B',
+            '<stylex>A&#46</stylex> Con<!-- > -->fi<span title=">">rm&#x2e <style>p{}</style>B<style><!--</style><blockquote>C</blockquote><!-->D',
           ).toString("base64url"),
         },
       },
     };
     const { provider } = harness([at("GET", "/messages/m1", () => json(html))]);
-    expect((await provider.getMessage("m1", { body: true })).text).toBe("A. Confirm. B");
+    expect((await provider.getMessage("m1", { body: true })).text).toBe("A. Confirm. B\nC\nD");
   });
 
   it("asks only for the named headers when no body is needed", async () => {

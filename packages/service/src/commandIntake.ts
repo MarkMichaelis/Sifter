@@ -227,15 +227,22 @@ async function ownWordsOnly(
   if (FORWARD_MARKER.test(body)) return false;
   const isReply =
     nonBlank(firstHeader(headers, "In-Reply-To")) || nonBlank(firstHeader(headers, "References")) || REPLY_SUBJECT.test(subject);
-  if (!isReply) return !quoteFound && !FORWARD_SUBJECT.test(subject);
+  const paragraphs = text.split(/\n\s*\n/);
+  const firstParagraph = paragraphs[0] ?? "";
+  if (!isReply) {
+    // A forward in a language the checks above don't know still carries a
+    // header block or separator after the owner's words.
+    if (quoteFound || FORWARD_SUBJECT.test(subject)) return false;
+    if (!readCommandOptions(firstParagraph, { quoteRemoved: true }).applyWithoutPreview) return false;
+    return !text.split("\n").some((line) => looksAddedByClient(line, { allowAddress: true }));
+  }
   if (!original || !quoteFound) return false;
   // Everything a client adds to a reply (attribution, header block, quoted
   // text) comes after the owner's words, and every part of it is the
   // sender's to shape. So only a confirm in the first paragraph counts, and
   // not when that paragraph itself looks like an attribution or header block.
-  const firstParagraph = text.split(/\n\s*\n/)[0] ?? "";
   if (!readCommandOptions(firstParagraph, { quoteRemoved: true }).applyWithoutPreview) return false;
-  if (firstParagraph.split("\n").some(looksAddedByClient)) return false;
+  if (firstParagraph.split("\n").some((line) => looksAddedByClient(line))) return false;
   const originalHeaders = headersFromList(original.headers);
   const pointsAtCommand = ["Reply-To", "To", "Cc", "From", "Sender"].some((name) =>
     allHeaders(originalHeaders, name).some((value) =>
@@ -277,12 +284,12 @@ async function ownWordsOnly(
  * attribution in any language), a "Name: value" header line, one holding an
  * address, or a separator rule.
  */
-function looksAddedByClient(line: string): boolean {
-  const trimmed = line.trim();
+function looksAddedByClient(line: string, options: { allowAddress?: boolean } = {}): boolean {
+  const trimmed = line.replace(INVISIBLE, "").trim();
   return (
     /[:：]$/.test(trimmed) ||
     /^[\p{L}][\p{L} -]{0,24}[:：]\s/u.test(trimmed) ||
-    trimmed.includes("@") ||
+    (!options.allowAddress && trimmed.includes("@")) ||
     /^[-_=*]{3,}/.test(trimmed)
   );
 }
