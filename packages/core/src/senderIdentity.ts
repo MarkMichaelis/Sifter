@@ -77,14 +77,16 @@ export function identifySender(headers: HeaderMap, owner: OwnerIdentity): Sender
   const to = allHeaders(headers, "To").flatMap((value) => parseAddressList(value).map((a) => a.address));
   const looksRewritten = viaName !== undefined || originalFrom !== undefined || originalSender !== undefined;
   for (const address of deliveredTo) ownerAddresses.add(canonicalAddress(address));
-  if (looksRewritten) {
-    for (const address of to) ownerAddresses.add(canonicalAddress(address));
-    // A "'X' via Group" name, or an original sender that differs from From, means
-    // From is the group's own address whatever To says.
-    const differsFromOriginal = [originalFrom, originalSender].some(
-      (original) => original !== undefined && from !== undefined && canonicalAddress(original.address) !== canonicalAddress(from.address),
-    );
-    if (from && (viaName !== undefined || differsFromOriginal)) ownerAddresses.add(canonicalAddress(from.address));
+  if (looksRewritten && from) {
+    // The rewrite signals above are written by the sender, so From is only
+    // treated as a group address when something else corroborates it: From is
+    // also a To address, or the List-ID is the Google Groups form of From
+    // (group@domain -> group.domain).
+    const fromAddress = canonicalAddress(from.address);
+    const listIdForGroup = parseListId(firstHeader(headers, "List-ID"));
+    const toMatches = to.some((address) => canonicalAddress(address) === fromAddress);
+    const listMatches = listIdForGroup !== undefined && listIdForGroup === fromAddress.replace("@", ".");
+    if (toMatches || listMatches) ownerAddresses.add(fromAddress);
   }
   const appearsFromOwner = isOwner(from?.address);
 
