@@ -109,10 +109,17 @@ export function parsePushNotification(body: string): GmailNotification | undefin
     };
     if (typeof payload.emailAddress !== "string" || !payload.emailAddress.includes("@")) return undefined;
     if (typeof payload.historyId !== "string" && typeof payload.historyId !== "number") return undefined;
-    return { emailAddress: payload.emailAddress, historyId: String(payload.historyId) };
+    const historyId = String(payload.historyId);
+    if (!isHistoryId(historyId)) return undefined;
+    return { emailAddress: payload.emailAddress, historyId };
   } catch {
     return undefined;
   }
+}
+
+/** Gmail history IDs are unsigned decimal integers; anything else is malformed. */
+export function isHistoryId(value: string): boolean {
+  return /^\d{1,30}$/.test(value);
 }
 
 /** Reads the request body, or returns undefined when it is larger than the limit. */

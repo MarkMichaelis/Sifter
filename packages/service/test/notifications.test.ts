@@ -4,6 +4,7 @@ import {
   InMemoryProcessingStateStore,
   NotificationProcessor,
   type MailboxHistory,
+  type MessageHandler,
 } from "../src/notifications.js";
 import { RetryLaterError } from "../src/server.js";
 
@@ -41,13 +42,14 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
   return { promise, resolve };
 }
 
-function setup(options: { now?: () => number } = {}) {
+function setup(options: { now?: () => number; handlerTimeoutMs?: number; store?: InMemoryProcessingStateStore } = {}) {
   const history = new FakeHistory();
-  const store = new InMemoryProcessingStateStore();
+  const store = options.store ?? new InMemoryProcessingStateStore();
   const handled: string[] = [];
-  let handler = async (_account: string, messageId: string) => void handled.push(messageId);
-  const processor = new NotificationProcessor(history, store, (a, m) => handler(a, m), {
+  let handler: MessageHandler = async (_account, messageId) => void handled.push(messageId);
+  const processor = new NotificationProcessor(history, store, (a, m, signal) => handler(a, m, signal), {
     leaseMs: 15 * 60_000,
+    handlerTimeoutMs: options.handlerTimeoutMs ?? 60_000,
     now: options.now ?? (() => 1_000),
   });
   return {
@@ -159,25 +161,148 @@ describe("NotificationProcessor", () => {
     await slow;
   });
 
-  it("keeps the cursor and releases the message when the handler fails, so a retry handles it", async () => {
+  it("handles the other messages when one fails, keeps the cursor and retries the failed one", async () => {
     const { history, store, processor, handled, setHandler } = setup();
     const start = history.add("old");
     await store.advanceCursor(ACCOUNT, start);
     history.add("m1");
-    const latest = history.add("m2");
+    history.add("m2");
+    const latest = history.add("m3");
     setHandler(async (_a, id) => {
-      if (id === "m2") throw new Error("transient");
+      if (id === "m1") throw new Error("transient");
       handled.push(id);
     });
 
     await expect(processor.process({ emailAddress: ACCOUNT, historyId: latest })).rejects.toThrow("transient");
+    expect(handled).toEqual(["m2", "m3"]);
     expect(await store.getCursor(ACCOUNT)).toBe(start);
 
     setHandler(async (_a, id) => void handled.push(id));
     await processor.process({ emailAddress: ACCOUNT, historyId: latest });
 
-    expect(handled).toEqual(["m1", "m2"]);
+    expect(handled).toEqual(["m2", "m3", "m1"]);
     expect(await store.getCursor(ACCOUNT)).toBe(latest);
+  });
+
+  it("does not let a failed run stop the next queued notification", async () => {
+    const { history, store, processor, handled, setHandler } = setup();
+    await store.advanceCursor(ACCOUNT, history.add("old"));
+    const latest = history.add("m1");
+    const gate = deferred();
+    let calls = 0;
+    setHandler(async (_a, id) => {
+      calls++;
+      await gate.promise;
+      if (calls === 1) throw new Error("transient");
+      handled.push(id);
+    });
+
+    const first = processor.process({ emailAddress: ACCOUNT, historyId: latest });
+    const second = processor.process({ emailAddress: ACCOUNT, historyId: latest });
+    gate.resolve();
+
+    await expect(first).rejects.toThrow("transient");
+    expect((await second).status).toBe("processed");
+    expect(handled).toEqual(["m1"]);
+  });
+
+  it("handles a message listed twice in one history range once", async () => {
+    const { history, store, processor, handled } = setup();
+    await store.advanceCursor(ACCOUNT, history.add("old"));
+    history.reReported.push("m1");
+    const latest = history.add("m1");
+
+    await processor.process({ emailAddress: ACCOUNT, historyId: latest });
+
+    expect(handled).toEqual(["m1"]);
+  });
+
+  it("handles each message once when two instances share one store", async () => {
+    const store = new InMemoryProcessingStateStore();
+    const a = setup({ store });
+    await store.advanceCursor(ACCOUNT, a.history.add("old"));
+    const latest = a.history.add("m1");
+    const b = setup({ store });
+    b.history.add("old");
+    b.history.add("m1");
+    const gate = deferred();
+    a.setHandler(async (_x, id) => {
+      await gate.promise;
+      a.handled.push(id);
+    });
+
+    const first = a.processor.process({ emailAddress: ACCOUNT, historyId: latest });
+    await new Promise((r) => setTimeout(r, 0));
+    await expect(b.processor.process({ emailAddress: ACCOUNT, historyId: latest })).rejects.toBeInstanceOf(
+      RetryLaterError,
+    );
+    gate.resolve();
+    await first;
+    expect((await b.processor.process({ emailAddress: ACCOUNT, historyId: latest })).status).toBe("up-to-date");
+
+    expect(a.handled).toEqual(["m1"]);
+    expect(b.handled).toEqual([]);
+  });
+
+  it("gives up waiting on a handler that runs too long, signals it to stop and keeps its claim", async () => {
+    const { history, store, processor, setHandler } = setup({ handlerTimeoutMs: 5 });
+    const start = history.add("old");
+    await store.advanceCursor(ACCOUNT, start);
+    const latest = history.add("m1");
+    let signal: AbortSignal | undefined;
+    setHandler((_a, _id, s) => {
+      signal = s;
+      return new Promise(() => {});
+    });
+
+    await expect(processor.process({ emailAddress: ACCOUNT, historyId: latest })).rejects.toThrow(/took longer/);
+
+    expect(signal?.aborted).toBe(true);
+    expect(await store.getCursor(ACCOUNT)).toBe(start);
+    // The abandoned handler may still be running, so the claim holds until its lease expires.
+    expect((await store.claimMessage(ACCOUNT, "m1", 2_000, 10)).status).toBe("busy");
+  });
+
+  it("runs a message again only after its lease expires when marking it done fails", async () => {
+    let now = 1_000;
+    const store = new InMemoryProcessingStateStore();
+    const { history, processor, handled } = setup({ now: () => now, store });
+    await store.advanceCursor(ACCOUNT, history.add("old"));
+    const latest = history.add("m1");
+    const complete = store.completeMessage.bind(store);
+    store.completeMessage = async () => {
+      throw new Error("store unavailable");
+    };
+
+    await expect(processor.process({ emailAddress: ACCOUNT, historyId: latest })).rejects.toThrow("store unavailable");
+    store.completeMessage = complete;
+    await expect(processor.process({ emailAddress: ACCOUNT, historyId: latest })).rejects.toBeInstanceOf(
+      RetryLaterError,
+    );
+    now += 15 * 60_000 + 1;
+    await processor.process({ emailAddress: ACCOUNT, historyId: latest });
+
+    expect(handled).toEqual(["m1", "m1"]);
+  });
+
+  it("asks for a retry when Gmail's history is behind the notification", async () => {
+    const { history, store, processor } = setup();
+    const start = history.add("old");
+    await store.advanceCursor(ACCOUNT, start);
+    const latest = history.add("m1");
+
+    await expect(
+      processor.process({ emailAddress: ACCOUNT, historyId: String(BigInt(latest) + 100n) }),
+    ).rejects.toBeInstanceOf(RetryLaterError);
+    expect(await store.getCursor(ACCOUNT)).toBe(start);
+  });
+
+  it("refuses a history ID that isn't a decimal number, before touching the cursor", async () => {
+    const { store, processor } = setup();
+    for (const historyId of ["abc", "", " 12 ", "0x10", "1e+21", "1.5"]) {
+      await expect(processor.process({ emailAddress: ACCOUNT, historyId })).rejects.toThrow(/history ID/);
+    }
+    expect(await store.getCursor(ACCOUNT)).toBeUndefined();
   });
 
   it("asks for a retry without moving the cursor past a message another instance is handling", async () => {
@@ -185,7 +310,7 @@ describe("NotificationProcessor", () => {
     const start = history.add("old");
     await store.advanceCursor(ACCOUNT, start);
     const latest = history.add("m1");
-    expect(await store.claimMessage(ACCOUNT, "m1", 1_000, 15 * 60_000)).toBe("claimed");
+    expect((await store.claimMessage(ACCOUNT, "m1", 1_000, 15 * 60_000)).status).toBe("claimed");
 
     await expect(processor.process({ emailAddress: ACCOUNT, historyId: latest })).rejects.toBeInstanceOf(
       RetryLaterError,
@@ -234,15 +359,34 @@ describe("InMemoryProcessingStateStore", () => {
 
   it("refuses to claim a message that is claimed or done", async () => {
     const store = new InMemoryProcessingStateStore();
-    expect(await store.claimMessage(ACCOUNT, "m1", 0, 10)).toBe("claimed");
-    expect(await store.claimMessage(ACCOUNT, "m1", 5, 10)).toBe("busy");
-    await store.completeMessage(ACCOUNT, "m1");
-    expect(await store.claimMessage(ACCOUNT, "m1", 1_000_000, 10)).toBe("done");
+    const claim = await store.claimMessage(ACCOUNT, "m1", 0, 10);
+    expect(claim.status).toBe("claimed");
+    expect((await store.claimMessage(ACCOUNT, "m1", 5, 10)).status).toBe("busy");
+    if (claim.status === "claimed") await store.completeMessage(ACCOUNT, "m1", claim.token);
+    expect((await store.claimMessage(ACCOUNT, "m1", 1_000_000, 10)).status).toBe("done");
   });
 
   it("keeps accounts apart", async () => {
     const store = new InMemoryProcessingStateStore();
-    expect(await store.claimMessage(ACCOUNT, "m1", 0, 10)).toBe("claimed");
-    expect(await store.claimMessage("other@example.com", "m1", 0, 10)).toBe("claimed");
+    expect((await store.claimMessage(ACCOUNT, "m1", 0, 10)).status).toBe("claimed");
+    expect((await store.claimMessage("other@example.com", "m1", 0, 10)).status).toBe("claimed");
+  });
+
+  it("ignores completing or releasing a claim that someone else has since taken over", async () => {
+    const store = new InMemoryProcessingStateStore();
+    const stale = await store.claimMessage(ACCOUNT, "m1", 0, 10);
+    const current = await store.claimMessage(ACCOUNT, "m1", 20, 10);
+    if (stale.status !== "claimed" || current.status !== "claimed") throw new Error("expected claims");
+
+    await store.releaseMessage(ACCOUNT, "m1", stale.token);
+    expect((await store.claimMessage(ACCOUNT, "m1", 21, 10)).status).toBe("busy");
+    await store.completeMessage(ACCOUNT, "m1", stale.token);
+    expect((await store.claimMessage(ACCOUNT, "m1", 31, 10)).status).toBe("claimed");
+  });
+
+  it("refuses to store a cursor that isn't a decimal history ID", async () => {
+    const store = new InMemoryProcessingStateStore();
+    await expect(store.advanceCursor(ACCOUNT, "abc")).rejects.toThrow(/history ID/);
+    expect(await store.getCursor(ACCOUNT)).toBeUndefined();
   });
 });
