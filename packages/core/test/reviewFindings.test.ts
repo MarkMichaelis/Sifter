@@ -260,3 +260,23 @@ describe("re-review: remaining items", () => {
     expect(identity.signingDomains).toEqual([]);
   });
 });
+
+describe("re-review N2: group detection needs corroboration the sender can't supply", () => {
+  it("doesn't let a forged X-Original-From redirect the match", () => {
+    const identity = identifySender(
+      headers("From: Promo <promo@spam.example>", "To: user@example.com", "X-Original-From: Boss <boss@corp.example>"),
+      OWNER,
+    );
+    expect(identity.appearsFromOwner).toBe(false);
+    expect(suggestMatch(identity).criteria).toEqual({ from: ["promo@spam.example"] });
+  });
+
+  it("doesn't treat an ordinary 'via' sender as the owner's group", () => {
+    const identity = identifySender(
+      headers("From: John Smith via LinkedIn <messages-noreply@linkedin.com>", "To: user@example.com"),
+      OWNER,
+    );
+    expect(identity.appearsFromOwner).toBe(false);
+    expect(identity.address).toBe("messages-noreply@linkedin.com");
+  });
+});
