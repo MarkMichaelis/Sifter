@@ -293,7 +293,9 @@ describe("NotificationProcessor", () => {
       return new Promise(() => {});
     });
 
-    await expect(processor.process({ emailAddress: ACCOUNT, historyId: latest })).rejects.toThrow(/took longer/);
+    const run = processor.process({ emailAddress: ACCOUNT, historyId: latest });
+    await expect(run).rejects.toThrow(/took longer/);
+    await expect(run).rejects.toBeInstanceOf(RetryLaterError);
 
     expect(started).toEqual(["m1"]);
     expect(signal?.aborted).toBe(true);
@@ -314,6 +316,49 @@ describe("NotificationProcessor", () => {
     await new Promise((r) => setTimeout(r, 0));
 
     expect((await store.claimMessage(ACCOUNT, "m1", 2_000, 10)).status).toBe("done");
+  });
+
+  it("releases the claim when a timed-out handler stops with an error", async () => {
+    const { history, store, processor, setHandler } = setup({ handlerTimeoutMs: 5 });
+    await store.advanceCursor(ACCOUNT, history.add("old"));
+    const latest = history.add("m1");
+    setHandler(
+      (_a, _id, signal) =>
+        new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted")))),
+    );
+
+    const result = processor.process({ emailAddress: ACCOUNT, historyId: latest });
+    await expect(result).rejects.toBeInstanceOf(RetryLaterError);
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect((await store.claimMessage(ACCOUNT, "m1", 2_000, 10)).status).toBe("claimed");
+  });
+
+  it("counts the time spent waiting behind an earlier notification against the budget", async () => {
+    let now = 1_000;
+    const { history, store, processor, handled, setHandler } = setup({ now: () => now, handlerTimeoutMs: 100_000 });
+    await store.advanceCursor(ACCOUNT, history.add("old"));
+    const first = history.add("m1");
+    const gate = deferred();
+    const started = deferred();
+    setHandler(async (_a, id) => {
+      started.resolve();
+      await gate.promise;
+      handled.push(id);
+      now += 100_000;
+    });
+
+    const run1 = processor.process({ emailAddress: ACCOUNT, historyId: first });
+    await started.promise;
+    now += 50_000;
+    const second = history.add("m2");
+    const run2 = processor.process({ emailAddress: ACCOUNT, historyId: second });
+    gate.resolve();
+
+    expect((await run1).status).toBe("processed");
+    // run2 arrived 50 s in and waited 100 s behind run1: its 100 s budget is spent.
+    await expect(run2).rejects.toBeInstanceOf(RetryLaterError);
+    expect(handled).toEqual(["m1"]);
   });
 
   it("stops claiming new messages once the notification's time budget is spent", async () => {

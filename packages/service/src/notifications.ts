@@ -100,7 +100,8 @@ export type ProcessResult =
   | { status: "history-expired" }
   | { status: "processed"; handled: number; skipped: number };
 
-class HandlerTimeoutError extends Error {
+/** A message ran past the notification's time budget; Pub/Sub retries it after its backoff. */
+class HandlerTimeoutError extends RetryLaterError {
   constructor(messageId: string, ms: number) {
     super(`Handling message ${messageId} took longer than ${ms} ms.`);
     this.name = "HandlerTimeoutError";
@@ -132,7 +133,11 @@ export class NotificationProcessor {
     }
     const account = notification.emailAddress;
     const previous = this.queues.get(account) ?? Promise.resolve();
-    const run = previous.catch(() => undefined).then(() => this.processNow(account, notification.historyId));
+    // The budget counts from arrival, including the wait behind earlier notifications.
+    const deadline = this.now() + this.handlerTimeoutMs;
+    const run = previous
+      .catch(() => undefined)
+      .then(() => this.processNow(account, notification.historyId, deadline));
     this.queues.set(account, run);
     // Forget the queue once it drains, so idle accounts hold no memory.
     void run
@@ -143,7 +148,7 @@ export class NotificationProcessor {
     return run;
   }
 
-  private async processNow(account: string, notifiedHistoryId: string): Promise<ProcessResult> {
+  private async processNow(account: string, notifiedHistoryId: string, deadline: number): Promise<ProcessResult> {
     const cursor = await this.store.getCursor(account);
     if (cursor === undefined) {
       // No starting point yet: start here. Anything earlier is the daily catch-up's job.
@@ -171,12 +176,10 @@ export class NotificationProcessor {
     // Messages run in history order, oldest first, and the loop stops at the
     // first one that can't finish, so a later command (a "yes" after a
     // revision) never overtakes an earlier one.
-    const deadline = this.now() + this.handlerTimeoutMs;
     let handled = 0;
     let skipped = 0;
     for (const messageId of new Set(changes.messageIds)) {
-      const remaining = deadline - this.now();
-      if (remaining <= 0) {
+      if (deadline - this.now() <= 0) {
         throw new RetryLaterError("This notification used its time budget; the rest waits for a retry.");
       }
       const claim = await this.store.claimMessage(account, messageId, this.now(), this.leaseMs);
@@ -188,7 +191,7 @@ export class NotificationProcessor {
         throw new RetryLaterError("A message in this notification is still being handled by another delivery.");
       }
       try {
-        await this.handleWithTimeout(account, messageId, claim.token, remaining);
+        await this.handleWithTimeout(account, messageId, claim.token, Math.max(deadline - this.now(), 1));
       } catch (error) {
         // A timed-out handler may still be running: keep its claim until the lease expires.
         if (!(error instanceof HandlerTimeoutError)) await this.release(account, messageId, claim.token);
@@ -211,8 +214,9 @@ export class NotificationProcessor {
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
-        controller.abort();
+        // Reject first, so the race settles on the timeout even if the handler rejects as soon as it is aborted.
         reject(new HandlerTimeoutError(messageId, ms));
+        controller.abort();
       }, ms);
     });
     try {
@@ -229,12 +233,15 @@ export class NotificationProcessor {
   private finishLate(account: string, messageId: string, token: string, work: Promise<void>): void {
     work.then(
       () => this.store.completeMessage(account, messageId, token),
-      (error: unknown) =>
-        log("WARNING", "A message handler failed after it timed out; it will run again when its claim lapses.", {
+      (error: unknown) => {
+        log("WARNING", "A message handler failed after it timed out; releasing it for a retry.", {
           account,
           messageId,
           error: error instanceof Error ? error.message : String(error),
-        }),
+        });
+        // The handler has stopped, so the message can be retried at once.
+        return this.release(account, messageId, token);
+      },
     ).catch(() => undefined);
   }
 

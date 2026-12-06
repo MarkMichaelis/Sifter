@@ -52,6 +52,7 @@ jobs:
             --min-instances=0
             --max-instances=2
             --memory=512Mi
+            --timeout=300
 
       - name: Show the service URL
         run: echo "Deployed to ${{ steps.deploy.outputs.url }}"
