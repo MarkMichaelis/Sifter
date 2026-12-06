@@ -1,0 +1,100 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
+import { createServer, parsePushNotification, type GmailNotification } from "../src/server.js";
+
+function pushBody(payload: unknown): string {
+  return JSON.stringify({
+    message: { data: Buffer.from(JSON.stringify(payload)).toString("base64"), messageId: "1" },
+    subscription: "projects/p/subscriptions/s",
+  });
+}
+
+describe("parsePushNotification", () => {
+  it("decodes Gmail's notification", () => {
+    expect(parsePushNotification(pushBody({ emailAddress: "user@example.com", historyId: 12345 }))).toEqual({
+      emailAddress: "user@example.com",
+      historyId: "12345",
+    });
+  });
+
+  it("rejects malformed bodies", () => {
+    expect(parsePushNotification("not json")).toBeUndefined();
+    expect(parsePushNotification(JSON.stringify({ message: {} }))).toBeUndefined();
+    expect(parsePushNotification(pushBody({ historyId: 1 }))).toBeUndefined();
+  });
+});
+
+describe("service endpoints", () => {
+  let server: Server;
+  let base: string;
+  const received: GmailNotification[] = [];
+  const daily = vi.fn(async () => {});
+
+  beforeEach(async () => {
+    received.length = 0;
+    daily.mockClear();
+    server = createServer(
+      { accounts: ["user@example.com"], version: "test" },
+      { onGmailNotification: async (n) => void received.push(n), onDailyJob: daily },
+    );
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+
+  afterEach(async () => {
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  it("reports health", async () => {
+    const res = await fetch(`${base}/healthz`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ status: "ok", version: "test", accounts: 1 });
+  });
+
+  it("passes notifications for configured accounts to the handler", async () => {
+    const res = await fetch(`${base}/pubsub/gmail`, {
+      method: "POST",
+      body: pushBody({ emailAddress: "User@Example.com", historyId: "99" }),
+    });
+    expect(res.status).toBe(204);
+    expect(received).toEqual([{ emailAddress: "User@Example.com", historyId: "99" }]);
+  });
+
+  it("acknowledges but ignores unknown accounts and malformed messages", async () => {
+    for (const body of [pushBody({ emailAddress: "other@example.org", historyId: 1 }), "garbage"]) {
+      const res = await fetch(`${base}/pubsub/gmail`, { method: "POST", body });
+      expect(res.status).toBe(204);
+    }
+    expect(received).toEqual([]);
+  });
+
+  it("runs the daily job", async () => {
+    const res = await fetch(`${base}/jobs/daily`, { method: "POST" });
+    expect(res.status).toBe(204);
+    expect(daily).toHaveBeenCalledOnce();
+  });
+
+  it("returns 500 so Pub/Sub retries when the handler fails", async () => {
+    const failing = createServer(
+      { accounts: ["user@example.com"], version: "test" },
+      {
+        onGmailNotification: async () => {
+          throw new Error("boom");
+        },
+        onDailyJob: async () => {},
+      },
+    );
+    await new Promise<void>((resolve) => failing.listen(0, resolve));
+    const url = `http://127.0.0.1:${(failing.address() as AddressInfo).port}/pubsub/gmail`;
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const res = await fetch(url, { method: "POST", body: pushBody({ emailAddress: "user@example.com", historyId: 1 }) });
+    stdout.mockRestore();
+    expect(res.status).toBe(500);
+    await new Promise((resolve) => failing.close(resolve));
+  });
+
+  it("returns 404 for anything else", async () => {
+    expect((await fetch(`${base}/`)).status).toBe(404);
+  });
+});
