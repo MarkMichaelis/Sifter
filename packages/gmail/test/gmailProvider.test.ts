@@ -141,6 +141,21 @@ describe("GmailProvider.getMessage", () => {
     expect((await provider.getMessage("m1", { body: true })).text).toBe("Label these Receipts& archive\nConfirm.");
   });
 
+  it("decodes numeric and common named character references, and drops invisible characters, in an HTML part", async () => {
+    const html = {
+      ...full,
+      payload: {
+        mimeType: "text/html",
+        headers: [],
+        body: {
+          data: Buffer.from("<p>&#67;on&#x66;irm&apos;s&hellip; Con\u200bfi&shy;rm&#8203;.</p>").toString("base64url"),
+        },
+      },
+    };
+    const { provider } = harness([at("GET", "/messages/m1", () => json(html))]);
+    expect((await provider.getMessage("m1", { body: true })).text).toBe("Confirm's\u2026 Confirm.");
+  });
+
   it("asks only for the named headers when no body is needed", async () => {
     const { provider, requests } = harness([at("GET", "/messages/m1", () => json({ ...full, payload: { headers: [] } }))]);
 

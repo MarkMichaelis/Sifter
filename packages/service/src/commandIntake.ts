@@ -9,7 +9,7 @@ import {
   readCommandOptions,
   type CommandOptions,
 } from "@sifter/core";
-import { GmailApiError, type MailMessage, type MailProvider, type MessageHeader } from "@sifter/gmail";
+import { GmailApiError, INVISIBLE, type MailMessage, type MailProvider, type MessageHeader } from "@sifter/gmail";
 import { log } from "./server.js";
 
 /**
@@ -165,9 +165,12 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
   if (wanted.length) {
     const thread = await mail.getThread(meta.threadId, [...REPLIED_TO_HEADERS, SIFTER_COMMAND_HEADER]);
     for (const id of wanted) {
-      original = thread.find(
+      const found = thread.filter(
         (m) => m.id !== messageId && messageIds(firstHeader(headersFromList(m.headers), "Message-ID"))[0] === id,
       );
+      // Two messages with one Message-ID: no telling which was replied to.
+      if (found.length > 1) break;
+      original = found[0];
       if (original) break;
     }
     if (original) {
@@ -241,12 +244,21 @@ async function ownWordsOnly(
     if (error instanceof GmailApiError && error.status === 404) return false;
     throw error;
   }
-  if (renderings.some((r) => readCommandOptions(r, { quoteRemoved: true }).applyWithoutPreview)) return false;
+  // The sender also controls its address headers, whose display names a
+  // client writes into the attribution line above the quote.
+  const addressHeaders = ["From", "Sender", "Reply-To", "To", "Cc"].flatMap((name) => allHeaders(originalHeaders, name));
+  renderings.push(...addressHeaders);
+  if (renderings.some((r) => readCommandOptions(r.replace(INVISIBLE, ""), { quoteRemoved: true }).applyWithoutPreview)) {
+    return false;
+  }
+  const addresses = addressHeaders
+    .flatMap((value) => parseAddressList(value).map((a) => a.address.toLowerCase()))
+    .filter((a) => a.includes("@"));
   const originalText = normalise(renderings.join("\n"));
   return !text
     .split("\n")
     .map(normalise)
-    .some((line) => line.length > 0 && originalText.includes(line));
+    .some((line) => line.length > 0 && (originalText.includes(line) || addresses.some((a) => line.includes(a))));
 }
 
 // Common reply and forward subject prefixes, English and other languages.
@@ -256,7 +268,7 @@ const FORWARD_SUBJECT = /^\s*(fwd?|wg|tr|rv|enc|vb|doorst|i|vl|pd)\s*:/i;
 const FORWARD_MARKER = /^\s*(-{2,}[^\n-][^\n]*?-{2,}\s*$|begin forwarded message:)/im;
 
 function normalise(text: string): string {
-  return text.replace(/\s+/g, " ").trim().toLowerCase();
+  return text.replace(INVISIBLE, "").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
 function nonBlank(value: string | undefined): boolean {
