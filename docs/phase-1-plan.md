@@ -60,7 +60,7 @@ A group entry with extra conditions, such as "archive mail from this address onl
 3. The sender is an automated address (noreply, notifications and similar): match the sender's domain.
 4. Otherwise: match the exact sender address.
 
-**Mail that appears to be from you:** Sifter works out the real sender from List-ID, Sender, Return-Path, List-Unsubscribe and related headers. It uses the List-ID when there is one. Otherwise it matches your address plus a distinctive term, such as the newsletter's name or its unsubscribe domain. If neither is reliable, the rule is enforced by Sifter itself. It never creates a plain "from: me" filter. "Me" includes every address the message was delivered to: when the From address is also the To or Delivered-To address (a group such as a family or company Google Group rewriting From), Sifter ignores it as the sender, even if that group isn't configured.
+**Mail that appears to be from you:** Sifter works out the real sender from List-ID, Sender, Return-Path, List-Unsubscribe and related headers. It uses the List-ID when there is one. Otherwise it matches your address plus a distinctive term, such as the newsletter's name or its unsubscribe domain. If neither is reliable, the rule is enforced by Sifter itself. It never creates a plain "from: me" filter. "Me" includes every address the message was delivered to, as the receiving server records it in Delivered-To or X-Original-To. A From address counts as a group address (a group such as a family or company Google Group rewriting From) only with extra evidence: the message must show a group rewrite (a "via" display name, or an X-Original-From or X-Original-Sender header), and either From is also a To address or the List-ID is the Google Groups form of From. Sifter then ignores it as the sender, even if that group isn't configured. Because a sender can forge the rewrite headers, a rule for mail that came through a group always matches the group address together with the original sender, never the original sender alone.
 
 **Sifter-enforced rules:** for criteria Gmail filters can't express, Sifter checks new inbox mail and applies the actions itself. These take up to about a minute and only work while Sifter is running.
 
@@ -142,6 +142,6 @@ Verification codes to Pushover, newsletter digests (ported from an earlier C# pr
 3. Existing filters are imported, consolidated and managed after approval.
 4. New rules also process matching inbox messages by default; "don't process inbox" limits them to new mail.
 5. Applying without a preview sends a confirmation email straight to Trash.
-8. Only "confirm" and "apply" skip the preview. "Skip" is not a keyword, because it is ambiguous with actions such as "skip the inbox".
-6. Gemini on Vertex AI is the default model; Claude on Vertex AI is a configurable alternative.
-7. Public repository, so CI minutes are free. Test fixtures are anonymized and header-only; no newsletter content is committed. Process tooling is installed on the development machine, not committed.
+6. Only "confirm" and "apply" skip the preview. "Skip" is not a keyword, because it is ambiguous with actions such as "skip the inbox".
+7. Gemini on Vertex AI is the default model; Claude on Vertex AI is a configurable alternative.
+8. Public repository, so CI minutes are free. Test fixtures are anonymized and header-only; no newsletter content is committed. Process tooling is installed on the development machine, not committed.
