@@ -398,7 +398,13 @@ function toMailMessage(message: GmailMessage, withBody: boolean): MailMessage {
     snippet: message.snippet ?? "",
     internalDate: Number(message.internalDate ?? 0),
   };
-  if (withBody) result.text = bodyText(message.payload);
+  if (withBody) {
+    result.text = bodyText(message.payload);
+    result.texts = [
+      ...findParts(message.payload, "text/plain").map(decode),
+      ...findParts(message.payload, "text/html").map((part) => htmlToText(decode(part))),
+    ];
+  }
   return result;
 }
 
@@ -408,6 +414,12 @@ function bodyText(payload: GmailPart | undefined): string {
   if (plain?.body?.data) return decode(plain);
   const html = findPart(payload, "text/html");
   return html?.body?.data ? htmlToText(decode(html)) : "";
+}
+
+function findParts(part: GmailPart | undefined, mimeType: string): GmailPart[] {
+  if (!part) return [];
+  const own = part.mimeType?.toLowerCase() === mimeType && part.body?.data ? [part] : [];
+  return [...own, ...(part.parts ?? []).flatMap((child) => findParts(child, mimeType))];
 }
 
 function findPart(part: GmailPart | undefined, mimeType: string): GmailPart | undefined {
@@ -432,7 +444,8 @@ function decode(part: GmailPart): string {
   }
 }
 
-function htmlToText(html: string): string {
+/** Converts an HTML body to plain text, keeping line breaks at block ends. */
+export function htmlToText(html: string): string {
   return html
     .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, "")
     .replace(/<br\s*\/?>/gi, "\n")

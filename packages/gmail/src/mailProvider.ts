@@ -75,6 +75,12 @@ export interface MailMessage {
   internalDate: number;
   /** The plain-text body, when asked for (HTML-only messages are converted to text). */
   text?: string;
+  /**
+   * Every text rendering of the body, when asked for: each text/plain part,
+   * then each text/html part converted to text. A sender controls each part
+   * separately, and mail clients may show or quote any of them.
+   */
+  texts?: string[];
 }
 
 export interface OutgoingMessage {

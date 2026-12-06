@@ -1,5 +1,5 @@
 import { Actions, Criteria, firstHeader, headersFromList, parseAddress, parseListId } from "@sifter/core";
-import { assertFilterLabels, buildMime, GmailApiError } from "./gmailProvider.js";
+import { assertFilterLabels, buildMime, GmailApiError, htmlToText } from "./gmailProvider.js";
 import {
   HistoryExpiredError,
   type MailMessage,
@@ -9,6 +9,7 @@ import {
 
 interface StoredMessage extends MailMessage {
   addedAt: bigint;
+  html?: string;
 }
 
 /**
@@ -40,6 +41,8 @@ export class FakeMailProvider implements MailProvider {
     threadId?: string;
     snippet?: string;
     text?: string;
+    /** An HTML part alongside the plain text, as a sender may send. */
+    html?: string;
   }): string {
     const id = `msg-${this.nextId++}`;
     this.history += 10n;
@@ -51,6 +54,7 @@ export class FakeMailProvider implements MailProvider {
       snippet: message.snippet ?? "",
       internalDate: Number(this.history),
       text: message.text ?? "",
+      ...(message.html !== undefined ? { html: message.html } : {}),
       addedAt: this.history,
     });
     return id;
@@ -92,7 +96,9 @@ export class FakeMailProvider implements MailProvider {
       headers: stored.headers.filter((h) => !names || options.body || names.includes(h.name.toLowerCase())),
       snippet: stored.snippet,
       internalDate: stored.internalDate,
-      ...(options.body ? { text: stored.text ?? "" } : {}),
+      ...(options.body
+        ? { text: stored.text ?? "", texts: [stored.text ?? "", ...(stored.html !== undefined ? [htmlToText(stored.html)] : [])] }
+        : {}),
     };
   }
 

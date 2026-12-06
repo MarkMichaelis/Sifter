@@ -83,8 +83,14 @@ export interface Command {
   repliedTo?: {
     messageId: string;
     headers: MessageHeader[];
-    /** It is one of Sifter's own replies (a preview being answered), not someone's mail. */
+    /**
+     * It is one of Sifter's own replies (a preview being answered), not
+     * someone's mail: it carries X-Sifter-Command and was sent by the owner
+     * (SENT label and an owner From), since anyone can add the header.
+     */
     isSifterReply: boolean;
+    /** The X-Sifter-Command value (the command it answered), only when isSifterReply. */
+    sifterCommandId?: string;
   };
 }
 
@@ -128,12 +134,7 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
   if (!recipients.some((r) => isCommandAddress(r, owner))) return { kind: "ignored", reason: "not-a-command" };
   if (firstHeader(headers, SIFTER_COMMAND_HEADER) !== undefined) return { kind: "ignored", reason: "sifter-reply" };
 
-  // The Sent label can't be set by anyone else; the From line alone could be faked.
-  const from = parseAddress(firstHeader(headers, "From"))?.address;
-  const ownAddresses = new Set(owner.addresses.map(canonicalAddress));
-  if (!meta.labelIds.includes("SENT") || !from || !ownAddresses.has(canonicalAddress(from))) {
-    return { kind: "ignored", reason: "not-sent-by-owner" };
-  }
+  if (!sentByOwner(meta, owner)) return { kind: "ignored", reason: "not-sent-by-owner" };
 
   let full: MailMessage;
   try {
@@ -170,10 +171,13 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
       if (original) break;
     }
     if (original) {
+      const sifterCommandId = firstHeader(headersFromList(original.headers), SIFTER_COMMAND_HEADER)?.trim();
+      const isSifterReply = sifterCommandId !== undefined && sentByOwner(original, owner);
       command.repliedTo = {
         messageId: original.id,
         headers: original.headers.filter((h) => REPLIED_TO_HEADERS.some((n) => n.toLowerCase() === h.name.toLowerCase())),
-        isSifterReply: firstHeader(headersFromList(original.headers), SIFTER_COMMAND_HEADER) !== undefined,
+        isSifterReply,
+        ...(isSifterReply ? { sifterCommandId } : {}),
       };
     }
   }
@@ -184,16 +188,26 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
   return { kind: "command", command };
 }
 
+/** Sent from the mailbox itself: the SENT label, which no one else can set, and one of the owner's addresses in From. */
+function sentByOwner(message: MailMessage, owner: OwnerConfig): boolean {
+  const from = parseAddress(firstHeader(headersFromList(message.headers), "From"))?.address;
+  const ownAddresses = new Set(owner.addresses.map(canonicalAddress));
+  return message.labelIds.includes("SENT") && !!from && ownAddresses.has(canonicalAddress(from));
+}
+
 /**
  * Whether the extracted text is certainly the owner's own words, so a
  * standalone "confirm" in it may skip the preview (invariant 7). Quote
  * detection is heuristic, so this errs towards showing the preview:
- * - a fresh email counts only if it isn't a forward;
+ * - a fresh email counts only if nothing quoted was found in it and it isn't
+ *   a forward;
  * - a reply counts only if its quoted original was recognised and removed,
- *   the replied-to message was found, none of the
- *   kept lines also appears in it, and it didn't itself point replies at the
- *   command address (a sender could set Reply-To so an ordinary reply such
- *   as "Confirm." becomes a command).
+ *   the replied-to message was found, the replied-to message didn't point
+ *   replies at the command address (a sender could do that so an ordinary
+ *   reply such as "Confirm." becomes a command), and no rendering of the
+ *   replied-to message (its subject, plain or HTML part) itself holds a
+ *   standalone confirm or apply, since a sender controls every part and a
+ *   client may quote any of them in a way that isn't recognised.
  */
 async function ownWordsOnly(
   mail: MailProvider,
@@ -205,27 +219,41 @@ async function ownWordsOnly(
   quoteFound: boolean,
   original: MailMessage | undefined,
 ): Promise<boolean> {
+  // Nothing to skip, so no need to read the original.
+  if (!readCommandOptions(text, { quoteRemoved: true }).applyWithoutPreview) return false;
+  if (FORWARD_MARKER.test(body)) return false;
   const isReply =
-    nonBlank(firstHeader(headers, "In-Reply-To")) || nonBlank(firstHeader(headers, "References")) || /^\s*re\s*:/i.test(subject);
-  if (!isReply) return !(FORWARD_SUBJECT.test(subject) || FORWARD_MARKER.test(body));
+    nonBlank(firstHeader(headers, "In-Reply-To")) || nonBlank(firstHeader(headers, "References")) || REPLY_SUBJECT.test(subject);
+  if (!isReply) return !quoteFound && !FORWARD_SUBJECT.test(subject);
   if (!original || !quoteFound) return false;
   const originalHeaders = headersFromList(original.headers);
-  const pointsAtCommand = ["Reply-To", "To", "Cc"].some((name) =>
+  const pointsAtCommand = ["Reply-To", "To", "Cc", "From", "Sender"].some((name) =>
     allHeaders(originalHeaders, name).some((value) =>
       parseAddressList(value).some((a) => isCommandAddress(a.address, owner)),
     ),
   );
   if (pointsAtCommand) return false;
-  if (FORWARD_MARKER.test(body)) return false;
-  const originalText = normalise((await mail.getMessage(original.id, { body: true })).text ?? "");
+  let renderings: string[];
+  try {
+    const full = await mail.getMessage(original.id, { body: true });
+    renderings = [...(full.texts ?? [full.text ?? ""]), firstHeader(originalHeaders, "Subject") ?? ""];
+  } catch (error) {
+    if (error instanceof GmailApiError && error.status === 404) return false;
+    throw error;
+  }
+  if (renderings.some((r) => readCommandOptions(r, { quoteRemoved: true }).applyWithoutPreview)) return false;
+  const originalText = normalise(renderings.join("\n"));
   return !text
     .split("\n")
     .map(normalise)
     .some((line) => line.length > 0 && originalText.includes(line));
 }
 
-const FORWARD_SUBJECT = /^\s*(fwd?|wg|tr|rv|enc)\s*:/i;
-const FORWARD_MARKER = /^\s*(-{2,}\s*forwarded message\s*-{2,}|begin forwarded message:)/im;
+// Common reply and forward subject prefixes, English and other languages.
+const REPLY_SUBJECT = /^\s*(re|aw|sv|vs|antw|res|rif|odp|ref)\s*:/i;
+const FORWARD_SUBJECT = /^\s*(fwd?|wg|tr|rv|enc|vb|doorst|i|vl|pd)\s*:/i;
+// A "---- Forwarded message ----" line in any language, or Apple Mail's marker.
+const FORWARD_MARKER = /^\s*(-{2,}[^\n-][^\n]*?-{2,}\s*$|begin forwarded message:)/im;
 
 function normalise(text: string): string {
   return text.replace(/\s+/g, " ").trim().toLowerCase();

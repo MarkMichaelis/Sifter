@@ -123,6 +123,7 @@ describe("GmailProvider.getMessage", () => {
       snippet: "archive",
       internalDate: 1700000000000,
       text: "Archive anything like this.\r\n",
+      texts: ["Archive anything like this.\r\n", "html"],
     });
     expect(requests[0]?.url.searchParams.get("format")).toBe("full");
   });
