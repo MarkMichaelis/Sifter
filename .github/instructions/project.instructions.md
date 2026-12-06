@@ -14,7 +14,7 @@ This is a **public** repository. Never commit real email content, personal addre
 ## Architecture
 
 - `packages/core`: provider-neutral rules engine. Header parsing, real-sender identity, the strict rule schema (zod), match selection, Gmail query and action compilation, group splitting, command-text parsing. No network, Google or AI calls; everything here is unit-testable.
-- `packages/service`: the Google Cloud Run HTTP service. `/health`, `/pubsub/gmail` (Gmail push notifications via Pub/Sub) and `/jobs/daily` (watch renewal and catch-up, called by Cloud Scheduler). Deployed private (`--no-allow-unauthenticated`).
+- `packages/service`: the Google Cloud Run HTTP service. `/health`, `/pubsub/gmail` (Gmail push notifications via Pub/Sub) and `/jobs/daily` (watch renewal and catch-up, called by Cloud Scheduler). Private: only the `sifter-invoker` account may call it.
 - Planned: a `gmail` package implementing a `MailProvider` interface (so Outlook can be added later) and an `ai` package implementing an `AiClient` interface (Gemini on Vertex AI by default, Claude on Vertex AI as an alternative).
 - `infra/Setup-GoogleCloud.ps1`: idempotent Google Cloud setup. Keyless throughout: Workload Identity Federation for GitHub deploys, and domain-wide delegation by the runtime service account signing its own tokens.
 
