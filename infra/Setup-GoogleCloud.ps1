@@ -1,4 +1,4 @@
-#Requires -Version 7
+#Requires -Version 7.2
 <#
 .SYNOPSIS
     Creates or updates the Google Cloud resources Sifter runs on.
@@ -49,14 +49,20 @@ function Invoke-Gcloud {
     ($output | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n"
 }
 
+# True when the resource exists, false when gcloud reports it doesn't; any
+# other failure (authentication, permissions) stops the script.
 function Test-Gcloud {
     param([Parameter(ValueFromRemainingArguments)] [string[]] $Arguments)
-    & gcloud @Arguments --project $ProjectId --quiet *> $null
-    $LASTEXITCODE -eq 0
+    $output = & gcloud @Arguments --project $ProjectId --quiet 2>&1
+    if ($LASTEXITCODE -eq 0) { return $true }
+    $text = $output -join "`n"
+    if ($text -match 'NOT_FOUND|not found|does not exist|was not found') { return $false }
+    throw "gcloud $($Arguments -join ' ') failed:`n$text"
 }
 
 $runtimeSa = "sifter-runtime@$ProjectId.iam.gserviceaccount.com"
 $deploySa = "sifter-deploy@$ProjectId.iam.gserviceaccount.com"
+$invokerSa = "sifter-invoker@$ProjectId.iam.gserviceaccount.com"
 $topic = 'sifter-gmail'
 $subscription = 'sifter-gmail-push'
 $schedulerJob = 'sifter-daily'
@@ -75,6 +81,7 @@ if (-not $AfterDeploy) {
     Write-Host 'Creating service accounts...'
     foreach ($sa in @(
             @{ Id = 'sifter-runtime'; Name = 'Sifter runtime (Cloud Run, Gmail delegation)' },
+            @{ Id = 'sifter-invoker'; Name = 'Sifter invoker (Pub/Sub push and Cloud Scheduler)' },
             @{ Id = 'sifter-deploy'; Name = 'Sifter deploy (GitHub Actions)' })) {
         if (-not (Test-Gcloud iam service-accounts describe "$($sa.Id)@$ProjectId.iam.gserviceaccount.com")) {
             Invoke-Gcloud iam service-accounts create $sa.Id --display-name $sa.Name | Out-Null
@@ -93,6 +100,18 @@ if (-not $AfterDeploy) {
         Invoke-Gcloud artifacts repositories create $registry --repository-format docker --location $Region `
             --description 'Sifter container images' | Out-Null
     }
+    # Keep the 10 newest images and delete anything older than 30 days, so storage stays in the free tier.
+    $policyFile = New-TemporaryFile
+    @'
+[
+  { "name": "keep-recent", "action": { "type": "Keep" }, "mostRecentVersions": { "keepCount": 10 } },
+  { "name": "delete-old", "action": { "type": "Delete" }, "condition": { "tagState": "any", "olderThan": "30d" } }
+]
+'@ | Set-Content -Path $policyFile -Encoding utf8
+    try {
+        Invoke-Gcloud artifacts repositories set-cleanup-policies $registry --location $Region --policy $policyFile | Out-Null
+    }
+    finally { Remove-Item $policyFile -ErrorAction SilentlyContinue }
 
     Write-Host 'Creating the Pub/Sub topic for Gmail notifications...'
     if (-not (Test-Gcloud pubsub topics describe $topic)) {
@@ -103,23 +122,34 @@ if (-not $AfterDeploy) {
         --member 'serviceAccount:gmail-api-push@system.gserviceaccount.com' --role roles/pubsub.publisher | Out-Null
 
     Write-Host 'Setting up keyless GitHub Actions access...'
+    # Pin the repository by its numeric ID (a deleted name can be re-registered by
+    # someone else) and allow only workflows running on the main branch.
+    $repositoryId = (Invoke-RestMethod -Uri "https://api.github.com/repos/$GitHubRepository" -Headers @{ 'User-Agent' = 'sifter-setup' }).id
+    if (-not $repositoryId) { throw "Couldn't look up the GitHub repository ID for $GitHubRepository." }
+    $mapping = 'google.subject=assertion.sub,attribute.repository_id=assertion.repository_id,attribute.ref=assertion.ref'
+    $condition = "assertion.repository_id == '$repositoryId' && assertion.ref == 'refs/heads/main'"
     if (-not (Test-Gcloud iam workload-identity-pools describe $pool --location global)) {
         Invoke-Gcloud iam workload-identity-pools create $pool --location global --display-name 'GitHub' | Out-Null
     }
-    if (-not (Test-Gcloud iam workload-identity-pools providers describe $provider --location global --workload-identity-pool $pool)) {
+    if (Test-Gcloud iam workload-identity-pools providers describe $provider --location global --workload-identity-pool $pool) {
+        Invoke-Gcloud iam workload-identity-pools providers update-oidc $provider --location global `
+            --workload-identity-pool $pool --attribute-mapping $mapping --attribute-condition $condition | Out-Null
+    }
+    else {
         Invoke-Gcloud iam workload-identity-pools providers create-oidc $provider --location global `
             --workload-identity-pool $pool --display-name 'GitHub Actions' `
             --issuer-uri 'https://token.actions.githubusercontent.com' `
-            --attribute-mapping 'google.subject=assertion.sub,attribute.repository=assertion.repository' `
-            --attribute-condition "assertion.repository == '$GitHubRepository'" | Out-Null
+            --attribute-mapping $mapping --attribute-condition $condition | Out-Null
     }
-    $principal = "principalSet://iam.googleapis.com/projects/$projectNumber/locations/global/workloadIdentityPools/$pool/attribute.repository/$GitHubRepository"
+    $principal = "principalSet://iam.googleapis.com/projects/$projectNumber/locations/global/workloadIdentityPools/$pool/attribute.repository_id/$repositoryId"
     Invoke-Gcloud iam service-accounts add-iam-policy-binding $deploySa `
         --member $principal --role roles/iam.workloadIdentityUser | Out-Null
-    foreach ($role in 'roles/run.admin', 'roles/artifactregistry.writer') {
-        Invoke-Gcloud projects add-iam-policy-binding $ProjectId `
-            --member "serviceAccount:$deploySa" --role $role --condition None | Out-Null
-    }
+    # run.developer can deploy revisions but can't change who may call the service.
+    Invoke-Gcloud projects add-iam-policy-binding $ProjectId `
+        --member "serviceAccount:$deploySa" --role roles/run.developer --condition None | Out-Null
+    # Image pushes are limited to Sifter's own repository.
+    Invoke-Gcloud artifacts repositories add-iam-policy-binding $registry --location $Region `
+        --member "serviceAccount:$deploySa" --role roles/artifactregistry.writer | Out-Null
     # The deploy account may run the service as the runtime account, nothing more.
     Invoke-Gcloud iam service-accounts add-iam-policy-binding $runtimeSa `
         --member "serviceAccount:$deploySa" --role roles/iam.serviceAccountUser | Out-Null
@@ -136,24 +166,31 @@ if (-not $AfterDeploy) {
     Write-Host ''
     Write-Host 'For domain-wide delegation, each Workspace admin authorizes this client ID (see docs/hosting-setup.md):' -ForegroundColor Green
     Write-Host "  Client ID: $runtimeClientId"
-    Write-Host '  Scopes:    https://www.googleapis.com/auth/gmail.modify,https://www.googleapis.com/auth/gmail.settings.basic,https://www.googleapis.com/auth/spreadsheets,https://www.googleapis.com/auth/drive.file'
+    Write-Host '  Scopes:    https://www.googleapis.com/auth/gmail.modify,https://www.googleapis.com/auth/gmail.settings.basic,https://www.googleapis.com/auth/drive.file'
     return
 }
 
 # --- After the first deploy ---
+if (-not (Test-Gcloud run services describe $ServiceName --region $Region)) {
+    throw "Cloud Run service '$ServiceName' isn't deployed in $Region yet. Run the Deploy workflow first."
+}
 $url = (Invoke-Gcloud run services describe $ServiceName --region $Region --format 'value(status.url)').Trim()
-if (-not $url) { throw "Cloud Run service '$ServiceName' isn't deployed in $Region yet. Run the Deploy workflow first." }
 
-# Pub/Sub and Cloud Scheduler call the private service as the runtime account.
+# Pub/Sub and Cloud Scheduler call the private service as a dedicated invoker
+# account that can do nothing else, never as the mailbox-capable runtime account.
 Invoke-Gcloud run services add-iam-policy-binding $ServiceName --region $Region `
-    --member "serviceAccount:$runtimeSa" --role roles/run.invoker | Out-Null
-# Pub/Sub's own agent mints the OIDC tokens for authenticated push.
-Invoke-Gcloud iam service-accounts add-iam-policy-binding $runtimeSa `
+    --member "serviceAccount:$invokerSa" --role roles/run.invoker | Out-Null
+# Pub/Sub's own agent mints the OIDC tokens for authenticated push, as the invoker account.
+Invoke-Gcloud iam service-accounts add-iam-policy-binding $invokerSa `
     --member "serviceAccount:service-$projectNumber@gcp-sa-pubsub.iam.gserviceaccount.com" `
     --role roles/iam.serviceAccountTokenCreator | Out-Null
 
 Write-Host 'Connecting the Gmail notification topic to the service...'
-$pushArgs = @('--push-endpoint', "$url/pubsub/gmail", '--push-auth-service-account', $runtimeSa, '--ack-deadline', '60')
+# Never expire the subscription when mail is quiet; back off between retries and
+# drop undeliverable notifications after a day (the daily catch-up covers them).
+$pushArgs = @('--push-endpoint', "$url/pubsub/gmail", '--push-auth-service-account', $invokerSa, '--ack-deadline', '60',
+    '--expiration-period', 'never', '--min-retry-delay', '10s', '--max-retry-delay', '600s',
+    '--message-retention-duration', '1d')
 if (Test-Gcloud pubsub subscriptions describe $subscription) {
     Invoke-Gcloud pubsub subscriptions update $subscription @pushArgs | Out-Null
 }
@@ -163,7 +200,8 @@ else {
 
 Write-Host 'Scheduling the daily watch renewal and catch-up...'
 $jobArgs = @('--location', $Region, '--schedule', $DailySchedule, '--time-zone', $TimeZone, '--uri', "$url/jobs/daily",
-    '--http-method', 'POST', '--oidc-service-account-email', $runtimeSa, '--oidc-token-audience', $url)
+    '--http-method', 'POST', '--oidc-service-account-email', $invokerSa, '--oidc-token-audience', $url,
+    '--attempt-deadline', '300s', '--max-retry-attempts', '5', '--min-backoff', '60s', '--max-backoff', '900s')
 if (Test-Gcloud scheduler jobs describe $schedulerJob --location $Region) {
     Invoke-Gcloud scheduler jobs update http $schedulerJob @jobArgs | Out-Null
 }
