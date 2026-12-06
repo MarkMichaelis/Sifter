@@ -272,6 +272,28 @@ describe("GmailProvider.applyActions and trash", () => {
     expect(maxInFlight).toBeLessThanOrEqual(10);
   });
 
+  it("stops trashing at the first failure and returns once every worker has stopped", async () => {
+    const requested: string[] = [];
+    let inFlight = 0;
+    const provider = new GmailProvider({
+      account: ACCOUNT,
+      tokens: { getToken: async () => "t", invalidate: () => {} },
+      fetch: async (input) => {
+        requested.push(String(input));
+        inFlight++;
+        await new Promise((r) => setTimeout(r, 1));
+        inFlight--;
+        return String(input).includes("/messages/m0/") ? json({ error: {} }, 400) : json({});
+      },
+      sleep: async () => {},
+    });
+
+    await expect(provider.trash(Array.from({ length: 100 }, (_, i) => `m${i}`))).rejects.toBeInstanceOf(GmailApiError);
+
+    expect(inFlight).toBe(0);
+    expect(requested.length).toBeLessThan(100);
+  });
+
   it("modifies at most 1,000 messages per batch", async () => {
     const { provider, requests } = harness([at("POST", "/messages/batchModify", () => new Response(null, { status: 204 }))]);
     const ids = Array.from({ length: 1500 }, (_, i) => `m${i}`);
@@ -315,13 +337,19 @@ describe("GmailProvider filters", () => {
         json({
           filter: [
             { id: "f0", criteria: { query: "list:other.example.com" }, action: { removeLabelIds: ["INBOX"] } },
-            { id: "f9", criteria: { query: "list:news.example.com" }, action: { removeLabelIds: ["INBOX"] } },
+            { id: "f9", criteria: { query: "list:news.example.com" }, action: { removeLabelIds: ["UNREAD", "INBOX"] } },
           ],
         }),
       ),
     ]);
 
-    expect(await provider.createFilter({ listId: ["news.example.com"] }, { skipInbox: true })).toBe("f9");
+    // Gmail may list label IDs in another order and leave out false flags.
+    expect(
+      await provider.createFilter(
+        { listId: ["news.example.com"], excludeChats: false },
+        { skipInbox: true, markRead: true },
+      ),
+    ).toBe("f9");
   });
 
   it("refuses a filter with more than one user label, which Gmail rejects", async () => {

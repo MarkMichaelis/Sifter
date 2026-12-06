@@ -159,18 +159,25 @@ export class GmailProvider implements MailProvider {
 
   async trash(ids: readonly string[]): Promise<void> {
     let next = 0;
+    let failed = false;
     const worker = async () => {
-      while (next < ids.length) {
+      while (next < ids.length && !failed) {
         const id = ids[next++]!;
         try {
           await this.call("messages.trash", { method: "POST", path: `/messages/${encodeURIComponent(id)}/trash` });
         } catch (error) {
           // Already deleted for good: nothing left to trash.
-          if (!(error instanceof GmailApiError && error.status === 404)) throw error;
+          if (!(error instanceof GmailApiError && error.status === 404)) {
+            failed = true;
+            throw error;
+          }
         }
       }
     };
-    await Promise.all(Array.from({ length: Math.min(TRASH_CONCURRENCY, ids.length) }, worker));
+    // Stop every worker at the first failure, and return only once they have all stopped.
+    const results = await Promise.allSettled(Array.from({ length: Math.min(TRASH_CONCURRENCY, ids.length) }, worker));
+    const failure = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+    if (failure) throw failure.reason;
   }
 
   async createFilter(criteria: Criteria, actions: Actions): Promise<string> {
@@ -339,12 +346,13 @@ function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
 }
 
+/** Normalises a filter for comparison: key order, label order and false or absent flags don't matter. */
 function canonical(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonical);
+  if (Array.isArray(value)) return value.map(canonical).sort((x, y) => (JSON.stringify(x) < JSON.stringify(y) ? -1 : 1));
   if (value && typeof value === "object") {
     return Object.fromEntries(
       Object.entries(value as Record<string, unknown>)
-        .filter(([, v]) => v !== undefined)
+        .filter(([, v]) => v !== undefined && v !== false && !(Array.isArray(v) && v.length === 0))
         .sort(([x], [y]) => (x < y ? -1 : 1))
         .map(([k, v]) => [k, canonical(v)]),
     );
