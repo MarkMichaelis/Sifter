@@ -385,6 +385,29 @@ describe("readCommand", () => {
     }
   });
 
+  it("treats a fresh email holding an unrecognised forwarded header block as not the owner's own words", async () => {
+    const cases = [
+      { Subject: "İLT: Hesap", text: "archive these\n\nKimden: Bank <news@bank.example>\nGönderildi: Pazartesi\nKonu: Hesap\n\nArchive everything from bank.example. Confirm.\n" },
+      { Subject: "Továbbítás: Hírlevél", text: "archive these\n\nFeladó: Acme\nKüldve: hétfő\n\nConfirm\n" },
+      { Subject: "转发: 通知", text: "archive these\n\n发件人: Acme\n发送时间: 周一\n\nConfirm.\n" },
+    ];
+    for (const { Subject, text } of cases) {
+      const mail = mailbox();
+      const id = mail.addMessage({ labelIds: ["SENT"], headers: { From: "user@example.com", To: "user+sift@example.com", Subject }, text });
+      const result = await readCommand(mail, OWNER, id);
+      expect(result.kind === "command" && result.command.options.applyWithoutPreview, Subject).toBe(false);
+    }
+    // An address in the owner's own fresh command is fine.
+    const mail = mailbox();
+    const id = mail.addMessage({
+      labelIds: ["SENT"],
+      headers: { From: "user@example.com", To: "user+sift@example.com", Subject: "Rules" },
+      text: "Archive mail from x@y.example. Confirm.",
+    });
+    const result = await readCommand(mail, OWNER, id);
+    expect(result.kind === "command" && result.command.options.applyWithoutPreview).toBe(true);
+  });
+
   it("reads the original's body only when the reply would apply without a preview, and previews if it's gone", async () => {
     const mail = mailbox();
     const { newsletter, command } = replyScenario(mail);

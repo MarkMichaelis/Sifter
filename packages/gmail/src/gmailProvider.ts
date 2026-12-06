@@ -447,10 +447,11 @@ function decode(part: GmailPart): string {
 /** Converts an HTML body to plain text, keeping line breaks at block ends. */
 export function htmlToText(html: string): string {
   return html
-    .replace(/<!--[\s\S]*?(-->|$)/g, "")
+    // Raw-text elements first: a "<!--" inside one starts no comment.
     .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
+    .replace(/<!--(?:-?>|[\s\S]*?(?:--!?>|$))/g, "")
     .replace(/<br\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi, "\n")
-    .replace(/<\/(p|div|li|tr|h[1-6])\s*>/gi, "\n")
+    .replace(/<\/?(p|div|li|tr|td|th|h[1-6]|blockquote|table|section|article|header|footer|pre|ul|ol|dl|dt|dd|hr)\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi, "\n")
     .replace(/<(?:[^>"']|"[^"]*"|'[^']*')*>/g, "")
     .replace(/&#(\d+);?/g, (_, n: string) => codePoint(Number(n)))
     .replace(/&#x([0-9a-f]+);?/gi, (_, n: string) => codePoint(parseInt(n, 16)))
