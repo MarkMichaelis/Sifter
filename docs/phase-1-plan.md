@@ -51,6 +51,8 @@ Everything happens by email to the command address (`you+sift@yourdomain.com` or
 
 **Groups:** a group such as "Auto-archive" holds one set of actions and a list of senders. Sifter compiles the list into as many Gmail filters as needed, each kept under about 1,200 characters (Gmail's practical limit is about 1,500), and rebuilds them when a sender is added or removed.
 
+A group entry with extra conditions, such as "archive mail from this address only when the subject mentions invoice", can't be folded into the group's sender list without losing the condition. It becomes its own filter with the group's actions, still tagged as part of the group so it appears when you list the group.
+
 **How the match is chosen,** first that applies:
 
 1. Anything you state explicitly ("only from this address", "subject mentions invoice") wins.
@@ -58,7 +60,7 @@ Everything happens by email to the command address (`you+sift@yourdomain.com` or
 3. The sender is an automated address (noreply, notifications and similar): match the sender's domain.
 4. Otherwise: match the exact sender address.
 
-**Mail that appears to be from you:** Sifter works out the real sender from List-ID, Sender, Return-Path, List-Unsubscribe and related headers. It uses the List-ID when there is one. Otherwise it matches your address plus a distinctive term, such as the newsletter's name or its unsubscribe domain. If neither is reliable, the rule is enforced by Sifter itself. It never creates a plain "from: me" filter.
+**Mail that appears to be from you:** Sifter works out the real sender from List-ID, Sender, Return-Path, List-Unsubscribe and related headers. It uses the List-ID when there is one. Otherwise it matches your address plus a distinctive term, such as the newsletter's name or its unsubscribe domain. If neither is reliable, the rule is enforced by Sifter itself. It never creates a plain "from: me" filter. "Me" includes every address the message was delivered to: when the From address is also the To or Delivered-To address (a group such as a family or company Google Group rewriting From), Sifter ignores it as the sender, even if that group isn't configured.
 
 **Sifter-enforced rules:** for criteria Gmail filters can't express, Sifter checks new inbox mail and applies the actions itself. These take up to about a minute and only work while Sifter is running.
 

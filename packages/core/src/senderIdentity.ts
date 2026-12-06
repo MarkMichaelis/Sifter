@@ -61,6 +61,13 @@ export function identifySender(headers: HeaderMap, owner: OwnerIdentity): Sender
     !!domain && [...ownerDomains].some((d) => domain === d || domain.endsWith(`.${d}`));
 
   const from = parseAddress(firstHeader(headers, "From"));
+  // A From address that is also where the message was delivered (a group or
+  // forwarding address rewriting From) says nothing about the real sender,
+  // even if it isn't in the configured owner list.
+  const recipients = ["To", "Delivered-To", "X-Original-To"].flatMap((name) =>
+    allHeaders(headers, name).flatMap((value) => value.split(",").flatMap((part) => parseAddress(part)?.address ?? [])),
+  );
+  for (const recipient of recipients) ownerAddresses.add(recipient);
   const appearsFromOwner = isOwner(from?.address);
 
   const candidates: Array<[IdentitySource, MailAddress | undefined]> = [

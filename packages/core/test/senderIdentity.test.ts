@@ -68,6 +68,21 @@ describe("identifySender on real newsletter headers", () => {
     expect(identity.returnPathDomain).toBe("mail76.suw15.mcsv.net");
   });
 
+  it("never treats a From address that is also the delivery address as the sender, even when unconfigured", () => {
+    const headers = parseHeaderBlock(
+      [
+        "From: \"'Some Newsletter' via Other Group\" <othergroup@example.org>",
+        "To: othergroup@example.org",
+        "Delivered-To: user@example.com",
+        "X-Original-From: Some Newsletter <news@newsletter.example>",
+      ].join("\r\n"),
+    );
+    const identity = identifySender(headers, OWNER);
+    expect(identity.appearsFromOwner).toBe(true);
+    expect(identity.address).toBe("news@newsletter.example");
+    expect(identity.via?.address).toBe("othergroup@example.org");
+  });
+
   it("treats a message the owner sent to themselves as having no outside sender", () => {
     const identity = identifySender(fixtureStartingWith("NYT Todays Headlines(20260515"), OWNER);
     expect(identity.appearsFromOwner).toBe(true);
