@@ -131,7 +131,7 @@ const ORIGINAL_SENDER_HEADER: Partial<Record<string, string>> = {
  * a name of quotes or punctuation would leave a filter on the group's From alone.
  */
 function isDistinctiveName(name: string): boolean {
-  return /[\p{L}\p{N}]{2,}/u.test(name.replace(/"/g, ""));
+  return /[\p{L}\p{N}]\p{M}*[\p{L}\p{N}]/u.test(name.replace(/"/g, ""));
 }
 
 function quote(text: string): string {
