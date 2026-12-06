@@ -14,7 +14,7 @@ This is a **public** repository. Never commit real email content, personal addre
 ## Architecture
 
 - `packages/core`: provider-neutral rules engine. Header parsing, real-sender identity, the strict rule schema (zod), match selection, Gmail query and action compilation, group splitting, command-text parsing. No network, Google or AI calls; everything here is unit-testable.
-- `packages/service`: the Google Cloud Run HTTP service. `/healthz`, `/pubsub/gmail` (Gmail push notifications via Pub/Sub) and `/jobs/daily` (watch renewal and catch-up, called by Cloud Scheduler). Deployed private (`--no-allow-unauthenticated`).
+- `packages/service`: the Google Cloud Run HTTP service. `/health`, `/pubsub/gmail` (Gmail push notifications via Pub/Sub) and `/jobs/daily` (watch renewal and catch-up, called by Cloud Scheduler). Deployed private (`--no-allow-unauthenticated`).
 - Planned: a `gmail` package implementing a `MailProvider` interface (so Outlook can be added later) and an `ai` package implementing an `AiClient` interface (Gemini on Vertex AI by default, Claude on Vertex AI as an alternative).
 - `infra/Setup-GoogleCloud.ps1`: idempotent Google Cloud setup. Keyless throughout: Workload Identity Federation for GitHub deploys, and domain-wide delegation by the runtime service account signing its own tokens.
 
@@ -53,7 +53,7 @@ Run all three after every change and fix every error before committing. Tests li
 ```bash
 npm run build
 SIFTER_ACCOUNTS=user@example.com node packages/service/dist/index.js
-curl localhost:8080/healthz
+curl localhost:8080/health
 ```
 
 The container is built from the root `Dockerfile`.
