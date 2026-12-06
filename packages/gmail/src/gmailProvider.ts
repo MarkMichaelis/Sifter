@@ -12,6 +12,10 @@ const BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
 const MAX_ATTEMPTS = 3;
 const BATCH_MODIFY_LIMIT = 1000;
 const LIST_PAGE_LIMIT = 500;
+const TRASH_CONCURRENCY = 10;
+const REQUEST_TIMEOUT_MS = 30_000;
+/** Gmail allows one user-defined label per filter. */
+const MAX_FILTER_USER_LABELS = 1;
 
 /** A Gmail API call failed. */
 export class GmailApiError extends Error {
@@ -37,6 +41,12 @@ interface Request {
   path: string;
   query?: Record<string, string | number | readonly string[] | undefined>;
   body?: unknown;
+  /**
+   * Whether a server error or network failure may be retried. False for
+   * calls that may already have taken effect when they fail, such as send,
+   * so the caller's own repeat-safe path decides instead.
+   */
+  retryUnsure?: boolean;
 }
 
 /**
@@ -111,6 +121,7 @@ export class GmailProvider implements MailProvider {
   async search(criteria: Criteria, options: { max?: number } = {}): Promise<{ ids: string[]; estimatedTotal: number }> {
     const q = toGmailSearchQuery(Criteria.parse(criteria));
     const max = options.max ?? 100;
+    if (max <= 0) return { ids: [], estimatedTotal: 0 };
     const ids: string[] = [];
     let estimatedTotal = 0;
     let pageToken: string | undefined;
@@ -147,24 +158,46 @@ export class GmailProvider implements MailProvider {
   }
 
   async trash(ids: readonly string[]): Promise<void> {
-    for (const id of ids) {
-      await this.call("messages.trash", { method: "POST", path: `/messages/${encodeURIComponent(id)}/trash` });
-    }
+    let next = 0;
+    const worker = async () => {
+      while (next < ids.length) {
+        const id = ids[next++]!;
+        try {
+          await this.call("messages.trash", { method: "POST", path: `/messages/${encodeURIComponent(id)}/trash` });
+        } catch (error) {
+          // Already deleted for good: nothing left to trash.
+          if (!(error instanceof GmailApiError && error.status === 404)) throw error;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(TRASH_CONCURRENCY, ids.length) }, worker));
   }
 
   async createFilter(criteria: Criteria, actions: Actions): Promise<string> {
     const parsedCriteria = Criteria.parse(criteria);
     const parsedActions = Actions.parse(actions);
+    assertFilterLabels(parsedActions);
     const labelIds = await this.labelIdsFor(parsedActions.addLabels ?? []);
-    const filter = await this.call<{ id: string }>("filters.create", {
-      method: "POST",
-      path: "/settings/filters",
-      body: {
-        criteria: toGmailFilterCriteria(parsedCriteria),
-        action: toGmailFilterAction(parsedActions, (name) => labelIds.get(name)!),
-      },
-    });
-    return filter.id;
+    const body = {
+      criteria: toGmailFilterCriteria(parsedCriteria),
+      action: toGmailFilterAction(parsedActions, (name) => labelIds.get(name)!),
+    };
+    try {
+      const filter = await this.call<{ id: string }>("filters.create", { method: "POST", path: "/settings/filters", body });
+      return filter.id;
+    } catch (error) {
+      // An earlier attempt created it (its response was lost): use that filter.
+      if (!(error instanceof GmailApiError && error.status === 400 && /already exists/i.test(error.message))) throw error;
+      const existing = await this.call<{ filter?: { id: string; criteria?: unknown; action?: unknown }[] }>(
+        "filters.list",
+        { path: "/settings/filters" },
+      );
+      const match = (existing.filter ?? []).find(
+        (f) => sameJson(f.criteria, body.criteria) && sameJson(f.action, body.action),
+      );
+      if (!match) throw error;
+      return match.id;
+    }
   }
 
   async deleteFilter(id: string): Promise<void> {
@@ -181,11 +214,20 @@ export class GmailProvider implements MailProvider {
       method: "POST",
       path: "/messages/send",
       body: message.threadId ? { raw, threadId: message.threadId } : { raw },
+      // A send that failed on the server may still have gone out.
+      retryUnsure: false,
     });
   }
 
   async watch(labelNames: readonly string[], topicName: string): Promise<{ historyId: string; expiration: number }> {
-    const labelIds = await this.labelIdsFor(labelNames);
+    if (!labelNames.length) throw new Error("Watch needs at least one label.");
+    const known = await this.loadLabels();
+    const labelIds = new Map<string, string>();
+    for (const name of labelNames) {
+      const id = known.get(name.toLowerCase());
+      if (!id) throw new Error(`Can't watch label ${JSON.stringify(name)}: it doesn't exist.`);
+      labelIds.set(name, id);
+    }
     const result = await this.call<{ historyId: string; expiration: string }>("watch", {
       method: "POST",
       path: "/watch",
@@ -225,11 +267,15 @@ export class GmailProvider implements MailProvider {
   }
 
   private loadLabels(): Promise<Map<string, string>> {
-    this.labels ??= this.call<{ labels?: { id: string; name: string }[] }>("labels.list", { path: "/labels" }).then(
+    if (this.labels) return this.labels;
+    const pending = this.call<{ labels?: { id: string; name: string }[] }>("labels.list", { path: "/labels" }).then(
       (res) => new Map((res.labels ?? []).map((l) => [l.name.toLowerCase(), l.id])),
     );
-    this.labels.catch(() => (this.labels = undefined));
-    return this.labels;
+    this.labels = pending;
+    pending.catch(() => {
+      if (this.labels === pending) this.labels = undefined;
+    });
+    return pending;
   }
 
   private async call<T = unknown>(operation: string, request: Request): Promise<T> {
@@ -239,33 +285,77 @@ export class GmailProvider implements MailProvider {
       if (Array.isArray(value)) for (const v of value) url.searchParams.append(key, v);
       else url.searchParams.set(key, String(value));
     }
+    const retryUnsure = request.retryUnsure ?? true;
     let refreshedToken = false;
     for (let attempt = 1; ; attempt++) {
       const token = await this.tokens.getToken(this.account);
-      const res = await this.fetch(url, {
-        method: request.method ?? "GET",
-        headers: {
-          authorization: `Bearer ${token}`,
-          ...(request.body === undefined ? {} : { "content-type": "application/json" }),
-        },
-        body: request.body === undefined ? undefined : JSON.stringify(request.body),
-      });
+      let res: Response;
+      try {
+        res = await this.fetch(url, {
+          method: request.method ?? "GET",
+          headers: {
+            authorization: `Bearer ${token}`,
+            ...(request.body === undefined ? {} : { "content-type": "application/json" }),
+          },
+          body: request.body === undefined ? undefined : JSON.stringify(request.body),
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        });
+      } catch (error) {
+        // A network failure or timeout: the request may or may not have arrived.
+        if (retryUnsure && attempt < MAX_ATTEMPTS) {
+          await this.sleep(backoff(attempt));
+          continue;
+        }
+        throw error;
+      }
       if (res.ok) {
         const text = await res.text();
         return (text ? JSON.parse(text) : {}) as T;
       }
+      const body = await res.text().catch(() => "");
       if (res.status === 401 && !refreshedToken) {
         refreshedToken = true;
         this.tokens.invalidate(this.account);
+        attempt--;
         continue;
       }
-      const retryable = res.status === 429 || res.status >= 500;
+      // 429 and a 403 rate limit mean Gmail did nothing; a 5xx may have done something.
+      const rateLimited = res.status === 429 || (res.status === 403 && /rateLimitExceeded/i.test(body));
+      const retryable = rateLimited || (res.status >= 500 && retryUnsure);
       if (retryable && attempt < MAX_ATTEMPTS) {
-        await this.sleep(1000 * 2 ** (attempt - 1));
+        await this.sleep(backoff(attempt));
         continue;
       }
-      throw new GmailApiError(res.status, operation, await errorDetail(res));
+      throw new GmailApiError(res.status, operation, errorDetail(body));
     }
+  }
+}
+
+function backoff(attempt: number): number {
+  return 1000 * 2 ** (attempt - 1);
+}
+
+function sameJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+}
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .filter(([, v]) => v !== undefined)
+        .sort(([x], [y]) => (x < y ? -1 : 1))
+        .map(([k, v]) => [k, canonical(v)]),
+    );
+  }
+  return value;
+}
+
+/** Gmail allows one user-defined label per filter; refuse more before any call. */
+export function assertFilterLabels(actions: Actions): void {
+  if ((actions.addLabels?.length ?? 0) > MAX_FILTER_USER_LABELS) {
+    throw new Error("A Gmail filter can add only one label; make one filter per label.");
   }
 }
 
@@ -307,9 +397,9 @@ function toMailMessage(message: GmailMessage, withBody: boolean): MailMessage {
 /** The first text/plain part, or the first text/html part converted to text. */
 function bodyText(payload: GmailPart | undefined): string {
   const plain = findPart(payload, "text/plain");
-  if (plain?.body?.data) return decode(plain.body.data);
+  if (plain?.body?.data) return decode(plain);
   const html = findPart(payload, "text/html");
-  return html?.body?.data ? htmlToText(decode(html.body.data)) : "";
+  return html?.body?.data ? htmlToText(decode(html)) : "";
 }
 
 function findPart(part: GmailPart | undefined, mimeType: string): GmailPart | undefined {
@@ -322,8 +412,16 @@ function findPart(part: GmailPart | undefined, mimeType: string): GmailPart | un
   return undefined;
 }
 
-function decode(data: string): string {
-  return Buffer.from(data, "base64url").toString("utf8");
+/** Decodes a part's body in the charset its Content-Type declares (UTF-8 when none or unknown). */
+function decode(part: GmailPart): string {
+  const bytes = Buffer.from(part.body?.data ?? "", "base64url");
+  const contentType = part.headers?.find((h) => h.name.toLowerCase() === "content-type")?.value ?? "";
+  const charset = /charset="?([^";\s]+)"?/i.exec(contentType)?.[1] ?? "utf-8";
+  try {
+    return new TextDecoder(charset).decode(bytes);
+  } catch {
+    return new TextDecoder("utf-8").decode(bytes);
+  }
 }
 
 function htmlToText(html: string): string {
@@ -347,11 +445,18 @@ const HEADER_NAME = /^X-[A-Za-z0-9-]+$/;
 /** Builds an RFC 2822 message, refusing anything that could inject a header. */
 export function buildMime(message: OutgoingMessage): string {
   const singleLine = (label: string, value: string): string => {
-    if (/[\r\n]/.test(value)) throw new Error(`The ${label} header can't contain a line break.`);
+    // eslint-disable-next-line no-control-regex
+    if (/[\x00-\x1f\x7f]/.test(value)) throw new Error(`The ${label} header can't contain a line break or control character.`);
     return value;
   };
+  const address = (value: string): string => {
+    singleLine("To", value);
+    if (!/^[^\s@,;<>()"]+@[^\s@,;<>()"]+$/.test(value)) throw new Error(`Recipient ${JSON.stringify(value)} isn't a single address.`);
+    return value;
+  };
+  if (!message.to.length) throw new Error("A message needs a recipient.");
   const lines = [
-    `To: ${message.to.map((a) => singleLine("To", a)).join(", ")}`,
+    `To: ${message.to.map(address).join(", ")}`,
     `Subject: ${encodeHeader(singleLine("Subject", message.subject))}`,
   ];
   if (message.inReplyTo) lines.push(`In-Reply-To: ${singleLine("In-Reply-To", message.inReplyTo)}`);
@@ -374,9 +479,9 @@ function encodeHeader(value: string): string {
   return /^[\x20-\x7e]*$/.test(value) ? value : `=?UTF-8?B?${Buffer.from(value, "utf8").toString("base64")}?=`;
 }
 
-async function errorDetail(res: Response): Promise<string> {
+function errorDetail(text: string): string {
   try {
-    const body = (await res.json()) as { error?: { message?: string } };
+    const body = JSON.parse(text) as { error?: { message?: string } };
     return body.error?.message?.slice(0, 200) ?? "";
   } catch {
     return "";

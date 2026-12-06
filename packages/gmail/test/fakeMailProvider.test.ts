@@ -30,6 +30,27 @@ describe("FakeMailProvider", () => {
     expect((await mail.search({ from: ["news@example.com"] })).ids).toEqual([c, a]);
     expect((await mail.search({ from: ["news@example.com"], subjectWords: "invoice" })).ids).toEqual([c]);
     await expect(mail.search({ category: "promotions" })).rejects.toThrow(/can't evaluate/);
+    await expect(mail.search({ subjectWords: "invoice OR receipt" })).rejects.toThrow(/can't evaluate/);
+  });
+
+  it("returns the same ID for an identical filter, as the Gmail provider does", async () => {
+    const mail = new FakeMailProvider(ACCOUNT);
+    const first = await mail.createFilter({ listId: ["news.example.com"] }, { skipInbox: true });
+    expect(await mail.createFilter({ listId: ["news.example.com"] }, { skipInbox: true })).toBe(first);
+    expect(mail.filters.size).toBe(1);
+  });
+
+  it("checks outgoing mail the same way the Gmail provider does", async () => {
+    const mail = new FakeMailProvider(ACCOUNT);
+    await expect(mail.send({ to: [ACCOUNT], subject: "Hi", text: "x", headers: { Bcc: "x@example.org" } })).rejects.toThrow(/header/);
+    await expect(mail.createFilter({ listId: ["a.example.com"] }, { addLabels: ["A", "B"] })).rejects.toThrow(/one label/i);
+  });
+
+  it("moves a message out of the inbox when actions trash it", async () => {
+    const mail = new FakeMailProvider(ACCOUNT);
+    const id = mail.addMessage({ labelIds: ["INBOX"] });
+    await mail.applyActions([id], { trash: true });
+    expect((await mail.getMessage(id)).labelIds).toEqual(["TRASH"]);
   });
 
   it("applies actions, trashes and keeps filters and sent mail for assertions", async () => {
@@ -37,7 +58,8 @@ describe("FakeMailProvider", () => {
     const id = mail.addMessage({ headers: { Subject: "Hi" }, labelIds: ["INBOX", "UNREAD"] });
 
     await mail.applyActions([id], { addLabels: ["Receipts"], skipInbox: true, markRead: true });
-    expect((await mail.getMessage(id)).labelIds).toEqual(["Receipts"]);
+    expect((await mail.getMessage(id)).labelIds).toEqual([mail.labelId("Receipts")]);
+    expect(mail.labelId("Receipts")).toMatch(/^Label_/);
 
     await mail.trash([id]);
     expect((await mail.getMessage(id)).labelIds).toContain("TRASH");

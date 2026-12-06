@@ -1,4 +1,5 @@
 import { Actions, Criteria, firstHeader, headersFromList, parseAddress, parseListId } from "@sifter/core";
+import { assertFilterLabels, buildMime } from "./gmailProvider.js";
 import {
   HistoryExpiredError,
   type MailMessage,
@@ -13,12 +14,14 @@ interface StoredMessage extends MailMessage {
 /**
  * An in-memory mailbox for tests of code that uses a MailProvider. Search
  * understands only simple criteria (from, to, listId, subjectWords,
- * hasWords) and throws on anything else rather than guess what Gmail would do.
+ * hasWords, without search operators) and throws on anything else rather
+ * than guess what Gmail would do. User labels get opaque IDs (see labelId).
  */
 export class FakeMailProvider implements MailProvider {
   readonly filters = new Map<string, { criteria: Criteria; actions: Actions }>();
   readonly sent: OutgoingMessage[] = [];
   private readonly messages = new Map<string, StoredMessage>();
+  private readonly labelIds = new Map<string, string>();
   private history = 1000n;
   private expiredBefore = 0n;
   private nextId = 1;
@@ -50,6 +53,17 @@ export class FakeMailProvider implements MailProvider {
       text: message.text ?? "",
       addedAt: this.history,
     });
+    return id;
+  }
+
+  /** The opaque ID of a user label, as Gmail would report it in a message's labelIds; created on first use. */
+  labelId(name: string): string {
+    const key = name.toLowerCase();
+    let id = this.labelIds.get(key);
+    if (!id) {
+      id = `Label_${this.labelIds.size + 1}`;
+      this.labelIds.set(key, id);
+    }
     return id;
   }
 
@@ -93,6 +107,11 @@ export class FakeMailProvider implements MailProvider {
     for (const key of Object.keys(parsed)) {
       if (!supported.has(key)) throw new Error(`FakeMailProvider can't evaluate the ${key} criterion.`);
     }
+    for (const text of [parsed.subjectWords, parsed.hasWords]) {
+      if (text && /["()\-]|\b(OR|AND)\b|[{}]|:/.test(text)) {
+        throw new Error(`FakeMailProvider can't evaluate search operators in ${JSON.stringify(text)}.`);
+      }
+    }
     const found = [...this.messages.values()]
       .filter((m) => !m.labelIds.includes("TRASH") && !m.labelIds.includes("SPAM") && matches(m, parsed))
       .sort((a, b) => (a.addedAt > b.addedAt ? -1 : 1))
@@ -105,13 +124,16 @@ export class FakeMailProvider implements MailProvider {
     for (const id of ids) {
       const m = this.require(id);
       const labels = new Set(m.labelIds);
-      for (const name of parsed.addLabels ?? []) labels.add(name);
+      for (const name of parsed.addLabels ?? []) labels.add(this.labelId(name));
       if (parsed.star) labels.add("STARRED");
       if (parsed.skipInbox) labels.delete("INBOX");
       if (parsed.markRead) labels.delete("UNREAD");
       if (parsed.neverSpam) labels.delete("SPAM");
       if (parsed.markNotImportant) labels.delete("IMPORTANT");
-      if (parsed.trash) labels.add("TRASH");
+      if (parsed.trash) {
+        labels.delete("INBOX");
+        labels.add("TRASH");
+      }
       m.labelIds = [...labels];
     }
   }
@@ -124,8 +146,14 @@ export class FakeMailProvider implements MailProvider {
   }
 
   async createFilter(criteria: Criteria, actions: Actions): Promise<string> {
+    const filter = { criteria: Criteria.parse(criteria), actions: Actions.parse(actions) };
+    assertFilterLabels(filter.actions);
+    // Like Gmail, an identical filter isn't created twice.
+    for (const [id, existing] of this.filters) {
+      if (JSON.stringify(existing) === JSON.stringify(filter)) return id;
+    }
     const id = `filter-${this.nextId++}`;
-    this.filters.set(id, { criteria: Criteria.parse(criteria), actions: Actions.parse(actions) });
+    this.filters.set(id, filter);
     return id;
   }
 
@@ -134,6 +162,7 @@ export class FakeMailProvider implements MailProvider {
   }
 
   async send(message: OutgoingMessage): Promise<{ id: string; threadId: string }> {
+    buildMime(message); // the same checks the Gmail provider makes
     this.sent.push(message);
     const headers: Record<string, string> = { To: message.to.join(", "), Subject: message.subject, ...message.headers };
     if (message.inReplyTo) headers["In-Reply-To"] = message.inReplyTo;

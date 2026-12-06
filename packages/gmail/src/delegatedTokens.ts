@@ -87,7 +87,11 @@ export class DelegatedTokenSource implements TokenSource {
       headers: { authorization: `Bearer ${runtime.token}`, "content-type": "application/json" },
       body: JSON.stringify({ payload }),
     });
-    if (!signed.ok) throw new Error(`Signing the delegation JWT failed (${signed.status}).`);
+    if (!signed.ok) {
+      // IAM's message names the set-up fault (Token Creator missing, API disabled); it holds no secret.
+      const detail = await signed.json().then((b: { error?: { message?: string } }) => b.error?.message ?? "", () => "");
+      throw new Error(`Signing the delegation JWT failed (${signed.status})${detail ? `: ${detail.slice(0, 200)}` : ""}.`);
+    }
     const { signedJwt } = (await signed.json()) as { signedJwt?: string };
     if (!signedJwt) throw new Error("Signing the delegation JWT returned no JWT.");
 

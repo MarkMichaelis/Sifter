@@ -203,6 +203,12 @@ describe("GmailProvider.search", () => {
     expect((await provider.search({ listId: ["news.example.com"] }, { max: 3 })).ids).toEqual(["m1", "m2", "m3"]);
   });
 
+  it("asks Gmail for nothing when no results are wanted", async () => {
+    const { provider, requests } = harness([]);
+    expect(await provider.search({ listId: ["news.example.com"] }, { max: 0 })).toEqual({ ids: [], estimatedTotal: 0 });
+    expect(requests).toEqual([]);
+  });
+
   it("returns nothing when there are no matches", async () => {
     const { provider } = harness([at("GET", "/messages", () => json({ resultSizeEstimate: 0 }))]);
     expect(await provider.search({ listId: ["news.example.com"] })).toEqual({ ids: [], estimatedTotal: 0 });
@@ -245,6 +251,27 @@ describe("GmailProvider.applyActions and trash", () => {
     expect(requests[0]?.body).toEqual({ ids: ["m1"], removeLabelIds: ["UNREAD"] });
   });
 
+  it("trashes many messages a few at a time and treats one already gone as trashed", async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const slow = new GmailProvider({
+      account: ACCOUNT,
+      tokens: { getToken: async () => "t", invalidate: () => {} },
+      fetch: async (input) => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((r) => setTimeout(r, 1));
+        inFlight--;
+        return String(input).includes("/messages/m3/") ? json({ error: {} }, 404) : json({});
+      },
+      sleep: async () => {},
+    });
+    await slow.trash(Array.from({ length: 40 }, (_, i) => `m${i}`));
+
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(10);
+  });
+
   it("modifies at most 1,000 messages per batch", async () => {
     const { provider, requests } = harness([at("POST", "/messages/batchModify", () => new Response(null, { status: 204 }))]);
     const ids = Array.from({ length: 1500 }, (_, i) => `m${i}`);
@@ -278,6 +305,31 @@ describe("GmailProvider filters", () => {
       action: { addLabelIds: ["Label_1"], removeLabelIds: ["INBOX"] },
     });
     expect(JSON.stringify(body)).not.toContain("forward");
+  });
+
+  it("returns the existing filter's ID when Gmail says an identical filter already exists", async () => {
+    const { provider } = harness([
+      labels,
+      at("POST", "/settings/filters", () => json({ error: { code: 400, message: "Filter already exists" } }, 400)),
+      at("GET", "/settings/filters", () =>
+        json({
+          filter: [
+            { id: "f0", criteria: { query: "list:other.example.com" }, action: { removeLabelIds: ["INBOX"] } },
+            { id: "f9", criteria: { query: "list:news.example.com" }, action: { removeLabelIds: ["INBOX"] } },
+          ],
+        }),
+      ),
+    ]);
+
+    expect(await provider.createFilter({ listId: ["news.example.com"] }, { skipInbox: true })).toBe("f9");
+  });
+
+  it("refuses a filter with more than one user label, which Gmail rejects", async () => {
+    const { provider, requests } = harness([labels]);
+    await expect(
+      provider.createFilter({ listId: ["news.example.com"] }, { addLabels: ["Receipts", "Finance"] }),
+    ).rejects.toThrow(/one label/i);
+    expect(requests.filter((r) => r.method === "POST")).toEqual([]);
   });
 
   it("treats deleting a filter that is already gone as success", async () => {
@@ -320,6 +372,20 @@ describe("GmailProvider.send", () => {
     );
   });
 
+  it("does not resend after a server error, which could duplicate the reply", async () => {
+    let calls = 0;
+    const { provider } = harness([at("POST", "/messages/send", () => (calls++, json({ error: {} }, 503)))]);
+    await expect(provider.send({ to: [ACCOUNT], subject: "Hi", text: "x" })).rejects.toBeInstanceOf(GmailApiError);
+    expect(calls).toBe(1);
+  });
+
+  it("refuses a recipient that isn't a single address", async () => {
+    const { provider, requests } = harness([]);
+    await expect(provider.send({ to: ["a@example.com, b@example.org"], subject: "Hi", text: "x" })).rejects.toThrow(/address/);
+    await expect(provider.send({ to: ["a@example.com\u0000"], subject: "Hi", text: "x" })).rejects.toThrow();
+    expect(requests).toEqual([]);
+  });
+
   it("refuses header injection in any header", async () => {
     const { provider, requests } = harness([]);
     const base = { to: [ACCOUNT], subject: "Hi", text: "x" };
@@ -352,7 +418,93 @@ describe("GmailProvider.watch", () => {
   });
 });
 
+describe("GmailProvider.watch labels", () => {
+  it("refuses to watch a label that doesn't exist rather than create it", async () => {
+    const { provider, requests } = harness([labels]);
+    await expect(provider.watch(["_sift/comands"], "projects/p/topics/gmail")).rejects.toThrow(/_sift\/comands/);
+    expect(requests.filter((r) => r.method === "POST")).toEqual([]);
+  });
+});
+
+describe("GmailProvider labels", () => {
+  it("uses the label another instance created at the same moment", async () => {
+    let listed = 0;
+    const { provider, requests } = harness([
+      at("GET", "/labels", () =>
+        json({ labels: listed++ === 0 ? [] : [{ id: "Label_7", name: "_sift/error" }] }),
+      ),
+      at("POST", "/labels", () => json({ error: { code: 409 } }, 409)),
+      at("POST", "/messages/batchModify", () => new Response(null, { status: 204 })),
+    ]);
+
+    await provider.applyActions(["m1"], { addLabels: ["_sift/error"] });
+
+    expect(requests.at(-1)?.body).toEqual({ ids: ["m1"], addLabelIds: ["Label_7"] });
+  });
+});
+
+describe("GmailProvider message text", () => {
+  it("decodes a body in the charset its part declares", async () => {
+    const latin1 = Buffer.from("Caf\u00e9 receipts", "latin1").toString("base64url");
+    const { provider } = harness([
+      at("GET", "/messages/m1", () =>
+        json({
+          id: "m1",
+          threadId: "t1",
+          payload: {
+            mimeType: "text/plain",
+            headers: [{ name: "Content-Type", value: 'text/plain; charset="ISO-8859-1"' }],
+            body: { data: latin1 },
+          },
+        }),
+      ),
+    ]);
+    expect((await provider.getMessage("m1", { body: true })).text).toBe("Caf\u00e9 receipts");
+  });
+});
+
 describe("GmailProvider errors and retries", () => {
+  it("retries Gmail's per-user rate limit, which comes as a 403", async () => {
+    let calls = 0;
+    const { provider } = harness([
+      at("GET", "/history", () =>
+        ++calls === 1
+          ? json({ error: { code: 403, errors: [{ reason: "userRateLimitExceeded" }] } }, 403)
+          : json({ historyId: "5" }),
+      ),
+    ]);
+    expect((await provider.listAddedMessages("1")).historyId).toBe("5");
+  });
+
+  it("retries a read that failed in the network", async () => {
+    let calls = 0;
+    const provider = new GmailProvider({
+      account: ACCOUNT,
+      tokens: { getToken: async () => "t", invalidate: () => {} },
+      fetch: async () => {
+        if (++calls === 1) throw new TypeError("fetch failed");
+        return json({ historyId: "5" });
+      },
+      sleep: async () => {},
+    });
+    expect((await provider.listAddedMessages("1")).historyId).toBe("5");
+  });
+
+  it("does not retry a send that failed in the network", async () => {
+    let calls = 0;
+    const provider = new GmailProvider({
+      account: ACCOUNT,
+      tokens: { getToken: async () => "t", invalidate: () => {} },
+      fetch: async () => {
+        calls++;
+        throw new TypeError("fetch failed");
+      },
+      sleep: async () => {},
+    });
+    await expect(provider.send({ to: [ACCOUNT], subject: "Hi", text: "x" })).rejects.toThrow("fetch failed");
+    expect(calls).toBe(1);
+  });
+
   it("retries rate limits and server errors with backoff, then succeeds", async () => {
     let calls = 0;
     const { provider, sleeps } = harness([
