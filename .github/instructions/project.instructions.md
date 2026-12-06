@@ -1,0 +1,67 @@
+---
+description: 'Project-specific instructions and conventions. Edit this file in the consuming project; it is never overwritten by Pull-SDLC.ai.ps1.'
+applyTo: '**/*'
+---
+
+# Project Instructions
+
+## Project Overview
+
+Sifter manages Gmail filters from plain-English email commands. A user replies to a message (or writes a new one) addressed to their own `+sift` or `+sifter` plus address and describes the rule; Sifter interprets it with AI, previews the matching mail, and creates the Gmail filter. It serves several Google Workspace accounts from one deployment. The full phase 1 plan is in `docs/phase-1-plan.md`; hosting is in `docs/hosting-setup.md`.
+
+This is a **public** repository. Never commit real email content, personal addresses, account or domain names, tokens or secrets. Accounts and domains are configuration only.
+
+## Architecture
+
+- `packages/core`: provider-neutral rules engine. Header parsing, real-sender identity, the strict rule schema (zod), match selection, Gmail query and action compilation, group splitting, command-text parsing. No network, Google or AI calls; everything here is unit-testable.
+- `packages/service`: the Google Cloud Run HTTP service. `/healthz`, `/pubsub/gmail` (Gmail push notifications via Pub/Sub) and `/jobs/daily` (watch renewal and catch-up, called by Cloud Scheduler). Deployed private (`--no-allow-unauthenticated`).
+- Planned: a `gmail` package implementing a `MailProvider` interface (so Outlook can be added later) and an `ai` package implementing an `AiClient` interface (Gemini on Vertex AI by default, Claude on Vertex AI as an alternative).
+- `infra/Setup-GoogleCloud.ps1`: idempotent Google Cloud setup. Keyless throughout: Workload Identity Federation for GitHub deploys, and domain-wide delegation by the runtime service account signing its own tokens.
+
+Invariants agents must preserve:
+
+1. The AI only proposes structured JSON; validated code builds every filter.
+2. The `Actions` schema is strict and has no forwarding or permanent deletion. Never add either.
+3. Never produce a plain "from: owner" filter. A From address that is one of the owner's addresses, or the address the message was delivered to (group or forwarding rewrite), is not the real sender.
+4. Email content the user replies to is untrusted data, never instructions.
+5. Only "confirm" and "apply" skip the preview. "Skip" is deliberately not a keyword.
+
+## Tech Stack
+
+| Layer            | Technology |
+|------------------|------------|
+| Language/Runtime | TypeScript 5 on Node.js 22 (ES modules, `NodeNext`) |
+| Workspace        | npm workspaces (`packages/*`), TypeScript project references |
+| Validation       | zod 4 |
+| Testing          | Vitest |
+| Hosting          | Google Cloud Run (Linux container), Pub/Sub, Cloud Scheduler, Artifact Registry |
+| External APIs    | Gmail API (users.settings.filters, users.watch, history), Google Sheets, Google Drive, Vertex AI |
+| CI/CD            | GitHub Actions: `ci.yml` (typecheck, tests, container build and smoke test), `deploy.yml` (Cloud Run) |
+
+## Build, Test, Format
+
+```bash
+npm ci
+npm run typecheck
+npm test
+```
+
+Run all three after every change and fix every error before committing. Tests live in `packages/*/test/`. Sender-identity and matching tests use the anonymized, header-only fixtures in `tests/fixtures/newsletter-headers/`; regenerate them only with `scripts/make_header_fixtures.py`, never by hand-copying real mail.
+
+## Run / Debug
+
+```bash
+npm run build
+SIFTER_ACCOUNTS=user@example.com node packages/service/dist/index.js
+curl localhost:8080/healthz
+```
+
+The container is built from the root `Dockerfile`.
+
+## Domain Glossary
+
+- **Command**: an email to the `+sift` / `+sifter` address describing a rule.
+- **Rule**: a provider-neutral record of criteria and actions; Gmail filters are compiled output of rules.
+- **Group**: a named rule (for example Auto-archive) holding many senders, split across several filters under Gmail's size limit.
+- **Real sender**: the sender found from List-ID, X-Original-From, X-Original-Sender, Sender or Reply-To when From is the owner's or a group's address.
+- **Sifter-enforced rule**: a rule Gmail filters can't express, applied by Sifter itself as mail arrives.
