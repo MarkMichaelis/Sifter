@@ -1,0 +1,12 @@
+From: Every <hello@every.to>
+Return-Path: <bounce@send.every.to>
+To: user@example.com
+Delivered-To: user@example.com
+List-Unsubscribe: <https://every.to/unsubscribe>
+List-Unsubscribe-Post: List-Unsubscribe=One-Click
+Subject: Can AI Learn Good Judgment?
+Date: Wed, 24 Jun 2026 16:09:17 +0000
+Message-ID: <fixture-001@every.to>
+MIME-Version: 1.0
+Authentication-Results: mx.example.com; dkim=pass header.d=amazonses.com; dkim=pass header.d=every.to; spf=pass smtp.mailfrom=send.every.to
+
