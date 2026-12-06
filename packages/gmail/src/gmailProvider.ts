@@ -375,8 +375,9 @@ interface HistoryPage {
 
 interface GmailPart {
   mimeType?: string;
+  filename?: string;
   headers?: MessageHeader[];
-  body?: { data?: string };
+  body?: { data?: string; size?: number };
   parts?: GmailPart[];
 }
 
@@ -402,7 +403,10 @@ function toMailMessage(message: GmailMessage, withBody: boolean): MailMessage {
     result.text = bodyText(message.payload);
     result.texts = [
       ...findParts(message.payload, "text/plain").map(decode),
-      ...findParts(message.payload, "text/html").map((part) => htmlToText(decode(part))),
+      ...findParts(message.payload, "text/html").flatMap((part) => [
+        htmlToText(decode(part)),
+        htmlToText(decode(part), { everyTagBreaks: true }),
+      ]),
     ];
   }
   return result;
@@ -422,8 +426,13 @@ function findParts(part: GmailPart | undefined, mimeType: string): GmailPart[] {
   return [...own, ...(part.parts ?? []).flatMap((child) => findParts(child, mimeType))];
 }
 
+/**
+ * The first part of a type that is the message's own body: never one inside
+ * an attached message, nor a file attachment, which are someone else's text.
+ */
 function findPart(part: GmailPart | undefined, mimeType: string): GmailPart | undefined {
   if (!part) return undefined;
+  if (part.mimeType?.toLowerCase() === "message/rfc822" || part.filename) return undefined;
   if (part.mimeType?.toLowerCase() === mimeType && part.body?.data) return part;
   for (const child of part.parts ?? []) {
     const found = findPart(child, mimeType);
@@ -445,14 +454,15 @@ function decode(part: GmailPart): string {
 }
 
 /** Converts an HTML body to plain text, keeping line breaks at block ends. */
-export function htmlToText(html: string): string {
-  return html
+export function htmlToText(html: string, options: { everyTagBreaks?: boolean } = {}): string {
+  const converted = html
     // Raw-text elements first: a "<!--" inside one starts no comment.
     .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
     .replace(/<!--(?:-?>|[\s\S]*?(?:--!?>|$))/g, "")
     .replace(/<br\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi, "\n")
     .replace(/<\/?(p|div|li|tr|td|th|h[1-6]|blockquote|table|section|article|header|footer|pre|ul|ol|dl|dt|dd|hr)\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi, "\n")
-    .replace(/<(?:[^>"']|"[^"]*"|'[^']*')*>/g, "")
+    // A tag starts only with "<" and a letter, "/", "!" or "?", as in a browser.
+    .replace(/<[a-z\/!?](?:[^>"']|"[^"]*"|'[^']*')*>/gi, options.everyTagBreaks ? "\n" : "")
     .replace(/&#(\d+);?/g, (_, n: string) => codePoint(Number(n)))
     .replace(/&#x([0-9a-f]+);?/gi, (_, n: string) => codePoint(parseInt(n, 16)))
     .replace(/&([a-z]+);?/gi, (entity, name: string) => NAMED_ENTITIES[name.toLowerCase()] ?? entity)
@@ -460,6 +470,7 @@ export function htmlToText(html: string): string {
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+  return converted;
 }
 
 /** Zero-width, soft-hyphen and similar characters a client renders as nothing. */

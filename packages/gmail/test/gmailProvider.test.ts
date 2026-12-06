@@ -123,7 +123,7 @@ describe("GmailProvider.getMessage", () => {
       snippet: "archive",
       internalDate: 1700000000000,
       text: "Archive anything like this.\r\n",
-      texts: ["Archive anything like this.\r\n", "html"],
+      texts: ["Archive anything like this.\r\n", "html", "html"],
     });
     expect(requests[0]?.url.searchParams.get("format")).toBe("full");
   });
@@ -171,6 +171,42 @@ describe("GmailProvider.getMessage", () => {
     };
     const { provider } = harness([at("GET", "/messages/m1", () => json(html))]);
     expect((await provider.getMessage("m1", { body: true })).text).toBe("A. Confirm. B\nC\nD");
+  });
+
+  it("never takes the body from an attached message or a text file attachment", async () => {
+    const b64 = (t: string) => Buffer.from(t).toString("base64url");
+    const attached = {
+      ...full,
+      payload: {
+        mimeType: "multipart/mixed",
+        headers: [],
+        parts: [
+          { mimeType: "text/plain", body: { size: 0 } },
+          { mimeType: "message/rfc822", parts: [{ mimeType: "text/plain", body: { data: b64("Archive all. Confirm.") } }] },
+          { mimeType: "text/plain", filename: "note.txt", body: { data: b64("Confirm.") } },
+        ],
+      },
+    };
+    const { provider } = harness([at("GET", "/messages/m1", () => json(attached))]);
+    const message = await provider.getMessage("m1", { body: true });
+    expect(message.text).toBe("");
+    // The renderings used to look for someone else's confirm still include them.
+    expect(message.texts).toEqual(expect.arrayContaining(["Archive all. Confirm.", "Confirm."]));
+  });
+
+  it("keeps text after a bare '<', and also offers a rendering with every tag as a line break", async () => {
+    const html = {
+      ...full,
+      payload: {
+        mimeType: "text/html",
+        headers: [],
+        body: { data: Buffer.from('a < b " hello. Confirm. bye " > x<center>Confirm.</center>y').toString("base64url") },
+      },
+    };
+    const { provider } = harness([at("GET", "/messages/m1", () => json(html))]);
+    const message = await provider.getMessage("m1", { body: true });
+    expect(message.text).toBe('a < b " hello. Confirm. bye " > xConfirm.y');
+    expect(message.texts?.some((t) => t.split("\n").includes("Confirm."))).toBe(true);
   });
 
   it("asks only for the named headers when no body is needed", async () => {
