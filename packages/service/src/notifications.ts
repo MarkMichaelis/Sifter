@@ -14,6 +14,8 @@ import { isHistoryId, log, RetryLaterError, type GmailNotification } from "./ser
  * - each new message is claimed by its message ID before it is handled and
  *   marked done afterwards, so no two deliveries handle it at the same time
  *   and a finished message is never handled again;
+ * - messages run oldest first and processing stops at the first one that
+ *   can't finish, so commands keep their order;
  * - the cursor only moves past messages that are done, so a failure or a
  *   message still being handled elsewhere is picked up by a retry.
  *
@@ -24,16 +26,20 @@ import { isHistoryId, log, RetryLaterError, type GmailNotification } from "./ser
 
 /** How long a claim lasts: well past the Cloud Run request timeout (300 s) and the handler deadline. */
 export const DEFAULT_LEASE_MS = 15 * 60_000;
-/** How long one message may take before the processor stops waiting for it: under the request timeout. */
+/**
+ * How long one notification's messages may take before the processor stops
+ * waiting and leaves the rest to a retry: under the Cloud Run request timeout.
+ */
 export const DEFAULT_HANDLER_TIMEOUT_MS = 240_000;
 
 /** Reads what changed in a mailbox since a history ID. */
 export interface MailboxHistory {
   /**
-   * Returns the IDs of messages added after `startHistoryId` (all pages) and
-   * the history ID the listing covers up to. That ID must not be newer than
-   * the records listed (take it from the first page, or before reading), or
-   * a message added in between would be skipped. Throws HistoryExpiredError
+   * Returns the IDs of messages added after `startHistoryId` (all pages),
+   * oldest first, and the mailbox's history ID from the list response (not
+   * the last record's ID). Take that ID from the first page, so it is never
+   * newer than the records listed, or a message added in between would be
+   * skipped. Throws HistoryExpiredError
    * when the mailbox no longer has history that far back.
    */
   listAddedMessages(account: string, startHistoryId: string): Promise<{ messageIds: string[]; historyId: string }>;
@@ -74,16 +80,16 @@ export interface ProcessingStateStore {
 /**
  * Handles one new message. Throw on a transient failure so it is retried;
  * a permanent failure is the handler's to record (the `_sift/error` label),
- * not to throw, or the message is retried until its notification expires.
- * Must be safe to run twice for the same message, and should stop when
- * `signal` aborts.
+ * not to throw, or it holds up every later message for the account until
+ * its notification expires. Must be safe to run twice for the same message,
+ * and must stop when `signal` aborts.
  */
 export type MessageHandler = (account: string, messageId: string, signal: AbortSignal) => Promise<void>;
 
 export interface NotificationProcessorOptions {
   /** How long a claim lasts. Default DEFAULT_LEASE_MS. */
   leaseMs?: number;
-  /** How long to wait for one message. Default DEFAULT_HANDLER_TIMEOUT_MS. Must be well under leaseMs. */
+  /** How long to wait for one notification's messages. Default DEFAULT_HANDLER_TIMEOUT_MS. Must be under leaseMs. */
   handlerTimeoutMs?: number;
   now?: () => number;
 }
@@ -162,62 +168,74 @@ export class NotificationProcessor {
     }
     if (!isHistoryId(changes.historyId)) throw new Error("Mailbox history returned a malformed history ID.");
 
+    // Messages run in history order, oldest first, and the loop stops at the
+    // first one that can't finish, so a later command (a "yes" after a
+    // revision) never overtakes an earlier one.
+    const deadline = this.now() + this.handlerTimeoutMs;
     let handled = 0;
     let skipped = 0;
-    let busy = false;
-    let failure: unknown;
     for (const messageId of new Set(changes.messageIds)) {
+      const remaining = deadline - this.now();
+      if (remaining <= 0) {
+        throw new RetryLaterError("This notification used its time budget; the rest waits for a retry.");
+      }
       const claim = await this.store.claimMessage(account, messageId, this.now(), this.leaseMs);
       if (claim.status === "done") {
         skipped++;
         continue;
       }
       if (claim.status === "busy") {
-        // Another delivery is handling it right now.
-        busy = true;
-        continue;
+        throw new RetryLaterError("A message in this notification is still being handled by another delivery.");
       }
       try {
-        await this.handleWithTimeout(account, messageId);
+        await this.handleWithTimeout(account, messageId, claim.token, remaining);
       } catch (error) {
-        // Keep going, so one failing message doesn't hold up the rest.
-        failure ??= error;
-        log("WARNING", "Handling a message failed; it will be retried.", {
-          account,
-          messageId,
-          error: error instanceof Error ? error.message : String(error),
-        });
         // A timed-out handler may still be running: keep its claim until the lease expires.
         if (!(error instanceof HandlerTimeoutError)) await this.release(account, messageId, claim.token);
-        continue;
+        throw error;
       }
       await this.store.completeMessage(account, messageId, claim.token);
       handled++;
     }
-    // The cursor never moves past a message that isn't done.
-    if (failure !== undefined) throw failure;
-    if (busy) throw new RetryLaterError("A message in this notification is still being handled by another delivery.");
+    // Every listed message is done, so the cursor can move up to what the listing covered.
+    await this.store.advanceCursor(account, changes.historyId);
     if (BigInt(changes.historyId) < BigInt(notifiedHistoryId)) {
       throw new RetryLaterError("Mailbox history doesn't reach the notification's history ID yet.");
     }
-    await this.store.advanceCursor(account, changes.historyId);
     return { status: "processed", handled, skipped };
   }
 
-  private async handleWithTimeout(account: string, messageId: string): Promise<void> {
+  private async handleWithTimeout(account: string, messageId: string, token: string, ms: number): Promise<void> {
     const controller = new AbortController();
+    const work = this.handle(account, messageId, controller.signal);
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         controller.abort();
-        reject(new HandlerTimeoutError(messageId, this.handlerTimeoutMs));
-      }, this.handlerTimeoutMs);
+        reject(new HandlerTimeoutError(messageId, ms));
+      }, ms);
     });
     try {
-      await Promise.race([this.handle(account, messageId, controller.signal), timeout]);
+      await Promise.race([work, timeout]);
+    } catch (error) {
+      if (error instanceof HandlerTimeoutError) this.finishLate(account, messageId, token, work);
+      throw error;
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /** Marks an abandoned handler's message done if it still succeeds, so it isn't run again. */
+  private finishLate(account: string, messageId: string, token: string, work: Promise<void>): void {
+    work.then(
+      () => this.store.completeMessage(account, messageId, token),
+      (error: unknown) =>
+        log("WARNING", "A message handler failed after it timed out; it will run again when its claim lapses.", {
+          account,
+          messageId,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+    ).catch(() => undefined);
   }
 
   private async release(account: string, messageId: string, token: string): Promise<void> {

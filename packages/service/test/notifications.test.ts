@@ -161,7 +161,7 @@ describe("NotificationProcessor", () => {
     await slow;
   });
 
-  it("handles the other messages when one fails, keeps the cursor and retries the failed one", async () => {
+  it("stops at a failing message so commands keep their order, keeps the cursor and retries from there", async () => {
     const { history, store, processor, handled, setHandler } = setup();
     const start = history.add("old");
     await store.advanceCursor(ACCOUNT, start);
@@ -169,19 +169,54 @@ describe("NotificationProcessor", () => {
     history.add("m2");
     const latest = history.add("m3");
     setHandler(async (_a, id) => {
-      if (id === "m1") throw new Error("transient");
+      if (id === "m2") throw new Error("transient");
       handled.push(id);
     });
 
     await expect(processor.process({ emailAddress: ACCOUNT, historyId: latest })).rejects.toThrow("transient");
-    expect(handled).toEqual(["m2", "m3"]);
+    expect(handled).toEqual(["m1"]);
     expect(await store.getCursor(ACCOUNT)).toBe(start);
 
     setHandler(async (_a, id) => void handled.push(id));
     await processor.process({ emailAddress: ACCOUNT, historyId: latest });
 
-    expect(handled).toEqual(["m2", "m3", "m1"]);
+    expect(handled).toEqual(["m1", "m2", "m3"]);
     expect(await store.getCursor(ACCOUNT)).toBe(latest);
+  });
+
+  it("still reports the handler's failure when releasing its claim fails", async () => {
+    const { history, store, processor, setHandler } = setup();
+    await store.advanceCursor(ACCOUNT, history.add("old"));
+    const latest = history.add("m1");
+    setHandler(async () => {
+      throw new Error("transient");
+    });
+    store.releaseMessage = async () => {
+      throw new Error("store unavailable");
+    };
+
+    await expect(processor.process({ emailAddress: ACCOUNT, historyId: latest })).rejects.toThrow("transient");
+  });
+
+  it("refuses a lease that isn't longer than the handler timeout", () => {
+    expect(
+      () =>
+        new NotificationProcessor(new FakeHistory(), new InMemoryProcessingStateStore(), async () => {}, {
+          leaseMs: 1_000,
+          handlerTimeoutMs: 1_000,
+        }),
+    ).toThrow(/shorter than leaseMs/);
+  });
+
+  it("refuses a malformed history ID from the mailbox history", async () => {
+    const { history, store, processor } = setup();
+    const start = history.add("old");
+    await store.advanceCursor(ACCOUNT, start);
+    const latest = history.add("m1");
+    history.listAddedMessages = async () => ({ messageIds: ["m1"], historyId: "abc" });
+
+    await expect(processor.process({ emailAddress: ACCOUNT, historyId: latest })).rejects.toThrow(/history ID/);
+    expect(await store.getCursor(ACCOUNT)).toBe(start);
   });
 
   it("does not let a failed run stop the next queued notification", async () => {
@@ -244,23 +279,63 @@ describe("NotificationProcessor", () => {
     expect(b.handled).toEqual([]);
   });
 
-  it("gives up waiting on a handler that runs too long, signals it to stop and keeps its claim", async () => {
+  it("gives up on a handler that runs too long: signals it to stop, keeps its claim and starts nothing else", async () => {
     const { history, store, processor, setHandler } = setup({ handlerTimeoutMs: 5 });
     const start = history.add("old");
     await store.advanceCursor(ACCOUNT, start);
-    const latest = history.add("m1");
+    history.add("m1");
+    const latest = history.add("m2");
+    const started: string[] = [];
     let signal: AbortSignal | undefined;
-    setHandler((_a, _id, s) => {
+    setHandler((_a, id, s) => {
+      started.push(id);
       signal = s;
       return new Promise(() => {});
     });
 
     await expect(processor.process({ emailAddress: ACCOUNT, historyId: latest })).rejects.toThrow(/took longer/);
 
+    expect(started).toEqual(["m1"]);
     expect(signal?.aborted).toBe(true);
     expect(await store.getCursor(ACCOUNT)).toBe(start);
     // The abandoned handler may still be running, so the claim holds until its lease expires.
     expect((await store.claimMessage(ACCOUNT, "m1", 2_000, 10)).status).toBe("busy");
+  });
+
+  it("marks a message done when its handler finishes after the timeout", async () => {
+    const { history, store, processor, setHandler } = setup({ handlerTimeoutMs: 5 });
+    await store.advanceCursor(ACCOUNT, history.add("old"));
+    const latest = history.add("m1");
+    const gate = deferred();
+    setHandler(() => gate.promise);
+
+    await expect(processor.process({ emailAddress: ACCOUNT, historyId: latest })).rejects.toThrow(/took longer/);
+    gate.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect((await store.claimMessage(ACCOUNT, "m1", 2_000, 10)).status).toBe("done");
+  });
+
+  it("stops claiming new messages once the notification's time budget is spent", async () => {
+    let now = 1_000;
+    const { history, store, processor, handled, setHandler } = setup({ now: () => now, handlerTimeoutMs: 100_000 });
+    const start = history.add("old");
+    await store.advanceCursor(ACCOUNT, start);
+    history.add("m1");
+    const latest = history.add("m2");
+    setHandler(async (_a, id) => {
+      handled.push(id);
+      now += 100_000;
+    });
+
+    await expect(processor.process({ emailAddress: ACCOUNT, historyId: latest })).rejects.toBeInstanceOf(
+      RetryLaterError,
+    );
+    expect(handled).toEqual(["m1"]);
+    expect(await store.getCursor(ACCOUNT)).toBe(start);
+
+    await processor.process({ emailAddress: ACCOUNT, historyId: latest });
+    expect(handled).toEqual(["m1", "m2"]);
   });
 
   it("runs a message again only after its lease expires when marking it done fails", async () => {
@@ -287,14 +362,14 @@ describe("NotificationProcessor", () => {
 
   it("asks for a retry when Gmail's history is behind the notification", async () => {
     const { history, store, processor } = setup();
-    const start = history.add("old");
-    await store.advanceCursor(ACCOUNT, start);
+    await store.advanceCursor(ACCOUNT, history.add("old"));
     const latest = history.add("m1");
 
     await expect(
       processor.process({ emailAddress: ACCOUNT, historyId: String(BigInt(latest) + 100n) }),
     ).rejects.toBeInstanceOf(RetryLaterError);
-    expect(await store.getCursor(ACCOUNT)).toBe(start);
+    // Everything listed is done, so the cursor can move up to what Gmail has.
+    expect(await store.getCursor(ACCOUNT)).toBe(latest);
   });
 
   it("refuses a history ID that isn't a decimal number, before touching the cursor", async () => {
