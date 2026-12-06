@@ -128,15 +128,15 @@ describe("command text", () => {
   });
 
   it("treats confirm and apply as skipping the preview", () => {
-    expect(readCommandOptions("Archive anything like this. Confirm.").applyWithoutPreview).toBe(true);
-    expect(readCommandOptions("apply").applyWithoutPreview).toBe(true);
+    expect(readCommandOptions("Archive anything like this. Confirm.", { quoteRemoved: true }).applyWithoutPreview).toBe(true);
+    expect(readCommandOptions("apply", { quoteRemoved: true }).applyWithoutPreview).toBe(true);
     expect(readCommandOptions("Archive these").applyWithoutPreview).toBe(false);
   });
 
   it("does not treat 'skip' as a keyword, because it is ambiguous", () => {
     expect(readCommandOptions("Archive these, skip").applyWithoutPreview).toBe(false);
     expect(readCommandOptions("Label these Receipts and skip the inbox").applyWithoutPreview).toBe(false);
-    expect(readCommandOptions("Label these Receipts and skip the inbox. Confirm.").applyWithoutPreview).toBe(true);
+    expect(readCommandOptions("Label these Receipts and skip the inbox. Confirm.", { quoteRemoved: true }).applyWithoutPreview).toBe(true);
   });
 
   it("recognizes don't process inbox", () => {

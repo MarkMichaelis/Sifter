@@ -58,17 +58,20 @@ export interface CommandOptions {
 
 export interface ReadOptions {
   /**
-   * Whether the quoted original was found and removed. When a reply's quote
-   * couldn't be found, the text may contain the original message, so
+   * Set to true only when the text is known to be just the user's own words:
+   * a reply whose quoted original was found and removed, or a new email with
+   * nothing quoted. Otherwise the text may contain someone else's message, so
    * "confirm" and "apply" are ignored and the preview is always shown.
    */
   quoteRemoved?: boolean;
 }
 
-const STANDALONE_APPLY = /^(please\s+|yes,?\s+)?(confirm(ed)?|apply)(\s+(it|this|that|now|them))?$/;
+// "Apply now" is deliberately absent: it is a common marketing call to action.
+const STANDALONE_APPLY = /^(please\s+|yes,?\s+)?(confirm(ed)?|apply)(\s+(it|this|that|them))?$/;
 
 /**
- * Reads the keywords that change how a command is applied.
+ * Reads the keywords that change how a command is applied. Without
+ * `quoteRemoved: true`, the preview is never skipped.
  *
  * "Confirm" and "apply" only count as a sentence or line of their own ("Archive
  * these. Confirm."), never inside other text such as "apply the Receipts
@@ -85,6 +88,6 @@ export function readCommandOptions(commandText: string, options: ReadOptions = {
     .split(/[\n.!?;]+/)
     .map((s) => s.trim())
     .filter(Boolean);
-  const applyWithoutPreview = options.quoteRemoved !== false && sentences.some((s) => STANDALONE_APPLY.test(s));
+  const applyWithoutPreview = options.quoteRemoved === true && sentences.some((s) => STANDALONE_APPLY.test(s));
   return { applyWithoutPreview, newMailOnly };
 }
