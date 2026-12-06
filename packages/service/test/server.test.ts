@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
-import { createServer, parsePushNotification, type GmailNotification } from "../src/server.js";
+import { createServer, parsePushNotification, RetryLaterError, type GmailNotification } from "../src/server.js";
 
 function pushBody(payload: unknown): string {
   return JSON.stringify({
@@ -92,6 +92,27 @@ describe("service endpoints", () => {
     stdout.mockRestore();
     expect(res.status).toBe(500);
     await new Promise((resolve) => failing.close(resolve));
+  });
+
+  it("returns 503 with a warning, not an error, when the handler asks for a retry later", async () => {
+    const busy = createServer(
+      { accounts: ["user@example.com"], version: "test" },
+      {
+        onGmailNotification: async () => {
+          throw new RetryLaterError("still being handled");
+        },
+        onDailyJob: async () => {},
+      },
+    );
+    await new Promise<void>((resolve) => busy.listen(0, resolve));
+    const url = `http://127.0.0.1:${(busy.address() as AddressInfo).port}/pubsub/gmail`;
+    const lines: string[] = [];
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation((line) => (lines.push(String(line)), true));
+    const res = await fetch(url, { method: "POST", body: pushBody({ emailAddress: "user@example.com", historyId: 1 }) });
+    stdout.mockRestore();
+    expect(res.status).toBe(503);
+    expect(lines.map((l) => JSON.parse(l).severity)).toEqual(["WARNING"]);
+    await new Promise((resolve) => busy.close(resolve));
   });
 
   it("acknowledges an oversized body instead of making Pub/Sub retry it forever", async () => {

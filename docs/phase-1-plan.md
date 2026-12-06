@@ -91,6 +91,17 @@ Each new command email triggers a push notification, so processing starts within
 7. To apply: create the Gmail filters (Gmail can't edit a filter, so a change is delete and recreate), apply the actions to matching messages already in the inbox (the default; "don't process inbox" in the command limits it to new mail), and mark the original message's thread as read.
 8. Add a row to the log Sheet, then move the command and Sifter's own messages to Trash. These are trashed message by message, not as a thread: in Gmail, Sent is just a label on the same message, so this also removes your command from Sent, while the newsletter you replied to stays where it is.
 
+**Repeated and overlapping notifications:** Pub/Sub delivers each notification at least once and redelivers one that isn't acknowledged within 60 seconds, even while the first delivery is still running, and up to two Cloud Run instances can be up at once. So no notification is trusted to arrive once:
+
+1. Each account keeps a history cursor, the Gmail history ID it has processed up to, which only ever moves forward. A notification at or below the cursor does nothing, and the first notification for an account just starts the cursor there. The cursor and the message claims live in Firestore, shared by every instance and kept across restarts ([#39](https://github.com/MarkMichaelis/Sifter/issues/39)).
+2. New messages are read from Gmail's history since the cursor, never from the notification itself.
+3. Each new message is claimed by its message ID before it is handled and marked done afterwards, so no message is handled twice, whichever delivery or instance sees it. A claim lasts 15 minutes, longer than a request may run, so it only lapses after the request that held it has been stopped.
+4. Within an instance, an account's notifications run one at a time.
+5. The cursor only moves past messages that are done. If handling a message fails, its claim is released and the request returns an error, so Pub/Sub retries it. If another delivery is still handling a message, the request returns 503 and Pub/Sub retries it later.
+6. If Gmail no longer has history back to the cursor, the cursor jumps to the notification's history ID and the daily catch-up covers the gap.
+
+Notifications are processed within the push request itself. Acknowledging at once and doing the work separately is only worth its extra moving parts if processing regularly runs past the deadline; the steps above make a late acknowledgement harmless.
+
 **When something goes wrong:** if the AI can't make sense of the instruction, Sifter replies asking you to rephrase. If applying fails, the command stays where it is under an `_sift/error` label with the reason, and nothing is half-applied.
 
 ## Safety and permissions
@@ -233,3 +244,5 @@ Each decision gives its reason. Record new ones here, with the reason, in the pu
 10. **Matching on a newsletter's unsubscribe domain is deferred** ([#18](https://github.com/MarkMichaelis/Sifter/issues/18)). List-ID matching already covers most newsletters.
 11. **This document is the only master spec, and GitHub issues are the backlog.** The repository alone should be enough to rebuild Sifter, so the spec, its decisions and the remaining work all live here.
 12. **Everything Sifter does is also available through an MCP server, built on one application API that email commands use too** ([#21](https://github.com/MarkMichaelis/Sifter/issues/21)). Two doors over one set of use cases can't drift apart. Every change is previewed, then applied by its ID after you confirm it on Sifter's own page, because tool annotations and client prompts aren't a reliable human gate. MCP sign-in uses Sifter's own OAuth authorization server over per-person Google sign-in, because Google can't issue tokens for Sifter's MCP URL.
+13. **Notification processing is idempotent: a forward-only history cursor per account, and a claim per message ID.** Pub/Sub can redeliver a notification while the first delivery is still running, and Cloud Run can run two instances, so without this a slow AI call or Gmail search would duplicate filters and preview emails ([#10](https://github.com/MarkMichaelis/Sifter/issues/10)). Claiming by message ID makes it safe whichever instance sees the message, and the cursor never moving past an unfinished message means a failure is retried rather than lost.
+14. **Notifications are processed inside the push request, not acknowledged first and queued.** With idempotent processing a late acknowledgement only costs a redelivery that finds nothing to do, and a separate queue would add a moving part for no gain at this volume. Revisit if processing regularly runs past the 60-second deadline.

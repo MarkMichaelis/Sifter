@@ -29,6 +29,18 @@ export interface ServiceHandlers {
   onDailyJob(): Promise<void>;
 }
 
+/**
+ * Thrown by a handler when the work can't finish yet but nothing is wrong,
+ * for example because another delivery of the same work is still running.
+ * The request answers 503 so Pub/Sub retries it after its backoff.
+ */
+export class RetryLaterError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RetryLaterError";
+  }
+}
+
 type Severity = "INFO" | "WARNING" | "ERROR";
 
 /** Writes one structured log line that Cloud Logging understands. */
@@ -71,6 +83,10 @@ export function createServer(config: ServiceConfig, handlers: ServiceHandlers): 
       }
       return send(res, 404, { error: "Not found" });
     } catch (error) {
+      if (error instanceof RetryLaterError) {
+        log("WARNING", "Request will be retried later.", { reason: error.message });
+        return send(res, 503, { error: "Retry later" });
+      }
       log("ERROR", "Request failed.", { error: error instanceof Error ? error.message : String(error) });
       // A 5xx makes Pub/Sub (and Cloud Scheduler, as configured by the setup script) retry.
       return send(res, 500, { error: "Internal error" });
