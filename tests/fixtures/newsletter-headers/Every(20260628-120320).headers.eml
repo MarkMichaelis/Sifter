@@ -1,0 +1,12 @@
+From: Every <hello@every.to>
+Return-Path: <bounce@send.every.to>
+To: user@example.com
+Delivered-To: user@example.com
+List-Unsubscribe: <https://every.to/unsubscribe>
+List-Unsubscribe-Post: List-Unsubscribe=One-Click
+Subject: Everyone Gets an Agent. Almost No One Gets the Model.
+Date: Sun, 28 Jun 2026 12:03:20 +0000
+Message-ID: <fixture-002@every.to>
+MIME-Version: 1.0
+Authentication-Results: mx.example.com; dkim=pass header.d=amazonses.com; dkim=pass header.d=every.to; spf=pass smtp.mailfrom=send.every.to
+
