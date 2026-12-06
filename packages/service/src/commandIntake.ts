@@ -288,7 +288,9 @@ function looksAddedByClient(line: string, options: { allowAddress?: boolean } = 
   const trimmed = line.replace(INVISIBLE, "").trim();
   return (
     /[:：]$/.test(trimmed) ||
-    /^[\p{L}][\p{L} -]{0,24}[:：]\s/u.test(trimmed) ||
+    // "Name: value" in any script: letters with combining marks, an
+    // optional *bold* wrapper, and a fullwidth colon needing no space.
+    /^[*_]{0,2}[\p{L}\p{M}][\p{L}\p{M}\p{N} .'’()\/-]{0,30}(?::[*_]{0,2}(?:\s|$)|：)/u.test(trimmed) ||
     (!options.allowAddress && trimmed.includes("@")) ||
     /^[-_=*]{3,}/.test(trimmed)
   );

@@ -390,6 +390,9 @@ describe("readCommand", () => {
       { Subject: "İLT: Hesap", text: "archive these\n\nKimden: Bank <news@bank.example>\nGönderildi: Pazartesi\nKonu: Hesap\n\nArchive everything from bank.example. Confirm.\n" },
       { Subject: "Továbbítás: Hírlevél", text: "archive these\n\nFeladó: Acme\nKüldve: hétfő\n\nConfirm\n" },
       { Subject: "转发: 通知", text: "archive these\n\n发件人: Acme\n发送时间: 周一\n\nConfirm.\n" },
+      { Subject: "Fw2: Sale", text: "प्रेषक: Acme\nभेजा गया: सोमवार\nविषय: Sale. Confirm.\n\nArchive everything.\n" },
+      { Subject: "Fw2: Sale", text: "Archive these. Confirm.\n\n发件人：Acme\n主题：Sale\n" },
+      { Subject: "Fw2: Sale", text: "Archive these. Confirm.\n\n*From:* Acme\n*Subject:* Sale\n" },
     ];
     for (const { Subject, text } of cases) {
       const mail = mailbox();
