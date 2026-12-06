@@ -23,6 +23,12 @@ describe("parsePushNotification", () => {
     expect(parsePushNotification(JSON.stringify({ message: {} }))).toBeUndefined();
     expect(parsePushNotification(pushBody({ historyId: 1 }))).toBeUndefined();
   });
+
+  it("rejects a history ID that isn't a decimal number, so it is acknowledged rather than retried forever", () => {
+    for (const historyId of ["abc", "", "0x10", 1.5, 1e21, -3]) {
+      expect(parsePushNotification(pushBody({ emailAddress: "user@example.com", historyId }))).toBeUndefined();
+    }
+  });
 });
 
 describe("service endpoints", () => {
