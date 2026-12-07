@@ -1,4 +1,4 @@
-import { criteriaLength, DEFAULT_MAX_FILTER_CHARS, headersFromList, identifySender, type GroupMember, type SenderIdentity } from "@sifter/core";
+import { criteriaLength, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, type GroupMember, type SenderIdentity } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
 import { applyChange, filtersFor, sameMember } from "./apply.js";
 import { memberCriteria, normalMember } from "./members.js";
@@ -8,6 +8,9 @@ import type { RuleStore, StoredGroup, StoredRule } from "./ruleStore.js";
 import { buildPreview, getIfExists } from "./preview.js";
 import { ChangeNotPendingError, PlanError, type CallerContext, type Change, type RuleInput } from "./types.js";
 import { validateRuleInput } from "./validate.js";
+
+/** The headers matchesHeaders reads, besides a rule's own header. */
+const SIFTER_HEADERS = ["From", "To", "Cc", "Delivered-To", "X-Original-To", "List-Id"];
 
 /** Pending changes expire after 7 days (spec: MCP server and the application API). */
 export const CHANGE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -62,8 +65,10 @@ export function createApp(deps: AppDependencies) {
     if (criteriaLength(rule.criteria) > DEFAULT_MAX_FILTER_CHARS) {
       throw new PlanError(`That filter is too long for Gmail (over ${DEFAULT_MAX_FILTER_CHARS} characters); split it or use a group.`);
     }
-    const preview = await buildPreview(deps.mail, ctx, rule.criteria);
-    return { rule, filters: filtersFor(rule.criteria, rule.actions), preview };
+    const enforcement = enforcementFor(rule.criteria);
+    const preview = await buildPreview(deps.mail, ctx, rule.criteria, enforcement);
+    // Sifter enforces a rule itself with no Gmail filter at all.
+    return { rule, enforcement, filters: enforcement === "sifter" ? [] : filtersFor(rule.criteria, rule.actions), preview };
   }
 
   return {
@@ -71,7 +76,7 @@ export function createApp(deps: AppDependencies) {
     async planRule(ctx: CallerContext, input: unknown, options: PlanOptions): Promise<Change> {
       const existing = await deps.changes.get(ctx.account, options.changeId);
       if (existing) return existing;
-      const { rule, filters, preview } = await plan(ctx, input, await evidenceFor(ctx, options.messageId));
+      const { rule, enforcement, filters, preview } = await plan(ctx, input, await evidenceFor(ctx, options.messageId));
       const created = now();
       return deps.changes.createIfAbsent({
         ...(options.messageId ? { evidenceMessageId: options.messageId } : {}),
@@ -81,7 +86,7 @@ export function createApp(deps: AppDependencies) {
         status: "pending",
         version: 1,
         rule,
-        enforcement: "gmail",
+        enforcement,
         filters,
         processInbox: options.processInbox,
         preview,
@@ -96,11 +101,12 @@ export function createApp(deps: AppDependencies) {
       const change = await this.getPending(ctx, changeId);
       if (change.kind !== "rule") throw new PlanError("Only a new rule can be changed this way. Send a new command instead.");
       const evidenceMessageId = options.messageId ?? change.evidenceMessageId;
-      const { rule, filters, preview } = await plan(ctx, input, await evidenceFor(ctx, evidenceMessageId));
+      const { rule, enforcement, filters, preview } = await plan(ctx, input, await evidenceFor(ctx, evidenceMessageId));
       const revised: Change = {
         ...change,
         ...(evidenceMessageId ? { evidenceMessageId } : {}),
         rule,
+        enforcement,
         filters,
         preview,
         version: change.version + 1,
@@ -115,6 +121,29 @@ export function createApp(deps: AppDependencies) {
       const change = await deps.changes.get(ctx.account, changeId);
       if (!change || (change.status === "pending" && now() > change.expiresAt)) return undefined;
       return change;
+    },
+
+    /**
+     * Applies the rules Sifter enforces itself to one new message (spec:
+     * Sifter-enforced rules): when the message is in the inbox, each such rule
+     * whose criteria its headers meet has its actions applied. Returns the IDs
+     * of the rules that acted. Safe to run twice: a message the actions took
+     * out of the inbox is left alone, and the other actions repeat harmlessly.
+     */
+    async enforceRules(ctx: CallerContext, messageId: string): Promise<string[]> {
+      const rules = (await deps.rules.listRules(ctx.account)).filter((r) => r.enforcement === "sifter");
+      if (!rules.length) return [];
+      const names = rules.flatMap((r) => (r.criteria.header ? [r.criteria.header.name] : []));
+      const message = await getIfExists(deps.mail, messageId, [...new Set([...SIFTER_HEADERS, ...names])]);
+      if (!message || !message.labelIds.includes("INBOX")) return [];
+      const headers = headersFromList(message.headers);
+      const acted: string[] = [];
+      for (const rule of rules) {
+        if (!matchesHeaders(rule.criteria, headers)) continue;
+        await deps.mail.applyActions([messageId], rule.actions);
+        acted.push(rule.id);
+      }
+      return acted;
     },
 
     /** Applies a change at the version the caller saw; see applyChange. */
@@ -140,9 +169,9 @@ export function createApp(deps: AppDependencies) {
         rule,
         enforcement: record.enforcement,
         // What undoing the delete would create again.
-        filters: filtersFor(rule.criteria, rule.actions),
+        filters: record.enforcement === "sifter" ? [] : filtersFor(rule.criteria, rule.actions),
         processInbox: false,
-        preview: await buildPreview(deps.mail, ctx, rule.criteria),
+        preview: await buildPreview(deps.mail, ctx, rule.criteria, record.enforcement),
         channel: ctx.channel,
         createdAt: created,
         expiresAt: created + CHANGE_TTL_MS,

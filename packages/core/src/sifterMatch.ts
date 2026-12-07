@@ -1,0 +1,58 @@
+import { allHeaders, domainOf, firstHeader, parseAddressList, parseListId, type HeaderMap } from "./headers.js";
+import type { Criteria, Enforcement } from "./rules.js";
+
+/**
+ * The criteria Sifter can check from a message's headers alone, so the only
+ * ones a rule it enforces itself may use (spec: Sifter-enforced rules).
+ */
+export const SIFTER_CRITERIA: ReadonlySet<keyof Criteria> = new Set<keyof Criteria>(["from", "to", "cc", "deliveredTo", "listId", "header"]);
+
+/**
+ * Who enforces a rule. A header condition goes to Sifter: Gmail search
+ * documents `header:`, but whether filters honor it is untested (issue #33),
+ * and a filter that silently matched nothing would look like a working rule.
+ */
+export function enforcementFor(criteria: Criteria): Enforcement {
+  return criteria.header ? "sifter" : "gmail";
+}
+
+/**
+ * Whether a message's headers satisfy every criterion, as Gmail would read
+ * them: an address matches exactly, `@domain` matches that domain and only
+ * it, `to` includes Cc, `deliveredTo` reads Delivered-To and X-Original-To,
+ * and a header matches when one of its addresses does or, for a value that
+ * isn't an address or domain, when the whole value (angle brackets aside) is the same. Criteria
+ * outside SIFTER_CRITERIA never match, so nothing is acted on that wasn't checked.
+ */
+export function matchesHeaders(criteria: Criteria, headers: HeaderMap): boolean {
+  for (const [key, value] of Object.entries(criteria)) {
+    if (value === undefined) continue;
+    if (!SIFTER_CRITERIA.has(key as keyof Criteria)) return false;
+  }
+  const addresses = (...names: string[]) => names.flatMap((n) => allHeaders(headers, n).flatMap((v) => parseAddressList(v).map((a) => a.address.toLowerCase())));
+  const anyOf = (wanted: readonly string[] | undefined, found: string[]) => !wanted || wanted.some((w) => found.some((f) => sameSender(w, f)));
+  if (!anyOf(criteria.from, addresses("From"))) return false;
+  if (!anyOf(criteria.to, addresses("To", "Cc"))) return false;
+  if (!anyOf(criteria.cc, addresses("Cc"))) return false;
+  if (!anyOf(criteria.deliveredTo, addresses("Delivered-To", "X-Original-To"))) return false;
+  if (criteria.listId) {
+    const id = parseListId(firstHeader(headers, "List-Id"));
+    if (!id || !criteria.listId.some((l) => l.toLowerCase() === id)) return false;
+  }
+  if (criteria.header) {
+    const { name, value } = criteria.header;
+    const values = allHeaders(headers, name);
+    const bare = (v: string) => v.trim().replace(/^<(.*)>$/, "$1").toLowerCase();
+    const ok = values.some(
+      (v) => bare(v) === bare(value) || (/[@.]/.test(value) && parseAddressList(v).some((a) => sameSender(value, a.address.toLowerCase()))),
+    );
+    if (!ok) return false;
+  }
+  return true;
+}
+
+/** An address matches itself; `@domain` matches every address at exactly that domain. */
+function sameSender(wanted: string, address: string): boolean {
+  const w = wanted.toLowerCase();
+  return w.startsWith("@") ? domainOf(address) === w.slice(1) : w === address;
+}

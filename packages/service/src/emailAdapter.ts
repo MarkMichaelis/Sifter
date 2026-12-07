@@ -339,7 +339,9 @@ export function renderPreview(change: Change): string {
     'Reply "yes" to delete it.',
   ] : [
     `This matches ${count}${samples}.`,
-    `Filter: \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}.`,
+    change.enforcement === "sifter"
+      ? `Sifter checks this rule itself, with no Gmail filter, since Gmail filters can't match the header: \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}. It acts on new inbox mail within about a minute, and only while Sifter is running.`
+      : `Filter: \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}.`,
     `Rule name (the AI's wording): ${clean(change.rule.name)}`,
     ...(change.rule.group ? [`It joins the group "${clean(change.rule.group, 80)}".`] : []),
     change.processInbox
@@ -595,7 +597,7 @@ function describeRule(rule: StoredRule): string {
   const query = clean(toGmailSearchQuery(rule.criteria), 300);
   const group = rule.group ? `the group "${clean(rule.group, 80)}"` : "";
   const does = rule.group && rule.filterIds.length === 0 ? `in ${group}` : `${describeActions(rule.actions)}${group ? ` (in ${group})` : ""}`;
-  return `"${clean(rule.name)}": \`${query}\` → ${does}`;
+  return `"${clean(rule.name)}": \`${query}\` → ${does}${rule.enforcement === "sifter" ? " (checked by Sifter)" : ""}`;
 }
 
 /** The reply to an undo. */
@@ -635,9 +637,11 @@ export function renderApplied(change: Change): string {
   }
   const lines = [
     `Applied "${clean(change.rule.name)}": \`${clean(change.preview.query, 1300)}\` → ${describeActions(change.rule.actions)}.`,
-    result?.group
-      ? `It is in the group ${clean(result.group, 80)}, now ${filters} Gmail filter${filters === 1 ? "" : "s"}.`
-      : `${filters} Gmail filter${filters === 1 ? "" : "s"}.`,
+    change.enforcement === "sifter"
+      ? "Sifter checks it itself; no Gmail filter."
+      : result?.group
+        ? `It is in the group ${clean(result.group, 80)}, now ${filters} Gmail filter${filters === 1 ? "" : "s"}.`
+        : `${filters} Gmail filter${filters === 1 ? "" : "s"}.`,
   ];
   if (change.processInbox) lines.push(`${result?.processed ?? 0} message${result?.processed === 1 ? "" : "s"} in your inbox updated.`);
   lines.push('Reply "undo" to reverse it.');
