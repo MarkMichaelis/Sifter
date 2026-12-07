@@ -46,6 +46,8 @@ export class FakeMailProvider implements MailProvider {
     text?: string;
     /** An HTML part alongside the plain text, as a sender may send. */
     html?: string;
+    /** When it was received (milliseconds since the epoch); otherwise a number that only orders messages. */
+    internalDate?: number;
   }): string {
     const id = `msg-${this.nextId++}`;
     this.history += 10n;
@@ -55,7 +57,7 @@ export class FakeMailProvider implements MailProvider {
       labelIds: message.labelIds ?? ["INBOX", "UNREAD"],
       headers: Object.entries(message.headers ?? {}).map(([name, value]) => ({ name, value })),
       snippet: message.snippet ?? "",
-      internalDate: Number(this.history),
+      internalDate: message.internalDate ?? Number(this.history),
       text: message.text ?? "",
       ...(message.html !== undefined ? { html: message.html } : {}),
       addedAt: this.history,
@@ -122,8 +124,9 @@ export class FakeMailProvider implements MailProvider {
       }
     }
     const found = [...this.messages.values()]
-      .filter((m) => !m.labelIds.includes("TRASH") && !m.labelIds.includes("SPAM") && matches(m, parsed))
+      .filter((m) => (options.includeSpamTrash || (!m.labelIds.includes("TRASH") && !m.labelIds.includes("SPAM"))) && matches(m, parsed))
       .filter((m) => !options.inboxOnly || m.labelIds.includes("INBOX"))
+      .filter((m) => options.receivedSince === undefined || m.internalDate >= options.receivedSince)
       .sort((a, b) => (a.addedAt > b.addedAt ? -1 : 1))
       .map((m) => m.id);
     const max = options.max ?? 100;

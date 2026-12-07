@@ -74,3 +74,42 @@ describe("importing existing filters", () => {
     expect(t.mail.existingFilters.has(id)).toBe(false);
   });
 });
+
+describe("analyzing imported filters", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const now = Date.UTC(2026, 11, 7);
+
+  it("finds what can be consolidated, counting a filter unused when it matched no mail in a year", async () => {
+    const t = setup();
+    const dup1 = t.mail.addExistingFilter({ criteria: { from: "a@one.example" }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
+    const dup2 = t.mail.addExistingFilter({ criteria: { from: "a@one.example" }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
+    const old = t.mail.addExistingFilter({ criteria: { from: "old@two.example" }, addLabels: [{ id: "Label_1", name: "Old" }], removeLabels: [] });
+    const binned = t.mail.addExistingFilter({ criteria: { from: "spam@three.example" }, addLabels: [{ id: "TRASH" }], removeLabels: [] });
+    t.mail.addMessage({ headers: { From: "a@one.example" }, internalDate: now - 10 * DAY });
+    t.mail.addMessage({ headers: { From: "old@two.example" }, internalDate: now - 400 * DAY });
+    await t.app.planRule(ctx, { name: "Mine", criteria: { from: ["mine@four.example"] }, actions: { skipInbox: true } }, { changeId: "c1", processInbox: false });
+    await t.app.apply(ctx, "c1", 1);
+    await t.app.importFilters(ctx);
+
+    const result = await t.app.analyzeImport(ctx);
+    expect(result).toEqual({
+      analyzed: 4,
+      findings: [
+        { kind: "duplicate", keep: `import-${dup1}`, remove: [`import-${dup2}`] },
+        { kind: "unused", ruleId: `import-${old}` },
+      ],
+    });
+    // A filter that moves mail to Trash can't be judged unused: Trash empties after 30 days.
+    expect(JSON.stringify(result)).not.toContain(`import-${binned}"`);
+  });
+
+  it("changes nothing", async () => {
+    const t = setup();
+    t.mail.addExistingFilter({ criteria: { from: "a@one.example" }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
+    t.mail.addExistingFilter({ criteria: { from: "a@one.example" }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
+    await t.app.importFilters(ctx);
+    const before = JSON.stringify([[...t.mail.existingFilters], await t.rules.listRules(ctx.account), await t.rules.readLog(ctx.account)]);
+    await t.app.analyzeImport(ctx);
+    expect(JSON.stringify([[...t.mail.existingFilters], await t.rules.listRules(ctx.account), await t.rules.readLog(ctx.account)])).toBe(before);
+  });
+});
