@@ -20,6 +20,12 @@ export class FakeFirestore {
   readonly rolledBack: string[] = [];
   /** Called just before a commit is checked, to let a test change a document "concurrently" once. */
   beforeCommit: (() => void) | undefined;
+  /** When set, the next commit is applied but answered 503, as when the reply is lost. */
+  loseNextCommitReply = false;
+  /** When set, the next commit is refused with 503 and nothing applied; its transaction stays open. */
+  failNextCommit = false;
+  /** When set, the next batchGet in a transaction answers 200 with an empty array. */
+  emptyNextBatchGet = false;
   private readonly transactions = new Map<string, Transaction>();
   private next = 1;
 
@@ -55,6 +61,10 @@ export class FakeFirestore {
     const tx = this.transactions.get(String(body.transaction));
     if (!tx || tx.done) return json(400, { error: { status: "INVALID_ARGUMENT", message: "bad transaction" } });
     if (op === "batchGet") {
+      if (this.emptyNextBatchGet) {
+        this.emptyNextBatchGet = false;
+        return json(200, []);
+      }
       const out = (body.documents as string[]).map((name) => {
         const doc = this.docs.get(name);
         tx.reads.set(name, doc?.version ?? 0);
@@ -68,6 +78,10 @@ export class FakeFirestore {
       return json(200, {});
     }
     if (op === "commit") {
+      if (this.failNextCommit) {
+        this.failNextCommit = false;
+        return json(503, { error: { status: "UNAVAILABLE" } });
+      }
       tx.done = true;
       const hook = this.beforeCommit;
       this.beforeCommit = undefined;
@@ -78,6 +92,10 @@ export class FakeFirestore {
       for (const write of body.writes as { update?: { name: string; fields: Record<string, unknown> }; delete?: string }[]) {
         if (write.update) this.put(write.update.name, write.update.fields);
         else if (write.delete) this.docs.delete(write.delete);
+      }
+      if (this.loseNextCommitReply) {
+        this.loseNextCommitReply = false;
+        return json(503, { error: { status: "UNAVAILABLE" } });
       }
       return json(200, { commitTime: "2026-12-07T00:00:00Z" });
     }

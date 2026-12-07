@@ -104,20 +104,86 @@ describe("the Firestore processing store", () => {
     await expect(store.claimMessage(ACCOUNT, "__x__", NOW, LEASE)).rejects.toThrow(/document ID/);
   });
 
-  it("gives up after repeated contention, and reports other errors with Firestore's status", async () => {
-    const { fake, store } = firestore();
+  it("gives up after repeated contention", async () => {
+    const { fake } = firestore();
     let commits = 0;
-    const realFetch = fake.fetch;
     const contended = new FirestoreProcessingStateStore({
       projectId: "p",
       getToken: async () => "test-token",
       sleep: async () => {},
-      fetch: async (input, init) => (String(input).endsWith(":commit") && ++commits ? new Response(JSON.stringify({ error: { status: "ABORTED" } }), { status: 409 }) : realFetch(input, init)),
+      fetch: async (input, init) => (String(input).endsWith(":commit") && ++commits ? new Response(JSON.stringify({ error: { status: "ABORTED" } }), { status: 409 }) : fake.fetch(input, init)),
     });
     await expect(contended.advanceCursor(ACCOUNT, "1")).rejects.toThrow(/409/);
     expect(commits).toBe(5);
+  });
+
+  it("reports other errors with Firestore's status, including a streamed method's error", async () => {
+    const { fake } = firestore();
     const denied = new FirestoreProcessingStateStore({ projectId: "p", getToken: async () => "wrong", fetch: fake.fetch, sleep: async () => {} });
     await expect(denied.getCursor(ACCOUNT)).rejects.toThrow(/401.*UNAUTHENTICATED/);
-    void store;
+    const streamed = new FirestoreProcessingStateStore({
+      projectId: "p",
+      getToken: async () => "test-token",
+      fetch: async () => new Response(JSON.stringify([{ error: { status: "PERMISSION_DENIED", message: "no" } }]), { status: 403 }),
+    });
+    await expect(streamed.getCursor(ACCOUNT)).rejects.toThrow(/403.*PERMISSION_DENIED/);
+  });
+
+  it("rolls back an attempt that failed, before trying again", async () => {
+    const { fake, store } = firestore();
+    fake.failNextCommit = true;
+    await store.advanceCursor(ACCOUNT, "5");
+    expect(await store.getCursor(ACCOUNT)).toBe("5");
+    // The first transaction's read locks are released rather than left to idle out.
+    expect(fake.rolledBack).toEqual([Buffer.from("tx1").toString("base64")]);
+  });
+
+  it("never treats an incomplete read as a missing document", async () => {
+    const { fake, store } = firestore();
+    const claim = await store.claimMessage(ACCOUNT, "m1", NOW, LEASE);
+    if (claim.status !== "claimed") throw new Error("expected a claim");
+    await store.completeMessage(ACCOUNT, "m1", claim.token);
+    fake.emptyNextBatchGet = true;
+    // The empty answer is retried, and the retry sees the done mark.
+    expect(await store.claimMessage(ACCOUNT, "m1", NOW, LEASE)).toEqual({ status: "done" });
+  });
+
+  it("retries a network failure or timeout like an unavailable Firestore", async () => {
+    const { fake } = firestore();
+    let failures = 0;
+    const flaky = new FirestoreProcessingStateStore({
+      projectId: "p",
+      getToken: async () => "test-token",
+      sleep: async () => {},
+      fetch: async (input, init) => {
+        if (String(input).endsWith(":commit") && failures++ === 0) throw new TypeError("fetch failed");
+        return fake.fetch(input, init);
+      },
+    });
+    const claim = await flaky.claimMessage(ACCOUNT, "m1", NOW, LEASE);
+    expect(claim.status).toBe("claimed");
+  });
+
+  it("finds its own work when a commit landed but its reply was lost", async () => {
+    const { fake, store } = firestore();
+    const name = `${DB}/sifterAccounts/${ACCOUNT}/messages/m1`;
+    fake.loseNextCommitReply = true;
+    const claim = await store.claimMessage(ACCOUNT, "m1", NOW, LEASE);
+    if (claim.status !== "claimed") throw new Error("expected a claim");
+    expect(fake.docs.get(name)?.fields.token).toEqual({ stringValue: claim.token });
+    fake.loseNextCommitReply = true;
+    await store.completeMessage(ACCOUNT, "m1", claim.token);
+    expect(fake.docs.get(name)?.fields.state).toEqual({ stringValue: "done" });
+    const other = await store.claimMessage(ACCOUNT, "m2", NOW, LEASE);
+    if (other.status !== "claimed") throw new Error("expected a claim");
+    fake.loseNextCommitReply = true;
+    await store.releaseMessage(ACCOUNT, "m2", other.token);
+    expect(fake.docs.has(`${DB}/sifterAccounts/${ACCOUNT}/messages/m2`)).toBe(false);
+  });
+
+  it("uses the account address in lower case, so one mailbox has one cursor", async () => {
+    const { store } = firestore();
+    await store.advanceCursor("User@Example.com", "7");
+    expect(await store.getCursor(ACCOUNT)).toBe("7");
   });
 });
