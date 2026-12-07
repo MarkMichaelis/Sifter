@@ -97,4 +97,54 @@ describe("the Firestore change store", () => {
     await expect(store.replace(change({ status: "applying" }), 1, (stored) => stored.status === "pending")).rejects.toBeInstanceOf(ChangeConflictError);
     expect((await store.get(ACCOUNT, "m1"))?.status).toBe("applying");
   });
+
+  it("takes a replace whose commit landed but whose reply was lost as done, not as a conflict", async () => {
+    const { fake, store } = firestore();
+    await store.createIfAbsent(change());
+    // A revision: the commit lands, its reply is lost, and the retry reads version 2.
+    fake.loseNextCommitReply = true;
+    await expect(store.replace(change({ version: 2, processInbox: false }), 1)).resolves.toBeUndefined();
+    // The final write of an apply, guarded on the attempt that holds it.
+    fake.loseNextCommitReply = true;
+    await expect(store.replace(change({ version: 2, status: "applied" }), 2, (s) => s.status === "pending")).resolves.toBeUndefined();
+    expect((await store.get(ACCOUNT, "m1"))?.status).toBe("applied");
+  });
+
+  it("still refuses a replace after a lost reply when the stored change is not the one it wrote", async () => {
+    const { fake, store } = firestore();
+    await store.createIfAbsent(change());
+    const name = `${DB}/sifterAccounts/${ACCOUNT}/${CHANGES_COLLECTION}/m1`;
+    // The commit is refused (503, nothing applied), and another instance revises the change before the retry.
+    fake.failNextCommit = true;
+    fake.beforeCommit = () => {
+      fake.beforeCommit = undefined;
+      fake.put(name, { json: { stringValue: JSON.stringify(change({ version: 2, processInbox: false })) } });
+    };
+    await expect(store.replace(change({ version: 2, status: "applying" }), 1)).rejects.toBeInstanceOf(ChangeConflictError);
+  });
+
+  it("gives back the winner's change when two instances create the same change", async () => {
+    const { fake, store } = firestore();
+    const name = `${DB}/sifterAccounts/${ACCOUNT}/${CHANGES_COLLECTION}/m1`;
+    fake.beforeCommit = () => {
+      fake.beforeCommit = undefined;
+      fake.put(name, { json: { stringValue: JSON.stringify(change({ processInbox: false })) } });
+    };
+    expect((await store.createIfAbsent(change())).processInbox).toBe(false);
+  });
+
+  it("puts the TTL back when an apply rolls a change back to pending", async () => {
+    const { fake, store } = firestore();
+    await store.createIfAbsent(change());
+    await store.replace(change({ version: 2, status: "applying" }), 1);
+    await store.replace(change({ version: 3 }), 2);
+    const name = `${DB}/sifterAccounts/${ACCOUNT}/${CHANGES_COLLECTION}/m1`;
+    expect((fake.docs.get(name)?.fields as Record<string, unknown>).expireAt).toBeDefined();
+  });
+
+  it("never takes a change document it can't read as absent", async () => {
+    const { fake, store } = firestore();
+    fake.put(`${DB}/sifterAccounts/${ACCOUNT}/${CHANGES_COLLECTION}/m1`, { other: { stringValue: "x" } });
+    await expect(store.createIfAbsent(change())).rejects.toThrow();
+  });
 });

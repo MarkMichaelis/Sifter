@@ -111,6 +111,8 @@ if (-not $AfterDeploy) {
             Invoke-Gcloud firestore fields ttls update expireAt --collection-group $group --enable-ttl --async | Out-Null
         }
     }
+    # A change is stored as one JSON string that is never queried: don't index it.
+    Invoke-Gcloud firestore indexes fields update json --collection-group changes --disable-indexes --async | Out-Null
 
     Write-Host 'Creating the Artifact Registry repository...'
     if (-not (Test-Gcloud artifacts repositories describe $registry --location $Region)) {
