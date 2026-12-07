@@ -5,7 +5,7 @@ import { undoChange } from "./undo.js";
 import type { ChangeStore } from "./changeStore.js";
 import type { RuleStore, StoredGroup, StoredRule } from "./ruleStore.js";
 import { buildPreview, getIfExists } from "./preview.js";
-import { ChangeNotPendingError, PlanError, type CallerContext, type Change } from "./types.js";
+import { ChangeNotPendingError, PlanError, type CallerContext, type Change, type RuleInput } from "./types.js";
 import { validateRuleInput } from "./validate.js";
 
 /** Pending changes expire after 7 days (spec: MCP server and the application API). */
@@ -93,6 +93,7 @@ export function createApp(deps: AppDependencies) {
     /** Re-plans a pending change with a revised rule, keeping its ID and options. */
     async revise(ctx: CallerContext, changeId: string, input: unknown, options: { messageId?: string } = {}): Promise<Change> {
       const change = await this.getPending(ctx, changeId);
+      if (change.kind === "delete") throw new PlanError("A delete can't be changed. Send a new command instead.");
       const evidenceMessageId = options.messageId ?? change.evidenceMessageId;
       const { rule, filters, preview } = await plan(ctx, input, await evidenceFor(ctx, evidenceMessageId));
       const revised: Change = {
@@ -118,6 +119,33 @@ export function createApp(deps: AppDependencies) {
     /** Applies a change at the version the caller saw; see applyChange. */
     apply(ctx: CallerContext, changeId: string, expectedVersion: number): Promise<Change> {
       return applyChange({ ...deps, now }, ctx, changeId, expectedVersion);
+    },
+
+    /** Plans deleting a rule: a pending change previewing the mail it matches now; touches nothing in Gmail. */
+    async planDelete(ctx: CallerContext, ruleId: string, options: { changeId: string }): Promise<Change> {
+      const existing = await deps.changes.get(ctx.account, options.changeId);
+      if (existing) return existing;
+      const record = await deps.rules.getRule(ctx.account, ruleId);
+      if (!record) throw new PlanError("That rule doesn't exist, so there is nothing to delete.");
+      const rule: RuleInput = { name: record.name, criteria: record.criteria, actions: record.actions, ...(record.group ? { group: record.group } : {}) };
+      const created = now();
+      return deps.changes.createIfAbsent({
+        id: options.changeId,
+        account: ctx.account,
+        kind: "delete",
+        ruleId,
+        status: "pending",
+        version: 1,
+        rule,
+        enforcement: record.enforcement,
+        // What undoing the delete would create again.
+        filters: filtersFor(rule.criteria, rule.actions),
+        processInbox: false,
+        preview: await buildPreview(deps.mail, ctx, rule.criteria),
+        channel: ctx.channel,
+        createdAt: created,
+        expiresAt: created + CHANGE_TTL_MS,
+      });
     },
 
     /**

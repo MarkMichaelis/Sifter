@@ -63,7 +63,10 @@ export interface Change {
   /** For email, the command's message ID, so planning again finds the same change. */
   id: string;
   account: string;
-  kind: "rule";
+  /** "rule" creates a rule (its ID is the change's); "delete" removes the rule `ruleId`. */
+  kind: "rule" | "delete";
+  /** For a delete, the rule it removes. */
+  ruleId?: string;
   status: ChangeStatus;
   /** Incremented by every revision; apply refuses a change revised since it was shown. */
   version: number;
