@@ -1,0 +1,59 @@
+import { describe, expect, it } from "vitest";
+import { enforcementFor, headersFromList, matchesHeaders, SIFTER_CRITERIA, type Criteria } from "../src/index.js";
+
+const headers = (h: Record<string, string>) => headersFromList(Object.entries(h).map(([name, value]) => ({ name, value })));
+const viaGroup = headers({
+  From: "Family via Group <family@example.org>",
+  To: "family@example.org",
+  Cc: "Other <other@example.net>",
+  "Delivered-To": "me@example.com",
+  "X-Original-From": "Newsletter <news@shop.example>",
+  "List-Id": "<family.example.org>",
+});
+
+describe("deciding who enforces a rule", () => {
+  it("leaves a rule with a header condition to Sifter, and everything else to Gmail", () => {
+    expect(enforcementFor({ from: ["family@example.org"], header: { name: "X-Original-From", value: "news@shop.example" } })).toBe("sifter");
+    expect(enforcementFor({ from: ["news@shop.example"] })).toBe("gmail");
+  });
+
+  it("lists the criteria Sifter can check from headers alone", () => {
+    expect([...SIFTER_CRITERIA].sort()).toEqual(["cc", "deliveredTo", "from", "header", "listId", "to"]);
+  });
+});
+
+describe("matching a message's headers", () => {
+  const match = (c: Criteria) => matchesHeaders(c, viaGroup);
+
+  it("matches the group address together with the original sender, and not either alone with something else", () => {
+    expect(match({ from: ["family@example.org"], header: { name: "X-Original-From", value: "news@shop.example" } })).toBe(true);
+    expect(match({ from: ["family@example.org"], header: { name: "X-Original-From", value: "other@shop.example" } })).toBe(false);
+    expect(match({ from: ["someone@example.org"], header: { name: "X-Original-From", value: "news@shop.example" } })).toBe(false);
+  });
+
+  it("matches a domain, case and the header name's case aside", () => {
+    expect(match({ from: ["@EXAMPLE.org"], header: { name: "x-original-from", value: "@shop.example" } })).toBe(true);
+    expect(match({ from: ["@ample.org"] })).toBe(false);
+    expect(match({ from: ["@sub.example.org"] })).toBe(false);
+  });
+
+  it("matches To including Cc, the delivered-to address and the list ID", () => {
+    expect(match({ to: ["other@example.net"] })).toBe(true);
+    expect(match({ to: ["nobody@example.net"] })).toBe(false);
+    expect(match({ deliveredTo: ["me@example.com"] })).toBe(true);
+    expect(match({ cc: ["family@example.org"] })).toBe(false);
+    expect(match({ listId: ["family.example.org"] })).toBe(true);
+    expect(match({ listId: ["example.org"] })).toBe(false);
+  });
+
+  it("matches a header that isn't an address by its whole value", () => {
+    const h = headers({ From: "a@b.example", "X-Campaign": "Spring-Sale" });
+    expect(matchesHeaders({ header: { name: "X-Campaign", value: "spring-sale" } }, h)).toBe(true);
+    expect(matchesHeaders({ header: { name: "X-Campaign", value: "spring" } }, h)).toBe(false);
+    expect(matchesHeaders({ header: { name: "X-Missing", value: "spring" } }, h)).toBe(false);
+  });
+
+  it("never matches criteria it can't check from headers", () => {
+    expect(match({ from: ["family@example.org"], subjectWords: "sale" })).toBe(false);
+  });
+});

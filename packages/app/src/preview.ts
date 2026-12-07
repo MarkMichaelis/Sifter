@@ -4,8 +4,10 @@ import {
   identifySender,
   parseAddress,
   parseListId,
+  matchesHeaders,
   toGmailSearchQuery,
   type Criteria,
+  type Enforcement,
 } from "@sifter/core";
 import { GmailApiError, type MailMessage, type MailProvider } from "@sifter/gmail";
 import type { CallerContext, Preview, PreviewRow } from "./types.js";
@@ -37,18 +39,47 @@ const EXTRA_COLUMNS: Array<[keyof Criteria, string]> = [
   ["header", "header"],
 ];
 
-export async function buildPreview(mail: MailProvider, ctx: CallerContext, criteria: Criteria): Promise<Preview> {
-  const { ids, estimatedTotal } = await mail.search(criteria, { max: PREVIEW_ROWS });
+/** How many messages a Sifter-enforced rule's preview checks, newest first. */
+export const SIFTER_PREVIEW_SCAN = 200;
+
+/**
+ * The messages a Sifter-enforced rule matches among the newest `max` that the
+ * rest of its criteria find in Gmail: Gmail searches without the header, and
+ * Sifter checks each message's headers itself.
+ */
+export async function sifterMatches(
+  mail: MailProvider,
+  criteria: Criteria,
+  options: { max: number; inboxOnly?: boolean; headers?: string[] },
+): Promise<{ messages: MailMessage[]; scanned: number }> {
+  const { header, ...rest } = criteria;
+  const { ids } = await mail.search(rest as Criteria, { max: options.max, ...(options.inboxOnly ? { inboxOnly: true } : {}) });
+  const names = [...(options.headers ?? PREVIEW_HEADERS), "From", "To", "Cc", "Delivered-To", "X-Original-To", "List-Id", ...(header ? [header.name] : [])];
+  const read = await Promise.all(ids.map((id) => getIfExists(mail, id, [...new Set(names)])));
+  const messages = read.filter((m): m is MailMessage => m !== undefined && matchesHeaders(criteria, headersFromList(m.headers)));
+  return { messages, scanned: ids.length };
+}
+
+export async function buildPreview(mail: MailProvider, ctx: CallerContext, criteria: Criteria, enforcement: Enforcement = "gmail"): Promise<Preview> {
   const headerNames = criteria.header ? [...PREVIEW_HEADERS, criteria.header.name] : PREVIEW_HEADERS;
-  // A message deleted between the search and the read is just left out.
-  const messages = (await Promise.all(ids.map((id) => getIfExists(mail, id, headerNames)))).filter(
-    (m): m is MailMessage => m !== undefined,
-  );
+  let messages: MailMessage[];
+  let total: number;
+  if (enforcement === "sifter") {
+    // Gmail can't count these, so the total is what Sifter found among the newest it checked.
+    const found = await sifterMatches(mail, criteria, { max: SIFTER_PREVIEW_SCAN, headers: headerNames });
+    messages = found.messages.slice(0, PREVIEW_ROWS);
+    total = found.messages.length;
+  } else {
+    const { ids, estimatedTotal } = await mail.search(criteria, { max: PREVIEW_ROWS });
+    // A message deleted between the search and the read is just left out.
+    messages = (await Promise.all(ids.map((id) => getIfExists(mail, id, headerNames)))).filter((m): m is MailMessage => m !== undefined);
+    // Fewer than a page found means the search saw them all; Gmail's estimate is only for larger matches.
+    total = ids.length < PREVIEW_ROWS ? ids.length : Math.max(estimatedTotal, ids.length);
+  }
   const columns = EXTRA_COLUMNS.filter(([key]) => criteria[key] !== undefined).map(([, name]) => name);
   const rows = messages.map((m) => row(m, ctx, criteria, columns));
   return {
-    // Fewer than a page found means the search saw them all; Gmail's estimate is only for larger matches.
-    total: ids.length < PREVIEW_ROWS ? ids.length : Math.max(estimatedTotal, ids.length),
+    total,
     samples: rows.slice(0, SAMPLES).map((r) => r.subject),
     rows,
     columns,

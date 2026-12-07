@@ -1,5 +1,7 @@
 import {
   canonicalAddress,
+  enforcementFor,
+  SIFTER_CRITERIA,
   isSharedDomain,
   type Criteria,
   type SenderIdentity,
@@ -159,6 +161,16 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
       throw new PlanError(
         `This message came through the group ${evidence.via.address}, so a rule can't match its original sender alone; use the newsletter's list ID or the group address with its name.`,
       );
+    }
+  }
+  if (enforcementFor(criteria) === "sifter") {
+    // Sifter checks these rules from headers alone, and finds their mail with a Gmail search on the rest.
+    const unchecked = Object.keys(criteria).filter((k) => criteria[k as keyof typeof criteria] !== undefined && !SIFTER_CRITERIA.has(k as keyof typeof criteria));
+    if (unchecked.length) {
+      throw new PlanError("A rule that matches a header is checked by Sifter itself, so it can only also match senders, recipients and the mailing list, not words, size, attachments or categories.");
+    }
+    if (!criteria.from && !criteria.to && !criteria.cc && !criteria.deliveredTo && !criteria.listId) {
+      throw new PlanError("A rule that matches a header also needs a sender, recipient or mailing list, so Sifter knows which mail to check.");
     }
   }
   return rule;

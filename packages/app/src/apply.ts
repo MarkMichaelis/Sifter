@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { splitGroup, type Actions, type Criteria, type GroupMember } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
 import { ChangeConflictError, type ChangeStore } from "./changeStore.js";
-import { getIfExists } from "./preview.js";
+import { getIfExists, sifterMatches } from "./preview.js";
 import type { LogEntry, RuleStore, StoredGroup, StoredRule } from "./ruleStore.js";
 import { removalEntry, removeRule } from "./remove.js";
 import { removeMember, rulesNaming } from "./members.js";
@@ -112,7 +112,10 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
     const enforced = await enforce(deps, ctx, change, createFilter);
     let processed = 0;
     if (change.processInbox) {
-      const { ids } = await deps.mail.search(change.rule.criteria, { max: PROCESS_LIMIT, inboxOnly: true });
+      const ids =
+        change.enforcement === "sifter"
+          ? (await sifterMatches(deps.mail, change.rule.criteria, { max: PROCESS_LIMIT, inboxOnly: true })).messages.map((m) => m.id)
+          : (await deps.mail.search(change.rule.criteria, { max: PROCESS_LIMIT, inboxOnly: true })).ids;
       if (ids.length) await deps.mail.applyActions(ids, change.rule.actions);
       processed = ids.length;
     }

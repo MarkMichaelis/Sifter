@@ -3,7 +3,7 @@ import { FakeMailProvider, GmailApiError } from "@sifter/gmail";
 import { AiOutputError, type AiClient, type Interpretation, type InterpretRequest } from "@sifter/ai";
 import { createApp, InMemoryChangeStore, InMemoryRuleStore, type CallerContext, type Change } from "@sifter/app";
 import { readCommand, type OwnerConfig } from "../src/commandIntake.js";
-import { respondToCommand, type CommandOutcome } from "../src/emailAdapter.js";
+import { renderApplied, renderPreview, renderRules, respondToCommand, type CommandOutcome } from "../src/emailAdapter.js";
 
 function sentIdOf(outcome: CommandOutcome): string {
   if (!("sentId" in outcome)) throw new Error(`nothing was sent (${outcome.kind})`);
@@ -78,7 +78,7 @@ function setup(answers: Array<Interpretation | Error>) {
     const m = await mail.getMessage(id, { headers: ["Message-ID"] });
     return m.headers.find((h) => h.name === "Message-ID")!.value;
   }
-  return { mail, newsletter, requests, applied, store, rules, command, run, messageIdOf };
+  return { mail, newsletter, requests, applied, store, rules, app, command, run, messageIdOf };
 }
 
 describe("respondToCommand", () => {
@@ -626,6 +626,22 @@ describe("respondToCommand", () => {
     expect((await t.rules.getGroup(ctx.account, "News"))?.members).toEqual([news]);
     // Curly quotes around the right group name are fine.
     expect((await t.run(fresh("Remove news@shop.example from \u201cPromos\u201d. Confirm."))).kind).toBe("applied");
+  });
+
+  it("says when Sifter checks a rule itself instead of a Gmail filter, in the preview, the confirmation and the list", async () => {
+    const t = setup([]);
+    const rule = {
+      name: "Shop news through the family group",
+      criteria: { from: ["family@example.org"], header: { name: "X-Original-From", value: "news@shop.example" } },
+      actions: { skipInbox: true },
+    };
+    const change = await t.app.planRule(ctx, rule, { changeId: "s1", processInbox: false });
+    const preview = renderPreview(change);
+    expect(preview).toMatch(/Sifter checks this rule itself, with no Gmail filter/);
+    expect(preview).not.toMatch(/^Filter:/m);
+    const applied = renderApplied(await t.app.apply(ctx, "s1", 1));
+    expect(applied).toMatch(/Sifter checks it itself; no Gmail filter/);
+    expect(renderRules(await t.app.listRules(ctx), [])).toMatch(/checked by Sifter/);
   });
 
   it("answers anything but yes to a removal preview without asking the AI", async () => {
