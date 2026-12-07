@@ -467,6 +467,30 @@ describe("NotificationProcessor", () => {
   });
 });
 
+describe("NotificationProcessor.catchUp", () => {
+  it("handles the messages given, oldest first, skipping ones already done, without moving the cursor", async () => {
+    const t = setup();
+    await t.processor.process({ emailAddress: ACCOUNT, historyId: t.history.add("m1") });
+    await t.processor.process({ emailAddress: ACCOUNT, historyId: t.history.add("m2") });
+    expect(t.handled).toEqual(["m2"]);
+    const cursor = await t.store.getCursor(ACCOUNT);
+    expect(await t.processor.catchUp(ACCOUNT, ["m1", "m2", "m3"])).toEqual({ handled: 2, skipped: 1 });
+    expect(t.handled).toEqual(["m2", "m1", "m3"]);
+    expect(await t.store.getCursor(ACCOUNT)).toBe(cursor);
+    expect(await t.processor.catchUp(ACCOUNT, ["m1", "m3"])).toEqual({ handled: 0, skipped: 2 });
+  });
+
+  it("stops at the first message that fails, so later commands wait for it", async () => {
+    const t = setup();
+    t.setHandler(async (_a, id) => {
+      if (id === "m2") throw new Error("Gmail unavailable");
+      t.handled.push(id);
+    });
+    await expect(t.processor.catchUp(ACCOUNT, ["m1", "m2", "m3"])).rejects.toThrow(/Gmail unavailable/);
+    expect(t.handled).toEqual(["m1"]);
+  });
+});
+
 describe("InMemoryProcessingStateStore", () => {
   it("only moves the cursor forward, comparing history IDs as numbers", async () => {
     const store = new InMemoryProcessingStateStore();

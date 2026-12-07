@@ -126,13 +126,27 @@ export class NotificationProcessor {
     if (!isHistoryId(notification.historyId)) {
       return Promise.reject(new Error(`Not a Gmail history ID: ${JSON.stringify(notification.historyId)}.`));
     }
-    const account = notification.emailAddress;
-    const previous = this.queues.get(account) ?? Promise.resolve();
     // The budget counts from arrival, including the wait behind earlier notifications.
     const deadline = this.now() + this.handlerTimeoutMs;
-    const run = previous
-      .catch(() => undefined)
-      .then(() => this.processNow(account, notification.historyId, deadline));
+    return this.enqueue(notification.emailAddress, () => this.processNow(notification.emailAddress, notification.historyId, deadline));
+  }
+
+  /**
+   * Handles messages found some other way than history (the daily catch-up),
+   * oldest first as given, in the account's queue with its notifications.
+   * Each is claimed like a notified message, so one already done is skipped
+   * and none is handled twice; it stops at the first that can't finish. The
+   * cursor doesn't move.
+   */
+  catchUp(account: string, messageIds: readonly string[]): Promise<{ handled: number; skipped: number }> {
+    const deadline = this.now() + this.handlerTimeoutMs;
+    return this.enqueue(account, () => this.handleInOrder(account, messageIds, deadline));
+  }
+
+  /** Runs `work` after any earlier work for the same account has finished. */
+  private enqueue<T>(account: string, work: () => Promise<T>): Promise<T> {
+    const previous = this.queues.get(account) ?? Promise.resolve();
+    const run = previous.catch(() => undefined).then(work);
     this.queues.set(account, run);
     // Forget the queue once it drains, so idle accounts hold no memory.
     void run
@@ -171,11 +185,22 @@ export class NotificationProcessor {
     // Messages run in history order, oldest first, and the loop stops at the
     // first one that can't finish, so a later command (a "yes" after a
     // revision) never overtakes an earlier one.
+    const { handled, skipped } = await this.handleInOrder(account, changes.messageIds, deadline);
+    // Every listed message is done, so the cursor can move up to what the listing covered.
+    await this.store.advanceCursor(account, changes.historyId);
+    if (BigInt(changes.historyId) < BigInt(notifiedHistoryId)) {
+      throw new RetryLaterError("Mailbox history doesn't reach the notification's history ID yet.");
+    }
+    return { status: "processed", handled, skipped };
+  }
+
+  /** Claims, handles and completes each message in order, stopping at the first that can't finish. */
+  private async handleInOrder(account: string, messageIds: readonly string[], deadline: number): Promise<{ handled: number; skipped: number }> {
     let handled = 0;
     let skipped = 0;
-    for (const messageId of new Set(changes.messageIds)) {
+    for (const messageId of new Set(messageIds)) {
       if (deadline - this.now() <= 0) {
-        throw new RetryLaterError("This notification used its time budget; the rest waits for a retry.");
+        throw new RetryLaterError("This run used its time budget; the rest waits for a retry.");
       }
       const claim = await this.store.claimMessage(account, messageId, this.now(), this.leaseMs);
       if (claim.status === "done") {
@@ -183,7 +208,7 @@ export class NotificationProcessor {
         continue;
       }
       if (claim.status === "busy") {
-        throw new RetryLaterError("A message in this notification is still being handled by another delivery.");
+        throw new RetryLaterError("A message in this run is still being handled by another delivery.");
       }
       try {
         await this.handleWithTimeout(account, messageId, claim.token, Math.max(deadline - this.now(), 1));
@@ -195,12 +220,7 @@ export class NotificationProcessor {
       await this.store.completeMessage(account, messageId, claim.token);
       handled++;
     }
-    // Every listed message is done, so the cursor can move up to what the listing covered.
-    await this.store.advanceCursor(account, changes.historyId);
-    if (BigInt(changes.historyId) < BigInt(notifiedHistoryId)) {
-      throw new RetryLaterError("Mailbox history doesn't reach the notification's history ID yet.");
-    }
-    return { status: "processed", handled, skipped };
+    return { handled, skipped };
   }
 
   private async handleWithTimeout(account: string, messageId: string, token: string, ms: number): Promise<void> {
