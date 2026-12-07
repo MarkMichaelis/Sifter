@@ -25,6 +25,7 @@ import {
 } from "@sifter/app";
 import { cleanUpAfterApply, ERROR_LABEL } from "./cleanup.js";
 import {
+  MAX_ANSWER_WALK,
   readCommand,
   SIFTER_ASKED_HEADER,
   SIFTER_CHANGE_HEADER,
@@ -78,15 +79,17 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
   const about = earlier[0]?.command ?? command;
   // Sifter's own reply is not an email the command is about.
   const aboutEmail = about.repliedTo && !about.repliedTo.isSifterReply ? about.repliedTo : undefined;
-  // What plans the change: the answer, with the first command's email as evidence and every command's options
-  // ("new mail only" from any of them); an answer never skips the preview, since the request is pieced together from several emails.
+  // What plans the change: the answer, with the first command's email as evidence and "new mail only" as the latest
+  // command that speaks of it says ("do the inbox too" undoes it); an answer never skips the preview, since the request
+  // is pieced together from several emails.
   const planned: Command = isAnswer
     ? (() => {
         const { repliedTo: _sifters, ...rest } = command;
+        const said = [command, ...earlier.map((e) => e.command).reverse()].find((c) => c.options.newMailOnly || c.options.includeInbox);
         return {
           ...rest,
           ...(earlier.length ? (aboutEmail ? { repliedTo: aboutEmail } : {}) : command.repliedTo ? { repliedTo: command.repliedTo } : {}),
-          options: { ...command.options, applyWithoutPreview: false, newMailOnly: command.options.newMailOnly || earlier.some((e) => e.command.options.newMailOnly) },
+          options: { ...command.options, applyWithoutPreview: false, newMailOnly: said?.options.newMailOnly ?? false },
         };
       })()
     : command;
@@ -97,7 +100,7 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
       command: command.text,
       ...(aboutEmail ? { repliedTo: summarise(about, ctx) } : {}),
       // The latest few only, so the prompt stays bounded; the first command still gives the email and options above.
-      ...(earlier.length ? { earlier: earlier.slice(-MAX_EARLIER_SHOWN).map((e) => ({ command: e.command.text, ...(e.question ? { question: e.question } : {}) })) } : {}),
+      ...(earlier.length ? { earlier: shown(earlier) } : {}),
     });
   } catch (error) {
     if (error instanceof AiOutputError) return reply(deps, command, "rephrase", REPHRASE);
@@ -168,9 +171,11 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
     return reply(deps, command, "not-pending", 'That rule was already applied, so it can\'t be revised here. Send a new command to change it, or reply just "undo" to reverse it.');
   }
 
+  // An answer to Sifter's question about this change is read with the commands that led to it since the preview.
+  const earlier = command.repliedTo?.sifterAskedId !== undefined ? await earlierCommands(deps, command) : [];
   let interpretation;
   try {
-    interpretation = await deps.ai.interpret({ command: command.text, pendingRule: change.rule });
+    interpretation = await deps.ai.interpret({ command: command.text, pendingRule: change.rule, ...(earlier.length ? { earlier: shown(earlier) } : {}) });
   } catch (error) {
     if (error instanceof AiOutputError) return reply(deps, command, "rephrase", REPHRASE, change.id);
     throw error;
@@ -298,8 +303,8 @@ async function reply(
   options: { silent?: boolean } = {},
 ): Promise<CommandOutcome> {
   const headers: Record<string, string> = { [SIFTER_COMMAND_HEADER]: command.messageId };
-  // A question, or a request to rephrase or a refusal, not about a pending change: answering it walks back to this command.
-  if (!changeId && (kind === "asked" || kind === "rephrase" || kind === "refused")) headers[SIFTER_ASKED_HEADER] = command.messageId;
+  // A question, a request to rephrase or a refusal: answering it walks back to this command (and, about a pending change, revises it).
+  if (kind === "asked" || kind === "rephrase" || kind === "refused") headers[SIFTER_ASKED_HEADER] = command.messageId;
   if (changeId) headers[SIFTER_CHANGE_HEADER] = changeId;
   if (previewVersion !== undefined) headers[SIFTER_PREVIEW_HEADER] = String(previewVersion);
   headers[SIFTER_KIND_HEADER] = kind;
@@ -320,8 +325,11 @@ async function reply(
 
 /** How many earlier commands an answer's words are read with at most; the walk back for the first one's email and options goes further. */
 const MAX_EARLIER_SHOWN = 5;
-/** How far back an answer is followed at most. */
-const MAX_EARLIER_WALK = 20;
+
+/** The latest few earlier commands, as the AI is given them, so the prompt stays bounded. */
+function shown(earlier: ReadonlyArray<{ command: Command; question?: string }>): Array<{ command: string; question?: string }> {
+  return earlier.slice(-MAX_EARLIER_SHOWN).map((e) => ({ command: e.command.text, ...(e.question ? { question: e.question } : {}) }));
+}
 
 /**
  * For an answer to Sifter's question: the commands before it, oldest
@@ -334,7 +342,7 @@ async function earlierCommands(deps: EmailAdapterDeps, command: Command): Promis
   const chain: Array<{ command: Command; question?: string }> = [];
   const seen = new Set([command.messageId]);
   let current = command;
-  while (chain.length < MAX_EARLIER_WALK) {
+  while (chain.length < MAX_ANSWER_WALK) {
     const asked = current.repliedTo?.isSifterReply ? current.repliedTo : undefined;
     if (!asked?.sifterAskedId || seen.has(asked.sifterAskedId)) break;
     seen.add(asked.sifterAskedId);

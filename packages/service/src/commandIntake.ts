@@ -33,6 +33,8 @@ export const SIFTER_PREVIEW_HEADER = "X-Sifter-Preview";
 export const SIFTER_KIND_HEADER = "X-Sifter-Kind";
 /** On Sifter's question about a fresh command: the command it asked about, so an answer is read with it (spec step 4). */
 export const SIFTER_ASKED_HEADER = "X-Sifter-Asked";
+/** How far back an answer to Sifter's question is followed, both when it is read and when the exchange is cleaned up. */
+export const MAX_ANSWER_WALK = 20;
 
 /**
  * Headers read from the replied-to message: everything sender identity and

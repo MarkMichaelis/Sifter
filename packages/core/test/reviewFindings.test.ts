@@ -100,6 +100,17 @@ describe("finding 9: confirm and apply", () => {
       expect(readCommandOptions(text).newMailOnly, text).toBe(true);
     }
   });
+
+  it("recognizes asking for the inbox too, which a later answer uses to undo an earlier new mail only (#81)", () => {
+    for (const text of ["Receipts, and do the inbox too", "Process the inbox", "include existing mail", "apply it to my inbox as well", "Inbox too."]) {
+      expect(readCommandOptions(text), text).toMatchObject({ includeInbox: true, newMailOnly: false });
+    }
+    for (const text of ["Don't process the inbox", "do not apply to existing mail", "Archive these", "skip the inbox", "label the inbox ones"]) {
+      expect(readCommandOptions(text).includeInbox, text).toBe(false);
+    }
+    // Saying both is read as new mail only, which touches nothing already there.
+    expect(readCommandOptions("New mail only. Process the inbox.")).toMatchObject({ includeInbox: false, newMailOnly: true });
+  });
 });
 
 describe("finding 10: widening to a whole domain", () => {

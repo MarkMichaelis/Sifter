@@ -1,6 +1,6 @@
 import { firstHeader, headersFromList, type Actions, type Criteria } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
-import { COMMAND_TAGS, findRepliedTo, SIFTER_ASKED_HEADER, SIFTER_CHANGE_HEADER, SIFTER_COMMAND_HEADER, SIFTER_KIND_HEADER, sentByOwner, type OwnerConfig } from "./commandIntake.js";
+import { COMMAND_TAGS, findRepliedTo, MAX_ANSWER_WALK, SIFTER_ASKED_HEADER, SIFTER_CHANGE_HEADER, SIFTER_COMMAND_HEADER, SIFTER_KIND_HEADER, sentByOwner, type OwnerConfig } from "./commandIntake.js";
 
 /** The label the command filter puts on command mail; the push watch must cover it, since commands skip the inbox (#32). */
 export const COMMAND_LABEL = "_sift/commands";
@@ -24,8 +24,6 @@ export async function ensureCommandFilter(mail: MailProvider, owner: OwnerConfig
   return (await mail.createFilter(criteria, actions)).id;
 }
 
-/** How far back the clean-up follows questions and answers, as far as an answer is read (MAX_EARLIER_WALK). */
-const MAX_CLEANUP_WALK = 20;
 
 /**
  * Step 8 after a change is applied: moves the change's commands and Sifter's
@@ -44,7 +42,7 @@ export async function cleanUpAfterApply(mail: MailProvider, owner: OwnerConfig, 
   // Back from the change's own command: the question it answered, the command that question was about, and so on.
   const questions: string[] = [];
   let current = thread.find((m) => m.id === changeId);
-  for (let hop = 0; current && hop < MAX_CLEANUP_WALK; hop++) {
+  for (let hop = 0; current && hop < MAX_ANSWER_WALK; hop++) {
     // Found as intake finds it; only one of Sifter's own replies (sent by you, with its headers) that names a command you sent in this thread.
     const question = findRepliedTo(current, thread);
     if (!question || !sentByOwner(question, owner) || !header(question, SIFTER_COMMAND_HEADER)) break;

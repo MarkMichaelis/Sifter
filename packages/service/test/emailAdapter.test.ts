@@ -900,6 +900,86 @@ describe("respondToCommand", () => {
     expect(change).toMatchObject({ evidenceMessageId: t.newsletter, processInbox: false });
   });
 
+  it("lets a later answer ask for the inbox too, undoing an earlier new mail only", async () => {
+    const t = setup([{ intent: "unclear", question: "Which label?" }, createRule]);
+    const asked = await t.run(t.command("Label these. New mail only.\n\nOn Mon, Acme wrote:\n> x\n"));
+    const answerId = t.command("Receipts, and do the inbox too", { inReplyTo: await t.messageIdOf(sentIdOf(asked)) });
+    await t.run(answerId);
+    expect((await t.app.getChange(ctx, answerId))?.processInbox).toBe(true);
+  });
+
+  it("keeps new mail only said in a middle answer, and the latest answer that speaks of it wins", async () => {
+    const t = setup([{ intent: "unclear", question: "Which label?" }, { intent: "unclear", question: "Archive?" }, createRule]);
+    const first = await t.run(t.command("Label these.\n\nOn Mon, Acme wrote:\n> x\n"));
+    const second = await t.run(t.command("Receipts. New mail only.", { inReplyTo: await t.messageIdOf(sentIdOf(first)) }));
+    const lastId = t.command("Yes", { inReplyTo: await t.messageIdOf(sentIdOf(second)) });
+    await t.run(lastId);
+    expect((await t.app.getChange(ctx, lastId))?.processInbox).toBe(false);
+  });
+
+  it("stops the walk back at a question that names a command already in the chain", async () => {
+    const t = setup([{ intent: "unclear", question: "Which label?" }, createRule]);
+    const asked = sentIdOf(await t.run(t.command("Label these.\n\nOn Mon, Acme wrote:\n> x\n")));
+    const answerId = t.command("Receipts", { inReplyTo: "<loop@mail.example.com>" });
+    // Sifter's question, as sent from your mailbox, but naming the answer itself.
+    const q = await t.mail.getMessage(asked);
+    t.mail.addMessage({ threadId: "t1", labelIds: ["SENT"], headers: { ...Object.fromEntries(q.headers.map((h) => [h.name, h.value])), "Message-ID": "<loop@mail.example.com>", "X-Sifter-Asked": answerId }, text: "Which label?" });
+    expect((await t.run(answerId)).kind).toBe("previewed");
+    expect(t.requests[1]?.earlier).toBeUndefined();
+  });
+
+  it("reads an answer without the question's text when the question is gone, and alone when the earlier command is gone", async () => {
+    const t = setup([{ intent: "unclear", question: "Which label?" }, createRule, { intent: "unclear", question: "Which label?" }, createRule]);
+    const asked = sentIdOf(await t.run(t.command("Label these.\n\nOn Mon, Acme wrote:\n> x\n")));
+    const answer = t.command("Receipts", { inReplyTo: await t.messageIdOf(asked) });
+    const get = t.mail.getMessage.bind(t.mail);
+    t.mail.getMessage = async (id, options) => {
+      if (id === asked && options?.body) throw new GmailApiError(404, "gone");
+      return get(id, options);
+    };
+    await t.run(answer);
+    expect(t.requests[1]?.earlier).toEqual([{ command: "Label these." }]);
+    t.mail.getMessage = get;
+    const original = t.command("Label these too.\n\nOn Mon, Acme wrote:\n> x\n");
+    const asked2 = sentIdOf(await t.run(original));
+    // Deleted for good.
+    (t.mail as unknown as { messages: Map<string, unknown> }).messages.delete(original);
+    await t.run(t.command("Receipts", { inReplyTo: await t.messageIdOf(asked2) }));
+    expect(t.requests[3]?.earlier).toBeUndefined();
+  });
+
+  it("answers a list or plans a delete when that is what an answer asks for", async () => {
+    const t = setup([
+      { intent: "unclear", question: "Which rules?" },
+      { intent: "list" } as Interpretation,
+      createRule,
+      { intent: "unclear", question: "Which one?" },
+      { intent: "delete", target: "Acme billing" } as Interpretation,
+    ]);
+    const asked = await t.run(t.command("Show me my rules.\n\nOn Mon, Acme wrote:\n> x\n"));
+    expect((await t.run(t.command("All of them", { inReplyTo: await t.messageIdOf(sentIdOf(asked)) }))).kind).toBe("listed");
+    const p = await t.run(t.command("Label these Receipts. Confirm.\n\nOn Mon, Acme wrote:\n> x\n"));
+    expect(p.kind).toBe("applied");
+    const asked2 = await t.run(t.command("Delete a rule."));
+    const answer = await t.run(t.command("Acme billing", { inReplyTo: await t.messageIdOf(sentIdOf(asked2)) }));
+    expect(answer.kind).toBe("previewed");
+    expect(t.requests[4]?.earlier?.map((e) => e.command)).toEqual(["Delete a rule."]);
+  });
+
+  it("reads an answer to a question about a pending change with the revise command and the question, and still revises", async () => {
+    const revised: Interpretation = { intent: "revise", rule: { ...createRule.rule, actions: { addLabels: ["Bills"] } } } as Interpretation;
+    const t = setup([createRule, { intent: "unclear", question: "Which label instead?" }, revised]);
+    const first = t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");
+    const p1 = await t.run(first);
+    const q = await t.run(t.command("Change the label.", { inReplyTo: await t.messageIdOf(sentIdOf(p1)) }));
+    expect(q.kind).toBe("asked");
+    const p2 = await t.run(t.command("Bills", { inReplyTo: await t.messageIdOf(sentIdOf(q)) }));
+    expect(p2.kind).toBe("previewed");
+    expect(t.requests[2]).toMatchObject({ command: "Bills", earlier: [{ command: "Change the label.", question: "Which label instead?" }] });
+    expect(t.requests[2]?.pendingRule?.actions).toEqual({ addLabels: ["Receipts"], skipInbox: true });
+    expect(t.mail.sent.at(-1)?.headers).toMatchObject({ "X-Sifter-Change": first });
+  });
+
   it("previews an answer to a question even when it says confirm", async () => {
     const t = setup([{ intent: "unclear", question: "Which label?" }, createRule]);
     const asked = await t.run(t.command("Label these.\n\nOn Mon, Acme wrote:\n> x\n"));

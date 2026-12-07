@@ -54,6 +54,13 @@ export interface CommandOptions {
   applyWithoutPreview: boolean;
   /** Only apply to new mail, not to messages already in the inbox ("don't process inbox"). */
   newMailOnly: boolean;
+  /**
+   * Asks for the inbox too ("do the inbox too", "process the inbox"). The
+   * default already does, so this only matters in an answer to Sifter's
+   * question, where it undoes "new mail only" said earlier. Never true
+   * together with `newMailOnly`.
+   */
+  includeInbox: boolean;
 }
 
 export interface ReadOptions {
@@ -80,16 +87,23 @@ const STANDALONE_APPLY = /^(please\s+|yes,?\s+)?(confirm(ed)?|apply)(\s+(it|this
  */
 export function readCommandOptions(commandText: string, options: ReadOptions = {}): CommandOptions {
   const text = commandText.toLowerCase().replace(/[‘’]/g, "'");
+  const notInbox = /\b(don'?t|do not|no)\s+(process|touch|apply\s+to)(ing)?\s+(the\s+|my\s+)?(inbox|existing(\s+(mail|messages|emails))?|old\s+(mail|messages|emails))\b/g;
   const newMailOnly =
-    /\b(don'?t|do not|no)\s+(process|touch|apply\s+to)(ing)?\s+(the\s+|my\s+)?(inbox|existing(\s+(mail|messages|emails))?|old\s+(mail|messages|emails))\b/.test(text) ||
+    notInbox.test(text) ||
     /\bnew\s+(mail|messages|emails)\s+only\b/.test(text) ||
     /\bonly\s+(for\s+|to\s+)?new\s+(mail|messages|emails)\b/.test(text);
+  // Read with the negated phrases taken out, so "don't process the inbox" never counts as asking for it.
+  const rest = text.replace(notInbox, " ");
+  const includeInbox =
+    !newMailOnly &&
+    (/\b(process|do|include|apply\s+(it\s+|this\s+|them\s+)?to)\s+(the\s+|my\s+)?(inbox|existing\s+(mail|messages|emails)|old\s+(mail|messages|emails))\b/.test(rest) ||
+      /\b(inbox|existing\s+(mail|messages|emails))\s+(too|as\s+well)\b/.test(rest));
   const sentences = text
     .split(/[\n.!?;]+/)
     .map((s) => s.trim())
     .filter(Boolean);
   const applyWithoutPreview = options.quoteRemoved === true && sentences.some((s) => STANDALONE_APPLY.test(s));
-  return { applyWithoutPreview, newMailOnly };
+  return { applyWithoutPreview, newMailOnly, includeInbox };
 }
 
 /** An answer to a consolidation plan: every proposed item, or only the numbers named. */
