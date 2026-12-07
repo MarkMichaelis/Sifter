@@ -480,6 +480,34 @@ describe("readCommand", () => {
     }
   });
 
+  it("always previews when the command address hides behind spaces, comments, encoded-words or invisible characters", async () => {
+    const cases: Record<string, string>[] = [
+      { "Reply-To": "user+sift @example.com" },
+      { "Reply-To": "X <user+sift @example.com>" },
+      { "Reply-To": "user+sift@ example.com" },
+      { "Reply-To": "user+sift\r\n\t@example.com" },
+      { "List-Post": "<mailto:user+sift%20@example.com>" },
+      { "List-Post": "<mailto:user+sift%0A@example.com>" },
+      { "List-Post": "<mailto:user+sift%28c%29@example.com>" },
+      { "Reply-To": "=?utf-8?B?dXNlcitzaWZ0QGV4YW1wbGUuY29t?=" },
+      { "Reply-To": "=?utf-8?q?user+sift?=@example.com" },
+      { "Reply-To": "=?utf-8?q?user=2Bsift=40example.com?=" },
+      { "Reply-To": "X <=?utf-8?B?dXNlcitzaWZ0?=@example.com>" },
+      { "Reply-To": "user+si​ft@example.com" },
+      { "Reply-To": "user＋sift@example.com" },
+      { "Reply-To": "user+sift＠example.com" },
+    ];
+    for (const originalHeaders of cases) {
+      const mail = mailbox();
+      const { command } = replyScenario(mail, {
+        originalHeaders,
+        text: "Confirmed.\n\nOn Mon, 1 Dec 2026 at 09:00, Acme News <news@acme.example> wrote:\n> Big sale!\n",
+      });
+      const result = await readCommand(mail, OWNER, command);
+      expect(result.kind === "command" && result.command.options.applyWithoutPreview, JSON.stringify(originalHeaders)).toBe(false);
+    }
+  });
+
   it("checks the thread's copy of the original's headers when the full fetch returns none", async () => {
     const mail = mailbox();
     const { newsletter, command } = replyScenario(mail, {
