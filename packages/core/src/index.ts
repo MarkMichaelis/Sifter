@@ -9,3 +9,4 @@ export * from "./sifterMatch.js";
 export * from "./filterBackup.js";
 export * from "./filterImport.js";
 export * from "./filterAnalysis.js";
+export * from "./consolidationPlan.js";

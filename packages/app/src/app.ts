@@ -1,10 +1,11 @@
-import { type Actions, type AnalysisFinding, analyzeRules, criteriaLength, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, type GroupMember, type SenderIdentity } from "@sifter/core";
+import { type Actions, type AnalysisFinding, analyzeRules, buildConsolidationPlan, criteriaLength, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, type GroupMember, type SenderIdentity } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
 import { applyChange, filtersFor, sameMember } from "./apply.js";
 import { memberCriteria, normalMember } from "./members.js";
 import { undoChange } from "./undo.js";
 import type { ChangeStore } from "./changeStore.js";
 import type { RuleStore, StoredGroup, StoredRule } from "./ruleStore.js";
+import type { ImportPlan, ImportPlanStore } from "./importPlanStore.js";
 import { buildPreview, getIfExists } from "./preview.js";
 import { ChangeNotPendingError, PlanError, type CallerContext, type Change, type RuleInput } from "./types.js";
 import { validateRuleInput } from "./validate.js";
@@ -41,6 +42,8 @@ export interface AppDependencies {
   rules: RuleStore;
   /** Where filter backups are saved (the account's own Drive); without one, backupFilters refuses. */
   backups?: BackupStore;
+  /** Where import plans are kept; without one, planImport refuses. */
+  importPlans?: ImportPlanStore;
   now?: () => number;
 }
 
@@ -263,6 +266,44 @@ export function createApp(deps: AppDependencies) {
         if (!ids.length) unused.add(rule.id);
       }
       return { analyzed: imported.length, findings: analyzeRules(imported, unused) };
+    },
+
+    /**
+     * Plans the takeover of the account's existing filters (spec: Importing
+     * and consolidating existing filters, steps 1-4): backs them up, imports
+     * them as rules, analyzes them and stores a numbered consolidation plan.
+     * Touches no filter. While a plan is pending (7 days), planning again
+     * returns it rather than making another backup. Applying it is a
+     * separate call, on approval.
+     */
+    async planImport(ctx: CallerContext, options: { changeId: string }): Promise<ImportPlan> {
+      if (!deps.importPlans) throw new Error("No import plan store is configured, so a plan can't be kept.");
+      const pending = await deps.importPlans.getPending(ctx.account, now());
+      if (pending) return pending;
+      const backup = await this.backupFilters(ctx);
+      await this.importFilters(ctx);
+      const { findings } = await this.analyzeImport(ctx);
+      const [rules, groups, unmanaged] = await Promise.all([
+        deps.rules.listRules(ctx.account),
+        deps.rules.listGroups(ctx.account),
+        deps.rules.listUnmanaged(ctx.account),
+      ]);
+      const imported = rules.filter((r) => r.id.startsWith(IMPORT_PREFIX) && !r.group);
+      const plan = buildConsolidationPlan(imported, findings, groups.map((g) => g.name));
+      const named = new Set(plan.items.flatMap((i) => [...i.remove, ...i.related]));
+      const created = now();
+      return deps.importPlans.createIfAbsent({
+        id: options.changeId,
+        account: ctx.account,
+        status: "pending",
+        version: 1,
+        createdAt: created,
+        expiresAt: created + CHANGE_TTL_MS,
+        backupFileIds: backup.fileIds,
+        unmanaged: unmanaged.map((u) => ({ filterId: u.filterId, reason: u.reason })),
+        plan,
+        ruleNames: Object.fromEntries(imported.filter((r) => named.has(r.id)).map((r) => [r.id, r.name])),
+      });
     },
 
     /** Applies a change at the version the caller saw; see applyChange. */
