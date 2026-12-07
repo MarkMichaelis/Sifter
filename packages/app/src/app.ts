@@ -127,7 +127,7 @@ export function createApp(deps: AppDependencies) {
     async listRules(ctx: CallerContext, query?: string): Promise<StoredRule[]> {
       const words = (query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
       const rules = await deps.rules.listRules(ctx.account);
-      // The rule's wording, not its structure: the Gmail search, so "from" or "list" alone match nothing extra.
+      // The rule's wording, not its structure: criteria values without field names, so "from" or "list" alone match nothing extra.
       const text = (r: StoredRule) => [r.name, r.group ?? "", criteriaWords(r.criteria), ...(r.actions.addLabels ?? [])].join(" ").toLowerCase();
       return rules.filter((r) => words.every((w) => text(r).includes(w))).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
     },
