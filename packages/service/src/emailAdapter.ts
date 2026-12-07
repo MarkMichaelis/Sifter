@@ -563,7 +563,14 @@ async function planLeave(deps: EmailAdapterDeps, ctx: CallerContext, command: Co
   if (!command.options.applyWithoutPreview) return preview(deps, command, change);
   // A removal can delete rules, so, as for a delete, confirm skips the preview only when
   // your own words name the sender on its own and the group, and no other group (decision 36).
-  const groups = await deps.app.listGroups(ctx);
+  let groups: StoredGroup[];
+  try {
+    groups = await deps.app.listGroups(ctx);
+  } catch (error) {
+    // A lasting failure would fail the same way on every retry and hold up later commands; the preview needs no groups.
+    if (!isPermanent(error)) throw error;
+    return preview(deps, command, change, "Sifter couldn't read your groups to check your words, so nothing was changed yet. Here is the preview.");
+  }
   if (senderInText(command.text, change.member!) && onlyGroupNamed(command.text, change.rule.group!, groups.map((g) => g.name), change.member!)) {
     return applyAndConfirm(deps, ctx, command, change);
   }
