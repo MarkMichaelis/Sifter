@@ -35,6 +35,8 @@ export interface LogEntry {
 export interface RuleStore {
   getRule(account: string, id: string): Promise<StoredRule | undefined>;
   putRule(account: string, rule: StoredRule): Promise<void>;
+  /** Removes a rule's record; removing one that isn't there does nothing. */
+  deleteRule(account: string, id: string): Promise<void>;
   getGroup(account: string, name: string): Promise<StoredGroup | undefined>;
   putGroup(account: string, group: StoredGroup): Promise<void>;
   /** Adds a log row, once per change and action: logging the same again adds nothing. */
@@ -65,6 +67,10 @@ export class InMemoryRuleStore implements RuleStore {
 
   async putRule(account: string, rule: StoredRule): Promise<void> {
     this.rules.set(key(account, rule.id), structuredClone(rule));
+  }
+
+  async deleteRule(account: string, id: string): Promise<void> {
+    this.rules.delete(key(account, id));
   }
 
   async getGroup(account: string, name: string): Promise<StoredGroup | undefined> {

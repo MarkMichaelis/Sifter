@@ -50,6 +50,7 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
       leaseUntil: deps.now() + APPLY_LEASE_MS,
       createdFilterIds: [...ownIds],
       ...(stored.progress?.commitStarted ? { commitStarted: true } : {}),
+      ...(stored.progress?.commitStarted && stored.progress.addedMembers ? { addedMembers: stored.progress.addedMembers } : {}),
     },
   };
   await deps.changes.replace(change, change.version, (s) => s.status === stored.status && s.progress?.attemptId === stored.progress?.attemptId);
@@ -80,7 +81,10 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
       processed = ids.length;
     }
     // Marked on the change first, so an attempt taking over after a crash never rolls it back.
-    if (!committing) await save({ ...change, progress: { ...change.progress!, commitStarted: true } });
+    if (!committing) {
+      const { addedMembers } = enforced.result;
+      await save({ ...change, progress: { ...change.progress!, commitStarted: true, ...(addedMembers ? { addedMembers } : {}) } });
+    }
     committing = true;
     await enforced.commit();
     const { progress: _done, ...rest } = change;
@@ -160,30 +164,17 @@ async function enforce(
   if (rule.group && members) {
     // A plain sender or list joins the group's sender list, and the group's filters are rebuilt.
     const group: StoredGroup = existingGroup ?? { name: rule.group, actions: rule.actions, members: [], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] };
-    const merged = mergeMembers(group.members, members);
-    const filterIds: string[] = [];
-    const adopted: string[] = [];
-    for (const criteria of splitGroup({ name: group.name, actions: group.actions, members: merged })) {
-      for (const filter of filtersFor(criteria, group.actions)) {
-        const { id, existed } = await createFilter(filter);
-        filterIds.push(id);
-        if (existed && (group.adoptedFilterIds.includes(id) || !group.filterIds.includes(id))) adopted.push(id);
-      }
-    }
-    const stale = [...group.filterIds, ...group.staleFilterIds].filter((id) => !filterIds.includes(id) && !group.adoptedFilterIds.includes(id));
-    const rebuilt: StoredGroup = { ...group, members: merged, filterIds, adoptedFilterIds: adopted, staleFilterIds: [...new Set(stale)] };
+    // Fixed when recording starts: a retry after that sees the senders already in the group.
+    const addedMembers = change.progress?.addedMembers ?? members.filter((m) => !group.members.some((g) => sameMember(g, m)));
+    const rebuilt = await rebuildGroup(group, mergeMembers(group.members, members), createFilter);
     return {
-      result: { filterIds, adoptedFilterIds: adopted, group: group.name },
+      result: { filterIds: rebuilt.filterIds, adoptedFilterIds: rebuilt.adoptedFilterIds, group: group.name, addedMembers },
       async commit() {
         await deps.rules.putGroup(ctx.account, rebuilt);
         await deps.rules.putRule(ctx.account, record([], []));
-        await deps.rules.logChange(ctx.account, logEntry(filterIds));
+        await deps.rules.logChange(ctx.account, logEntry(rebuilt.filterIds));
       },
-      async afterCommit() {
-        const left: string[] = [];
-        for (const id of rebuilt.staleFilterIds) await deps.mail.deleteFilter(id).catch(() => left.push(id));
-        await deps.rules.putGroup(ctx.account, { ...rebuilt, staleFilterIds: left }).catch(() => undefined);
-      },
+      afterCommit: () => deleteStaleFilters(deps, ctx, rebuilt),
     };
   }
 
@@ -229,8 +220,41 @@ function groupMembers(criteria: Criteria): GroupMember[] | undefined {
 }
 
 function mergeMembers(existing: GroupMember[], added: GroupMember[]): GroupMember[] {
-  const seen = new Set(existing.map((m) => `${m.kind}:${m.value.toLowerCase()}`));
-  return [...existing, ...added.filter((m) => !seen.has(`${m.kind}:${m.value.toLowerCase()}`))];
+  return [...existing, ...added.filter((m) => !existing.some((e) => sameMember(e, m)))];
+}
+
+export function sameMember(a: GroupMember, b: GroupMember): boolean {
+  return a.kind === b.kind && a.value.toLowerCase() === b.value.toLowerCase();
+}
+
+/**
+ * The group with its filters rebuilt for the given senders: the new set is
+ * created first, and old filters not in it become stale, for deletion once the
+ * group is recorded. Filters the group adopted are never made stale.
+ */
+export async function rebuildGroup(
+  group: StoredGroup,
+  members: GroupMember[],
+  createFilter: (filter: PlannedFilter) => Promise<{ id: string; existed: boolean }>,
+): Promise<StoredGroup> {
+  const filterIds: string[] = [];
+  const adopted: string[] = [];
+  for (const criteria of splitGroup({ name: group.name, actions: group.actions, members })) {
+    for (const filter of filtersFor(criteria, group.actions)) {
+      const { id, existed } = await createFilter(filter);
+      filterIds.push(id);
+      if (existed && (group.adoptedFilterIds.includes(id) || !group.filterIds.includes(id))) adopted.push(id);
+    }
+  }
+  const stale = [...group.filterIds, ...group.staleFilterIds].filter((id) => !filterIds.includes(id) && !group.adoptedFilterIds.includes(id));
+  return { ...group, members, filterIds, adoptedFilterIds: adopted, staleFilterIds: [...new Set(stale)] };
+}
+
+/** Deletes a recorded group's stale filters; any it can't delete stay stale for the next rebuild. */
+export async function deleteStaleFilters(deps: ApplyDependencies, ctx: CallerContext, group: StoredGroup): Promise<void> {
+  const left: string[] = [];
+  for (const id of group.staleFilterIds) await deps.mail.deleteFilter(id).catch(() => left.push(id));
+  await deps.rules.putGroup(ctx.account, { ...group, staleFilterIds: left }).catch(() => undefined);
 }
 
 export function sameActions(a: Actions, b: Actions): boolean {

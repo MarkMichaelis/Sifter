@@ -102,6 +102,14 @@ export class SheetsRuleStore implements RuleStore {
     ]);
   }
 
+  /** Clears the rule's row, so rows below keep their numbers; a new rule is appended below. */
+  async deleteRule(account: string, id: string): Promise<void> {
+    const found = await this.find(account, "Rules", (key) => key === id);
+    if (!found) return;
+    const blank = SHEET_TABS.Rules.map(() => "");
+    await this.client.update(account, this.spreadsheet(account), `Rules!A${found.row}:${column(blank.length)}${found.row}`, blank);
+  }
+
   async getGroup(account: string, name: string): Promise<StoredGroup | undefined> {
     const found = await this.find(account, "Groups", (key) => key.toLowerCase() === name.toLowerCase());
     return found && parseRow("Groups", found.row, found.values, groupFromRow);

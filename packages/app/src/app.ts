@@ -1,6 +1,7 @@
 import { criteriaLength, DEFAULT_MAX_FILTER_CHARS, headersFromList, identifySender, type SenderIdentity } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
 import { applyChange, filtersFor } from "./apply.js";
+import { undoChange } from "./undo.js";
 import type { ChangeStore } from "./changeStore.js";
 import type { RuleStore } from "./ruleStore.js";
 import { buildPreview, getIfExists } from "./preview.js";
@@ -117,6 +118,11 @@ export function createApp(deps: AppDependencies) {
     /** Applies a change at the version the caller saw; see applyChange. */
     apply(ctx: CallerContext, changeId: string, expectedVersion: number): Promise<Change> {
       return applyChange({ ...deps, now }, ctx, changeId, expectedVersion);
+    },
+
+    /** Reverses an applied change; see undoChange. */
+    undo(ctx: CallerContext, changeId: string): Promise<Change> {
+      return undoChange({ ...deps, now }, ctx, changeId);
     },
 
     /** The change, if it is still pending and not expired. */
