@@ -22,6 +22,12 @@ export const SHEET_TABS = {
   Unmanaged: ["Filter ID", "Reason", "Filter"],
 } as const;
 type Tab = keyof typeof SHEET_TABS;
+/**
+ * Tabs added after spreadsheets were first created. One missing from an older
+ * spreadsheet is added, with its header row, when first used. The first tabs
+ * are never re-added: a missing Rules tab is an error, not an empty list.
+ */
+const ADDED_LATER: ReadonlySet<Tab> = new Set<Tab>(["Unmanaged"]);
 
 /** A Sheets API call failed. */
 export class SheetsApiError extends Error {
@@ -186,7 +192,29 @@ export class SheetsRuleStore implements RuleStore {
   }
 
   private async rows(account: string, tab: Tab): Promise<string[][]> {
-    return this.client.get(account, this.spreadsheet(account), `${tab}!A:${column(SHEET_TABS[tab].length)}`);
+    const id = this.spreadsheet(account);
+    const range = `${tab}!A:${column(SHEET_TABS[tab].length)}`;
+    try {
+      return await this.client.get(account, id, range);
+    } catch (error) {
+      if (!(ADDED_LATER.has(tab) && error instanceof SheetsApiError && error.status === 400 && /Unable to parse range/i.test(error.message))) throw error;
+      await this.addTab(account, id, tab);
+      return this.client.get(account, id, range);
+    }
+  }
+
+  /** Adds a tab an older spreadsheet lacks, with its header row; another writer adding it first is fine. */
+  private async addTab(account: string, id: string, tab: Tab): Promise<void> {
+    try {
+      await this.client.call(account, "spreadsheets.batchUpdate", {
+        method: "POST",
+        url: `${BASE}/${encodeURIComponent(id)}:batchUpdate`,
+        body: { requests: [{ addSheet: { properties: { title: tab } } }] },
+      });
+    } catch (error) {
+      if (!(error instanceof SheetsApiError && error.status === 400 && /already exists/i.test(error.message))) throw error;
+    }
+    await this.client.update(account, id, `${tab}!A1:${column(SHEET_TABS[tab].length)}1`, [...SHEET_TABS[tab]]);
   }
 
   /** The first data row (below the header) whose key matches, with its 1-based row number. */

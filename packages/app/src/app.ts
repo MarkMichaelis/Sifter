@@ -191,7 +191,10 @@ export function createApp(deps: AppDependencies) {
      * filter Sifter doesn't already manage becomes a rule that matches and
      * does the same and owns that filter (deleting the rule removes it); one
      * Sifter can't manage is recorded as unmanaged, with why, and left alone.
-     * Touches no filter, and importing again changes nothing.
+     * Touches no filter, and importing again changes nothing; one stopped
+     * partway (a Sheets rate limit, say) is finished by running it again. It
+     * must run one at a time with the account's other commands: a filter a
+     * change is still creating isn't yet recorded anywhere import can see.
      */
     async importFilters(ctx: CallerContext): Promise<{ imported: string[]; alreadyManaged: number; unmanaged: Array<{ filterId: string; reason: string }> }> {
       const [filters, rules, groups, unmanaged] = await Promise.all([
@@ -219,7 +222,7 @@ export function createApp(deps: AppDependencies) {
         }
         const id = `import-${filter.id}`;
         const rule: StoredRule = { id, ...taken.rule, enforcement: "gmail", filterIds: [filter.id], adoptedFilterIds: [], changeId: id };
-        await deps.rules.putRule(ctx.account, rule);
+        // The log row first: it is idempotent, and the rule then marks the filter as managed, so a re-run after a crash between them completes the pair.
         await deps.rules.logChange(ctx.account, {
           time: now(),
           changeId: id,
@@ -230,6 +233,7 @@ export function createApp(deps: AppDependencies) {
           actions: rule.actions,
           filterIds: [filter.id],
         });
+        await deps.rules.putRule(ctx.account, rule);
         result.imported.push(filter.id);
       }
       return result;

@@ -1,6 +1,6 @@
 /**
  * A minimal in-memory Sheets REST API for tests: values get, update and
- * append (RAW only), and spreadsheet create. Cells are kept as strings, as
+ * append (RAW only), spreadsheet create, and batchUpdate addSheet. Cells are kept as strings, as
  * RAW input stores them.
  */
 export class FakeSheets {
@@ -31,6 +31,18 @@ export class FakeSheets {
       }
       this.spreadsheets.set(id, tabs);
       return json({ spreadsheetId: id });
+    }
+    const batch = /^\/v4\/spreadsheets\/([^/:]+):batchUpdate$/.exec(url.pathname);
+    if (method === "POST" && batch) {
+      const tabs = this.spreadsheets.get(decodeURIComponent(batch[1]!));
+      if (!tabs) return json({ error: { message: "Requested entity was not found." } }, 404);
+      for (const request of (body as { requests: { addSheet?: { properties: { title: string } } }[] }).requests) {
+        const title = request.addSheet?.properties.title;
+        if (!title) return json({ error: { message: "unsupported request" } }, 400);
+        if (tabs.has(title)) return json({ error: { message: `Invalid requests[0].addSheet: A sheet with the name "${title}" already exists.` } }, 400);
+        tabs.set(title, []);
+      }
+      return json({ replies: [] });
     }
     const match = /^\/v4\/spreadsheets\/([^/]+)\/values\/([^:]+)(:append)?$/.exec(url.pathname);
     if (!match) return json({ error: { message: "unknown" } }, 404);

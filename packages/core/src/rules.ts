@@ -22,7 +22,7 @@ const Token = z
   .regex(/^[^\s"(){}-][^\s"(){}]*$/, "Must be a single address, domain or ID without spaces, quotes or brackets.");
 
 /** Free search text: balanced quotes and parentheses, no braces, not blank. */
-const SearchText = z
+export const SearchText = z
   .string()
   .trim()
   .min(1)
