@@ -97,8 +97,14 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
       throw error;
     }
     // Roll back only a change this attempt still holds: one that lost its lease belongs to the attempt that took over.
-    const current = await deps.changes.get(ctx.account, change.id).catch(() => undefined);
-    if (!current || !mine(current) || current.progress?.commitStarted) throw error;
+    // Renewing the lease first keeps any other attempt out while the filters are deleted.
+    try {
+      const held = { ...change, progress: { ...change.progress!, leaseUntil: deps.now() + APPLY_LEASE_MS } };
+      await deps.changes.replace(held, change.version, (s) => mine(s) && !s.progress?.commitStarted);
+      change = held;
+    } catch {
+      throw error;
+    }
     const left: string[] = [];
     for (const id of ownIds) await deps.mail.deleteFilter(id).catch(() => left.push(id));
     const { progress: _held, ...rest } = change;

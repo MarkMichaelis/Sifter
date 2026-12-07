@@ -102,7 +102,8 @@ export function createApp(deps: AppDependencies) {
         preview,
         version: change.version + 1,
       };
-      await deps.changes.replace(revised, change.version);
+      // Only while still pending: an apply that took the change meanwhile keeps it.
+      await deps.changes.replace(revised, change.version, (s) => s.status === "pending");
       return revised;
     },
 
