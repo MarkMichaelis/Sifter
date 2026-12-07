@@ -104,7 +104,8 @@ export function readCommandOptions(commandText: string, options: ReadOptions = {
   // isn't a question, so "don't include the inbox", "skip the inbox too" and "do the inbox?" never do. Line breaks and
   // ellipses are read as spaces, since mail is wrapped and an ellipsis doesn't end the thought; a blank line ends a
   // clause with its own verb (a sign-off often follows it), but not a sentence, so a negation before it still counts.
-  const sentencesForInbox = (text.replace(/\.{2,}|…/g, " ").replace(/\n[^\S\n]*\n\s*/g, " ¶ ").replace(/\s+/g, " ").match(/[^.!?;]+[.!?;]*/g) ?? [])
+  // A typed "¶" is dropped first, so the marker never comes in long runs (which would make the trims slow).
+  const sentencesForInbox = (text.replace(/[.…]{2,}|…|¶/g, " ").replace(/\n[^\S\n]*\n\s*/g, " ¶ ").replace(/\s+/g, " ").match(/[^.!?;]+[.!?;]*/g) ?? [])
     .map((sentence) => sentence.replace(/^[\s¶]+|[\s¶]+$/g, ""))
     // A sentence that speaks of the inbox twice ("leave the inbox and existing mail too") is about something else as well.
     .filter((sentence) => !sentence.endsWith("?") && !NEGATION.test(sentence) && (sentence.match(INBOX_WORDS) ?? []).length === 1)
