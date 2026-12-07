@@ -966,6 +966,18 @@ describe("respondToCommand", () => {
     expect(t.requests[4]?.earlier?.map((e) => e.command)).toEqual(["Delete a rule."]);
   });
 
+  it("plans taking a sender out of a group when an answer asks for that, and always previews it", async () => {
+    const member = { kind: "address" as const, value: "billing@acme.example" };
+    const t = setup([{ intent: "unclear", question: "Out of which group?" }, { intent: "remove_from_group", group: "Auto-archive", member }]);
+    await t.rules.putGroup(ctx.account, { name: "Auto-archive", actions: { skipInbox: true }, members: [member], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] });
+    const asked = await t.run(t.command("Take this sender out of its group.\n\nOn Mon, Acme wrote:\n> x\n"));
+    const answer = await t.run(t.command("Auto-archive. Confirm", { inReplyTo: await t.messageIdOf(sentIdOf(asked)) }));
+    expect(answer.kind).toBe("previewed");
+    expect(t.mail.sent.at(-1)?.text).toMatch(/This takes billing@acme\.example out of the group "Auto-archive"/);
+    expect(t.requests[1]?.earlier?.map((e) => e.command)).toEqual(["Take this sender out of its group."]);
+    expect(t.applied).toEqual([]);
+  });
+
   it("reads an answer to a question about a pending change with the revise command and the question, and still revises", async () => {
     const revised: Interpretation = { intent: "revise", rule: { ...createRule.rule, actions: { addLabels: ["Bills"] } } } as Interpretation;
     const t = setup([createRule, { intent: "unclear", question: "Which label instead?" }, revised]);
