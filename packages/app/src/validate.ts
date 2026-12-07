@@ -1,3 +1,4 @@
+import { getPublicSuffix } from "tldts";
 import {
   canonicalAddress,
   enforcementFor,
@@ -44,7 +45,7 @@ const RECIPIENT_HEADERS = new Set([
 const ORIGINAL_SENDER_HEADERS = new Set(["x-original-from", "x-original-sender", "sender"]);
 /** Second-level labels under a country code that are public suffixes (co.uk, com.au and the like). */
 const PUBLIC_SECOND_LEVEL = new Set(["co", "com", "org", "net", "ac", "gov", "edu", "ne", "or", "go", "gv", "mil", "ltd", "plc", "me", "sch", "nhs", "nom", "police"]);
-/** Other public suffixes, where anyone can have a name of their own (from the Public Suffix List). */
+/** Other public suffixes, where anyone can have a name of their own (also on the Public Suffix List, checked as well). */
 const PUBLIC_SUFFIXES = new Set([
   "uk.com", "us.com", "eu.com", "gb.net", "uk.net", "jpn.com", "za.com",
   "github.io", "gitlab.io", "herokuapp.com", "netlify.app", "vercel.app", "pages.dev", "web.app",
@@ -290,9 +291,15 @@ interface Owned {
   parts: Set<string>;
 }
 
+/**
+ * A domain where anyone can have a name of their own: on the Public Suffix
+ * List (its private section too, such as github.io), or on the hand-kept
+ * lists, which stay so a list update can never drop one (decision 59).
+ */
 function isPublicSuffix(domain: string): boolean {
   const labels = domain.split(".");
-  return PUBLIC_SUFFIXES.has(domain) || (labels.length === 2 && labels[1]!.length === 2 && PUBLIC_SECOND_LEVEL.has(labels[0]!));
+  if (PUBLIC_SUFFIXES.has(domain) || (labels.length === 2 && labels[1]!.length === 2 && PUBLIC_SECOND_LEVEL.has(labels[0]!))) return true;
+  return getPublicSuffix(domain, { allowPrivateDomains: true }) === domain;
 }
 
 /** A header value with brackets, a leading wildcard and a trailing dot taken off, to tell whether it names an address. */
