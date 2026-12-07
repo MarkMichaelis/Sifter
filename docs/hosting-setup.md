@@ -15,6 +15,7 @@ Nothing here is tied to particular domains: the accounts Sifter manages are conf
 | Workload Identity Federation pool `github` | Lets only workflows running on the `main` branch of this GitHub repository (pinned by its numeric ID) act as `sifter-deploy`, without a stored key. |
 | Artifact Registry repository `sifter` | Holds the service's container images. Keeps the 10 newest and deletes images older than 30 days. |
 | Pub/Sub topic `sifter-gmail` and push subscription `sifter-gmail-push` | Gmail publishes new-mail notifications to the topic; the subscription delivers them to the service within seconds. Failed deliveries are retried with back-off for up to a day. |
+| Firestore database `(default)` (Native mode) | Holds each mailbox's history cursor and which messages are being or have been handled, shared by every instance of the service. `sifter-runtime` can read and write it. Records of handled messages are deleted automatically after 30 days. |
 | Cloud Scheduler job `sifter-daily` | Calls the service once a day to renew each mailbox's Gmail watch (watches expire after 7 days) and catch up on anything missed. Retried up to 5 times if it fails. |
 
 At personal volume all of this stays within Google Cloud's free tiers. A billing account must still be linked, so setting a small budget alert is a good idea.
