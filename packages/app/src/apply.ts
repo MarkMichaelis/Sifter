@@ -47,7 +47,8 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
   if (ownIds.size && !stored.progress?.commitStarted) {
     // A leftover filter another rule or group has adopted since is theirs now, so this change must not count it as its own.
     // (Once recording has started, the records naming these filters may be this change's own, so they are left as they are.)
-    const inUse = await filterIdsInUse(deps, ctx).catch(() => new Set<string>());
+    // Not checkable means not taken: a retry checks again, rather than risk claiming another rule's filter.
+    const inUse = await filterIdsInUse(deps, ctx);
     for (const id of inUse) ownIds.delete(id);
   }
   let change: Change = {
