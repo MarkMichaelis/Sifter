@@ -1,0 +1,90 @@
+import { groupMembers, rebuildGroup, sameMember, type ApplyDependencies } from "./apply.js";
+import type { LogEntry, StoredGroup } from "./ruleStore.js";
+import type { ApplyResult, CallerContext, Change, PlannedFilter, RuleInput } from "./types.js";
+
+export interface Removed {
+  /** Filters deleted, or handed over to another rule or group that adopted them. */
+  filterIds: string[];
+  /** The group the rule's senders left, when it had joined one. */
+  group?: string;
+}
+
+/**
+ * Removes a rule (spec: undo, and delete): a rule of its own loses the
+ * filters Sifter created for it and then its record. A rule that joined a
+ * group as senders takes out the senders it names that no other rule in the
+ * group still names, and the group's filters are rebuilt; the old filters are
+ * deleted before this returns. A filter another rule or group adopted is
+ * handed over to it, not deleted. Safe to repeat: the record is read as it
+ * is now, and `fallback` (what applying it did) is used once it is gone.
+ */
+export async function removeRule(
+  deps: ApplyDependencies,
+  ctx: CallerContext,
+  ruleId: string,
+  rule: RuleInput,
+  fallback: ApplyResult | undefined,
+  createFilter: (filter: PlannedFilter) => Promise<{ id: string; existed: boolean }>,
+): Promise<Removed> {
+  const record = await deps.rules.getRule(ctx.account, ruleId);
+  const others = (await deps.rules.listRules(ctx.account)).filter((r) => r.id !== ruleId);
+  const groups = await deps.rules.listGroups(ctx.account);
+  const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+  /** Deletes a filter, unless another rule or group adopted it: then it becomes theirs. */
+  const removeFilter = async (id: string, rebuilding?: string) => {
+    const r = others.findIndex((x) => x.filterIds.includes(id));
+    if (r >= 0) {
+      others[r] = { ...others[r]!, adoptedFilterIds: others[r]!.adoptedFilterIds.filter((x) => x !== id) };
+      await deps.rules.putRule(ctx.account, others[r]!);
+      return;
+    }
+    const g = groups.findIndex((x) => !(rebuilding && sameName(x.name, rebuilding)) && x.filterIds.includes(id));
+    if (g >= 0) {
+      groups[g] = { ...groups[g]!, adoptedFilterIds: groups[g]!.adoptedFilterIds.filter((x) => x !== id) };
+      await deps.rules.putGroup(ctx.account, groups[g]!);
+      return;
+    }
+    await deps.mail.deleteFilter(id);
+  };
+
+  const joined = record ? (record.group && record.filterIds.length === 0 ? record.group : undefined) : fallback?.group;
+  let removed: Removed = { filterIds: [] };
+  if (joined) {
+    const group = groups.find((g) => sameName(g.name, joined));
+    if (group) {
+      const stillNamed = others.filter((r) => r.group && sameName(r.group, group.name)).flatMap((r) => groupMembers(r.criteria) ?? []);
+      const leaving = (groupMembers(record?.criteria ?? rule.criteria) ?? []).filter((m) => !stillNamed.some((s) => sameMember(s, m)));
+      const rebuilt: StoredGroup = await rebuildGroup(group, group.members.filter((m) => !leaving.some((l) => sameMember(l, m))), createFilter);
+      await deps.rules.putGroup(ctx.account, rebuilt);
+      // The old filters still match the senders taken out, so they go before the removal counts as done.
+      for (const id of rebuilt.staleFilterIds) await removeFilter(id, group.name);
+      await deps.rules.putGroup(ctx.account, { ...rebuilt, staleFilterIds: [] });
+      removed = { filterIds: rebuilt.staleFilterIds, group: group.name };
+    } else {
+      removed = { filterIds: [], group: joined };
+    }
+  } else {
+    // The record as it is now: a filter handed over to it since the apply is its own.
+    const own = record ?? fallback;
+    removed = { filterIds: (own?.filterIds ?? []).filter((id) => !own?.adoptedFilterIds.includes(id)) };
+    for (const id of removed.filterIds) await removeFilter(id);
+  }
+  await deps.rules.deleteRule(ctx.account, ruleId);
+  return removed;
+}
+
+/** The log row for a rule removed by a change (an undo of the change that created it, or a delete). */
+export function removalEntry(change: Change, ruleId: string, time: number, filterIds: string[]): LogEntry {
+  return {
+    time,
+    changeId: change.id,
+    action: "removed",
+    ruleId,
+    name: change.rule.name,
+    ...(change.rule.group ? { group: change.rule.group } : {}),
+    criteria: change.rule.criteria,
+    actions: change.rule.actions,
+    filterIds,
+  };
+}

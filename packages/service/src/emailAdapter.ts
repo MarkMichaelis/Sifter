@@ -80,6 +80,7 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
   if (interpretation.intent === "unclear") return reply(deps, command, "asked", clean(interpretation.question, 500));
   if (interpretation.intent === "undo") return reply(deps, command, "not-available", UNDO_HOW);
   if (interpretation.intent === "list") return list(deps, ctx, command, interpretation.group, interpretation.target);
+  if (interpretation.intent === "delete") return planDelete(deps, ctx, command, interpretation.target);
   if (interpretation.intent !== "create" && interpretation.intent !== "revise") {
     return reply(deps, command, "not-available", notAvailable(interpretation.intent));
   }
@@ -123,6 +124,10 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
         ? "The message you answered wasn't a preview, so nothing was applied. Here is the preview to answer."
         : "The rule has changed since the preview you answered, so nothing was applied. Here is the current preview.";
     return preview(deps, command, change, why);
+  }
+  if (change.kind === "delete" && change.status === "pending") {
+    // A delete is only confirmed or left; anything to change goes in a new command.
+    return reply(deps, command, "not-available", 'Reply "yes" to delete the rule, or send a new command for anything else. Nothing was changed.', change.id);
   }
   if (change.status !== "pending") {
     return reply(deps, command, "not-pending", 'That rule was already applied, so it can\'t be revised here. Send a new command to change it, or reply just "undo" to reverse it.');
@@ -308,7 +313,12 @@ export function renderPreview(change: Change): string {
   const { preview } = change;
   const count = `${preview.total} message${preview.total === 1 ? "" : "s"}`;
   const samples = preview.samples.length ? `, for example: ${preview.samples.map((s) => `'${clean(s, 80)}'`).join(", ")}` : "";
-  const lines = [
+  const lines = change.kind === "delete" ? [
+    `This deletes the rule "${clean(change.rule.name)}": \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}${change.rule.group ? ` (in the group "${clean(change.rule.group, 80)}")` : ""}.`,
+    `It matches ${count} now${samples}. Messages it already sorted stay where they are.`,
+    "",
+    'Reply "yes" to delete it.',
+  ] : [
     `This matches ${count}${samples}.`,
     `Filter: \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}.`,
     `Rule name (the AI's wording): ${clean(change.rule.name)}`,
@@ -336,6 +346,32 @@ export function renderPreview(change: Change): string {
     }
   }
   return lines.join("\n");
+}
+
+/**
+ * A delete names its rule in words, so the words must pick out one rule: its
+ * exact name, or the only rule they match. Otherwise Sifter asks, and nothing
+ * is planned (decision 34).
+ */
+async function planDelete(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, target: string): Promise<CommandOutcome> {
+  const all = await deps.app.listRules(ctx);
+  const exact = all.filter((r) => r.name.trim().toLowerCase() === target.trim().toLowerCase());
+  const matches = exact.length ? exact : await deps.app.listRules(ctx, target);
+  if (!matches.length) return reply(deps, command, "refused", `No rule matches "${clean(target, 80)}", so nothing was deleted. Send "list my rules" to see them.`);
+  if (matches.length > 1) {
+    const names = matches.slice(0, 10).map((r) => `"${clean(r.name)}"`).join(", ");
+    const more = matches.length > 10 ? `, and ${matches.length - 10} more` : "";
+    return reply(deps, command, "asked", `${matches.length} rules match "${clean(target, 80)}": ${names}${more}. Send the command again with the full name of the one to delete.`);
+  }
+  let change: Change;
+  try {
+    change = await deps.app.planDelete(ctx, matches[0]!.id, { changeId: command.messageId });
+  } catch (error) {
+    if (error instanceof PlanError) return reply(deps, command, "refused", error.message);
+    throw error;
+  }
+  if (command.options.applyWithoutPreview) return applyAndConfirm(deps, ctx, command, change);
+  return preview(deps, command, change);
 }
 
 /** At most this many rules, or group senders, in one list reply. */
@@ -402,6 +438,9 @@ function describeRule(rule: StoredRule): string {
 /** The reply to an undo. */
 export function renderUndone(change: Change): string {
   const result = change.result;
+  if (change.kind === "delete") {
+    return `Restored "${clean(change.rule.name)}": \`${clean(change.preview.query, 1300)}\` → ${describeActions(change.rule.actions)}${change.rule.group ? `, in the group "${clean(change.rule.group, 80)}"` : ""}.`;
+  }
   const name = `Undid "${clean(change.rule.name)}"`;
   const sorted = "Messages it already sorted stay where they are.";
   if (result?.group) {
@@ -415,6 +454,12 @@ export function renderUndone(change: Change): string {
 export function renderApplied(change: Change): string {
   const result = change.result;
   const filters = result?.filterIds.length ?? 0;
+  if (change.kind === "delete") {
+    const what = result?.group
+      ? `its senders are out of the group "${clean(result.group, 80)}", except any another rule still names.`
+      : `${filters} Gmail filter${filters === 1 ? "" : "s"} removed. Filters that existed before Sifter, or that another rule also uses, stay.`;
+    return [`Deleted "${clean(change.rule.name)}": ${what}`, "Messages it already sorted stay where they are.", 'Reply "undo" to bring it back.'].join("\n");
+  }
   const lines = [
     `Applied "${clean(change.rule.name)}": \`${clean(change.preview.query, 1300)}\` → ${describeActions(change.rule.actions)}.`,
     result?.group

@@ -4,6 +4,7 @@ import type { MailProvider } from "@sifter/gmail";
 import { ChangeConflictError, type ChangeStore } from "./changeStore.js";
 import { getIfExists } from "./preview.js";
 import type { LogEntry, RuleStore, StoredGroup, StoredRule } from "./ruleStore.js";
+import { removalEntry, removeRule } from "./remove.js";
 import { ChangeBusyError, ChangeNotPendingError, PlanError, type ApplyResult, type CallerContext, type Change, type PlannedFilter } from "./types.js";
 
 /** At most this many inbox messages are processed when a rule is applied. */
@@ -72,6 +73,19 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
   // An earlier attempt may have started recording before it stopped; then this one only finishes.
   let committing = change.progress?.commitStarted === true;
   try {
+    if (change.kind === "delete") {
+      // Forward only from the first step: a filter deleted can't come back unseen.
+      const target = await deps.rules.getRule(ctx.account, change.ruleId!);
+      if (!target && !committing) throw new PlanError(`The rule "${change.rule.name}" no longer exists, so there is nothing to delete.`);
+      if (!committing) await save({ ...change, progress: { ...change.progress!, commitStarted: true } });
+      committing = true;
+      const removed = await removeRule(deps, ctx, change.ruleId!, change.rule, undefined, createFilter);
+      await deps.rules.logChange(ctx.account, removalEntry(change, change.ruleId!, deps.now(), removed.filterIds));
+      const { progress: _done, ...rest } = change;
+      const applied: Change = { ...rest, status: "applied", result: { filterIds: removed.filterIds, adoptedFilterIds: [], processed: 0, ...(removed.group ? { group: removed.group } : {}) } };
+      await deps.changes.replace(applied, change.version, mine);
+      return applied;
+    }
     const enforced = await enforce(deps, ctx, change, createFilter);
     let processed = 0;
     if (change.processInbox) {
@@ -114,7 +128,7 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
   }
 }
 
-interface Enforced {
+export interface Enforced {
   result: Omit<ApplyResult, "processed">;
   /** Records the rule (and group); runs only once everything in Gmail succeeded. */
   commit(): Promise<void>;
@@ -122,15 +136,17 @@ interface Enforced {
   afterCommit(): Promise<void>;
 }
 
-async function enforce(
+/** Creates the filters for a change's rule, recorded under `ruleId` (the change's own ID, or a deleted rule's being restored). */
+export async function enforce(
   deps: ApplyDependencies,
   ctx: CallerContext,
   change: Change,
   createFilter: (filter: PlannedFilter) => Promise<{ id: string; existed: boolean }>,
+  ruleId: string = change.id,
 ): Promise<Enforced> {
   const { rule } = change;
   const record = (filterIds: string[], adoptedFilterIds: string[]): StoredRule => ({
-    id: change.id,
+    id: ruleId,
     name: rule.name,
     criteria: rule.criteria,
     actions: rule.actions,
@@ -144,7 +160,7 @@ async function enforce(
     time: deps.now(),
     changeId: change.id,
     action: "created",
-    ruleId: change.id,
+    ruleId,
     name: rule.name,
     ...(rule.group ? { group: rule.group } : {}),
     criteria: rule.criteria,

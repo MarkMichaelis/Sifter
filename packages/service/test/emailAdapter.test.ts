@@ -381,6 +381,51 @@ describe("respondToCommand", () => {
     expect(t.mail.sent.at(-1)!.text).toMatch(/There is no group named "Nope"/);
   });
 
+  it("previews deleting a rule named in a new email, deletes it on yes, and brings it back on undo", async () => {
+    const t = setup([createRule, { intent: "delete", target: "acme billing" }]);
+    const preview = sentIdOf(await t.run(t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n")));
+    await t.run(t.command("yes", { inReplyTo: await t.messageIdOf(preview) }));
+    expect(t.mail.filters.size).toBe(1);
+
+    const deletePreview = await t.run(t.command("Delete the Acme billing rule."));
+    expect(deletePreview.kind).toBe("previewed");
+    expect(t.mail.sent.at(-1)?.text).toMatch(/This deletes the rule "Acme billing"/);
+    expect(t.mail.sent.at(-1)?.text).toMatch(/Reply "yes" to delete it/);
+    expect(t.mail.filters.size).toBe(1);
+
+    const notYet = await t.run(t.command("also the other one", { inReplyTo: await t.messageIdOf(sentIdOf(deletePreview)) }));
+    expect(notYet.kind).toBe("not-available");
+    expect(t.mail.filters.size).toBe(1);
+
+    const deleted = sentIdOf(await t.run(t.command("yes", { inReplyTo: await t.messageIdOf(sentIdOf(deletePreview)) })));
+    expect(t.mail.sent.at(-1)?.text).toMatch(/Deleted "Acme billing": 1 Gmail filter removed/);
+    expect(t.mail.filters.size).toBe(0);
+
+    await t.run(t.command("undo", { inReplyTo: await t.messageIdOf(deleted) }));
+    expect(t.mail.sent.at(-1)?.text).toMatch(/Restored "Acme billing"/);
+    expect(t.mail.filters.size).toBe(1);
+  });
+
+  it("asks which rule when several match, and says when none does, changing nothing", async () => {
+    const other: Interpretation = { intent: "create", rule: { name: "Acme deals", criteria: { from: ["deals@acme.example"] }, actions: { skipInbox: true } } };
+    const t = setup([createRule, other, { intent: "delete", target: "acme" }, { intent: "delete", target: "zebra" }]);
+    await t.run(t.command("Label these Receipts. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n"));
+    await t.run(t.command("Archive Acme deals. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n"));
+    expect((await t.run(t.command("Delete the acme rule."))).kind).toBe("asked");
+    expect(t.mail.sent.at(-1)?.text).toMatch(/2 rules match "acme": "Acme billing", "Acme deals"/);
+    expect((await t.run(t.command("Delete the zebra rule."))).kind).toBe("refused");
+    expect(t.mail.sent.at(-1)?.text).toMatch(/No rule matches "zebra"/);
+    expect(t.mail.filters.size).toBe(2);
+  });
+
+  it("deletes at once when the command says confirm", async () => {
+    const t = setup([createRule, { intent: "delete", target: "Acme billing" }]);
+    await t.run(t.command("Label these Receipts. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n"));
+    const fresh = t.command("Delete the Acme billing rule. Confirm.", { headers: { "In-Reply-To": "", Subject: "Sifter" } });
+    expect((await t.run(fresh)).kind).toBe("applied");
+    expect(t.mail.filters.size).toBe(0);
+  });
+
   it("answers only once: a repeated notification for an answered command sends nothing", async () => {
     const t = setup([createRule]);
     const id = t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");
