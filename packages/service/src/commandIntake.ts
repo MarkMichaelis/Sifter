@@ -113,6 +113,9 @@ export type IntakeResult =
   /** Sent from this mailbox to a +sift or +sifter address on an address the configuration doesn't list. */
   | { kind: "ignored"; reason: "unlisted-alias"; address: string };
 
+/** How many unlisted aliases an instance logs at most, so the log can't be flooded. */
+const MAX_LOGGED_ALIASES = 100;
+
 /** For an address with a +sift or +sifter tag, the address without it (lower case); otherwise undefined. */
 function untagged(address: string): string | undefined {
   const lower = address.trim().toLowerCase();
@@ -164,7 +167,9 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
   if (!sentByOwner(meta, owner)) return { kind: "ignored", reason: "not-sent-by-owner" };
   // A read receipt (a disposition notification) answering one of Sifter's replies is never a command.
   const contentType = firstHeader(headers, "Content-Type") ?? "";
-  if (/multipart\/report/i.test(contentType) && /disposition-notification/i.test(contentType)) return { kind: "ignored", reason: "receipt" };
+  if (/^\s*multipart\/report\s*;/i.test(contentType) && /;\s*report-type\s*=\s*"?disposition-notification"?\s*(;|$)/i.test(contentType)) {
+    return { kind: "ignored", reason: "receipt" };
+  }
 
   let full: MailMessage;
   try {
@@ -295,7 +300,7 @@ async function ownWordsOnly(
   // local part, a trailing dot) can't hide the command address.
   const pointsAtCommand = [...full.headers, ...original.headers]
     // A mailto: URL may percent-encode the address (user%2Bsift%40...), so the decoded form is checked too.
-    .flatMap((h) => [h, { ...h, value: percentDecoded(h.value) }])
+    .flatMap((h) => [h, { ...h, value: percentDecoded(h.value) }, { ...h, value: asciiDecoded(h.value) }])
     .some(
       ({ value }) =>
         parseAddressList(value).some((a) => isCommandAddress(a.address, owner)) ||
@@ -324,7 +329,15 @@ async function ownWordsOnly(
     .some((line) => line.length > 0 && (originalText.includes(line) || addresses.some((a) => line.includes(a))));
 }
 
-/** Decodes %XX escapes, leaving any that aren't valid UTF-8 as they are. */
+/**
+ * Decodes only the ASCII %XX escapes, one by one, so an invalid byte beside
+ * them (which a lenient client may drop or replace) can't keep `%2B` hidden.
+ */
+function asciiDecoded(value: string): string {
+  return value.replace(/%([0-7][0-9a-f])/gi, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+}
+
+/** Decodes %XX escapes, leaving any run that isn't valid UTF-8 as it is. */
 function percentDecoded(value: string): string {
   return value.replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
     try {
@@ -401,9 +414,9 @@ export function createCommandHandler(
     if (result.kind === "ignored") {
       if (result.reason === "unlisted-alias") {
         const key = `${account}\u0000${result.address}`;
-        if (!loggedAliases.has(key)) {
+        if (!loggedAliases.has(key) && loggedAliases.size < MAX_LOGGED_ALIASES) {
           loggedAliases.add(key);
-          log("WARNING", "Ignored a command sent to an alias that isn't in the account's configured addresses; add it to use it.", {
+          log("WARNING", "Ignored mail sent to a +sift or +sifter address that isn't one of the account's configured addresses; if it is an alias of yours, add it to use it.", {
             account,
             alias: result.address,
             messageId,
