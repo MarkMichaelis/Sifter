@@ -543,6 +543,67 @@ describe("apply when something fails part way", () => {
     });
   });
 
+  describe("a leftover another rule adopts while this attempt runs", () => {
+    const labelled = { ...receipts, actions: { addLabels: ["Receipts"] } };
+    /** cmd-1 fails once leaving its filter recorded; on its next attempt, another rule adopts that filter just as it is re-created. */
+    async function adoptedMidway(t: ReturnType<typeof setup>) {
+      await t.app.planRule(ctx, labelled, { changeId: "cmd-1", processInbox: true });
+      const applyActions = t.mail.applyActions.bind(t.mail);
+      const deleteFilter = t.mail.deleteFilter.bind(t.mail);
+      t.mail.applyActions = async () => {
+        throw new Error("rate limited");
+      };
+      t.mail.deleteFilter = async () => {
+        throw new Error("rate limited");
+      };
+      await expect(t.app.apply(ctx, "cmd-1", 1)).rejects.toThrow(/rate limited/);
+      t.mail.deleteFilter = deleteFilter;
+      const id = [...t.mail.filters.keys()][0]!;
+      const create = t.mail.createFilter.bind(t.mail);
+      t.mail.createFilter = async (criteria, actions) => {
+        const result = await create(criteria, actions);
+        if (result.id === id) {
+          await t.rules.putRule(ctx.account, { id: "other", name: "Other", enforcement: "gmail", criteria: labelled.criteria, actions: labelled.actions, filterIds: [id], adoptedFilterIds: [id], changeId: "other" });
+        }
+        return result;
+      };
+      return { id, restore: () => (t.mail.applyActions = applyActions) };
+    }
+
+    it("leaves it alone, and stops claiming it, when the attempt then rolls back", async () => {
+      const t = setup();
+      const { id } = await adoptedMidway(t);
+      await expect(t.app.apply(ctx, "cmd-1", 1)).rejects.toThrow(/rate limited/);
+      expect(t.mail.filters.has(id)).toBe(true);
+      expect((await t.changes.get(ctx.account, "cmd-1"))?.progress?.createdFilterIds ?? []).not.toContain(id);
+    });
+
+    it("leaves it alone when a revised version applies without it", async () => {
+      const t = setup();
+      const { id, restore } = await adoptedMidway(t);
+      restore();
+      await t.app.revise(ctx, "cmd-1", { ...receipts, actions: { addLabels: ["Bills"] } });
+      // The revision never re-creates the filter, so adopt it as the apply starts making its own.
+      const create = t.mail.createFilter;
+      t.mail.createFilter = async (criteria, actions) => {
+        await t.rules.putRule(ctx.account, { id: "other", name: "Other", enforcement: "gmail", criteria: labelled.criteria, actions: labelled.actions, filterIds: [id], adoptedFilterIds: [id], changeId: "other" });
+        return create(criteria, actions);
+      };
+      await t.app.apply(ctx, "cmd-1", 2);
+      expect(t.mail.filters.has(id)).toBe(true);
+    });
+
+    it("doesn't take the change when it can't check which of its leftovers others have adopted", async () => {
+      const t = setup();
+      await adoptedMidway(t);
+      t.rules.listRules = async () => {
+        throw new Error("sheet unavailable");
+      };
+      await expect(t.app.apply(ctx, "cmd-1", 1)).rejects.toThrow(/sheet unavailable/);
+      expect((await t.changes.get(ctx.account, "cmd-1"))?.status).toBe("pending");
+    });
+  });
+
   it("reports busy when the attempt that won the race has already put the change back to pending", async () => {
     const t = setup();
     await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: false });
@@ -551,7 +612,7 @@ describe("apply when something fails part way", () => {
     t.changes.replace = async (change, version, guard) => {
       if (!raced) {
         raced = true;
-        // The winner took it, failed and rolled back between this attempt's take and its second look.
+        // The take loses (as if the winner took it); the second look finds it pending, as after the winner rolled back.
         throw new ChangeConflictError(change.id);
       }
       return replace(change, version, guard);
