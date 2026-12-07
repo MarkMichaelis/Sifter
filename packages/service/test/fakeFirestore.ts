@@ -1,6 +1,6 @@
 /**
- * A fake of the parts of the Firestore REST API (v1) the processing store
- * uses: beginTransaction, batchGet in a transaction, commit and rollback.
+ * A fake of the parts of the Firestore REST API (v1) the Firestore stores
+ * use: beginTransaction, batchGet in a transaction, commit and rollback.
  * Transactions are optimistic here: a commit fails with 409 ABORTED when a
  * document it read changed since, as a real contended transaction can.
  */

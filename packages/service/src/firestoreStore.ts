@@ -86,23 +86,31 @@ abstract class FirestoreDocuments {
    * commits them, or rolls back when there are none. A commit that loses a
    * race (409 ABORTED) runs the whole transaction again on fresh reads.
    */
-  protected async transaction<T>(names: string[], decide: (docs: (Fields | undefined)[]) => Outcome<T>): Promise<T> {
+  protected async transaction<T>(
+    names: string[],
+    decide: (docs: (Fields | undefined)[], afterUncertainCommit: boolean) => Outcome<T>,
+  ): Promise<T> {
     let previous: string | undefined;
+    // Set once a commit failed in a way that may still have applied it (not a 409, which never does).
+    let afterUncertainCommit = false;
     for (let attempt = 1; ; attempt++) {
       let transaction: string | undefined;
+      let committing = false;
       try {
         // A retry names the transaction it replaces, which Firestore uses to keep it fair under contention.
         const options = previous === undefined ? {} : { options: { readWrite: { retryTransaction: previous } } };
         ({ transaction } = await this.call<{ transaction: string }>("beginTransaction", options));
         const docs = await this.batchGet(names, transaction);
-        const { writes, result } = decide(docs);
+        const { writes, result } = decide(docs, afterUncertainCommit);
         if (writes.length === 0) {
           await this.rollback(transaction);
           return result;
         }
+        committing = true;
         await this.call("commit", { writes, transaction });
         return result;
       } catch (error) {
+        if (committing && !(error instanceof FirestoreApiError && error.status === 409)) afterUncertainCommit = true;
         // Release the failed attempt's read locks, or they would hold up the retry until they idle out.
         if (transaction !== undefined) await this.rollback(transaction);
         if (!(error instanceof FirestoreApiError) || !RETRY_STATUSES.has(error.status) || attempt >= MAX_ATTEMPTS) throw error;
@@ -267,7 +275,10 @@ export class FirestoreChangeStore extends FirestoreDocuments implements ChangeSt
 
   async replace(change: Change, expectedVersion: number, guard?: (stored: Change) => boolean): Promise<void> {
     const name = this.changeDoc(change.account, change.id);
-    const ok = await this.transaction([name], ([doc]) => {
+    const json = JSON.stringify(change);
+    const ok = await this.transaction([name], ([doc], afterUncertainCommit) => {
+      // A retry after a commit whose answer was lost finds its own write: that is success, not a conflict.
+      if (afterUncertainCommit && doc?.json?.stringValue === json) return { writes: [], result: true };
       const stored = readChange(doc);
       if (!stored || stored.version !== expectedVersion || (guard && !guard(stored))) return { writes: [], result: false };
       return { writes: [{ update: { name, fields: changeFields(change) } }], result: true };
@@ -291,8 +302,11 @@ function changeFields(change: Change): Fields {
 }
 
 function readChange(doc: Fields | undefined): Change | undefined {
-  const json = doc?.json?.stringValue;
-  return json === undefined ? undefined : (JSON.parse(json) as Change);
+  if (doc === undefined) return undefined;
+  const json = doc.json?.stringValue;
+  // A document that is there but unreadable is never taken as absent, which could overwrite it.
+  if (json === undefined) throw new Error("A stored change has no json field.");
+  return JSON.parse(json) as Change;
 }
 
 function holds(doc: Fields | undefined, token: string): boolean {
