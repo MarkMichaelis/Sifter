@@ -36,7 +36,7 @@ cd Sifter
 pwsh ./infra/Setup-GoogleCloud.ps1 -ProjectId <your-project-id> -GitHubRepository MarkMichaelis/Sifter
 ```
 
-The default region is `us-west1`; add `-Region <region>` to change it. The script is safe to run again.
+The default region is `us-west1`; add `-Region <region>` to change it. The script is safe to run again. On a project set up with its first version, it also takes back the invoker and token grants that version gave the runtime account.
 
 It finishes by printing five GitHub variables, a client ID and a list of scopes. Keep that output for the next steps.
 

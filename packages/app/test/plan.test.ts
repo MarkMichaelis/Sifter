@@ -250,6 +250,8 @@ describe("planRule", () => {
     expect(rule({ filename: "x,from:me" })).toThrow(PlanError);
     expect(rule({ header: { name: "X-Campaign", value: "a,from:me" } })).toThrow(PlanError);
     expect(rule({ to: ["o'brien@shop.example"], filename: "invoice.pdf" })()).toBeTruthy();
+    expect(rule({ filename: "March invoice.pdf" })()).toBeTruthy();
+    for (const filename of ["invoice from:me", "invoice from :me", "a b,c.pdf"]) expect(rule({ filename }), filename).toThrow(PlanError);
   });
 
   it("allows ordinary subjects, apostrophes, joined emoji and list IDs", () => {
