@@ -137,6 +137,10 @@ describe("finding 9: confirm and apply", () => {
       "Will you archive these - not retroactively?", "Do not apply it retroactively, ok?", "Do not make this retroactive?", 'Archive these “from now on only”', "this is not\r\nretroactive",
       // Review round 3: "just" with no object or a pronoun still counts; a word ending in "not" isn't a negation.
       "just apply it to new mail", "just apply to new mail", "just apply this to new mail", "just apply them to new mail", "just apply for new mail", "just apply this on future mail", "Archive mail from Whatnot new mail only",
+      // Review round 4: a request put as a question, a negation in an earlier paragraph, an imperative "do".
+      "Would it be possible to archive these, not retroactively?", "Is it possible to archive these but not retroactively?", "Can this be archived, not retroactively?",
+      "Could these be archived going forward, not retroactively?", "How about archiving these, not retroactively?", "Is it ok to archive these and do not apply it retroactively?",
+      "Process the inbox? Definitely not\n\nNew mail only, thanks", "Do it not retroactively?",
     ]) {
       expect(readCommandOptions(text).newMailOnly, text).toBe(true);
     }

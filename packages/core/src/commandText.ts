@@ -94,7 +94,7 @@ const NEGATION = /\b(no|not|never|without|nothing|none|neither|nor|cannot|except
 const NEW_MAIL = String.raw`(new|future|incoming|upcoming)\s+(mail|e-?mails?|messages?)`;
 const FROM_NOW = String.raw`(from\s+now\s+on|going\s+forwards?|from\s+here\s+on(\s+out)?)`;
 /** Words that negate the phrase after them: "not just new mail", "isnt for new mail only", "rather than just new mail". */
-const NEGATED = String.raw`(\bnot|\bcannot|n't|\b(do|does|did|is|are|was|were|ca|wo|should|would|could|has|have|had|must|ai)nt|\bnever|\bthan|\bnot\s+(really|simply|merely))\s+`;
+const NEGATED = String.raw`(\bnot|\bcannot|n't|\b(do|does|did|is|are|was|were|ca|wo|should|would|could|has|have|had|must|ai)nt|\bnever|\bthan|\bnot\s+(really|simply|merely))([^\S\n]+|[^\S\n]*\n[^\S\n]*)`;
 /** "Only" or "just" that isn't negated. Lookbehinds are checked only at a word start, so they stay fast. */
 const ONLY = String.raw`\b(?<!${NEGATED})(only|just)`;
 /** The end of a clause, so "from now on only archive these" and "just going forward this to you" don't count. A line break counts as an end: reading a wrapped line wrongly leaves the inbox alone, the safe way. */
@@ -117,8 +117,9 @@ const NEW_MAIL_ONLY = [
   new RegExp(String.raw`${ONLY}\s+${FROM_NOW}\b${CLAUSE_END}`),
 ];
 /** A question about the rule. A request put as a question ("could you archive these, not retroactively?") and "do not" still say it. */
-const QUESTION_START = /^\s*((is|are|was|were|does|did|why|how|what)\b|do\b(?!\s+not\b)|(can|could|should|would|will)\b(?!\s+(you|u|we|i)\b))/;
+const QUESTION_START = /^\s*((is|are|was|were|does|did|why|how|what)\b|do\s+(you|we|i|they|these|those|the)\b|(can|could|should|would|will)\b(?!\s+(you|u|we|i)\b))/;
 /** "Not retroactively", read only in a sentence that isn't a question ("is this not retroactive?" asks rather than says). A tag question ("not retroactively, ok?") still says it. */
+const CLAUSE_BREAK = /[,;:()\u2013\u2014]|\s-\s|\b(and|but)\b/;
 const NOT_RETROACTIVE = [
   /\b(?<!\bwhy\s+)(not|non-?|never)\s*retro-?active(ly)?\b/,
   /\b(don'?t|do\s+not)\s+(apply|make)\s+(it\s+|this\s+|that\s+|them\s+)?retro-?active(ly)?\b/,
@@ -143,7 +144,12 @@ export function readCommandOptions(commandText: string, options: ReadOptions = {
     NEW_MAIL_ONLY.some((pattern) => pattern.test(text)) ||
     // A line break is read as a space, since mail is wrapped; a blank line ends a sentence.
     (text.replace(/\n[^\S\n]*\n/g, ".").match(/[^.!?]+[.!?]*/g) ?? []).some(
-      (sentence) => !(sentence.includes("?") && QUESTION_START.test(sentence)) && NOT_RETROACTIVE.some((pattern) => pattern.test(sentence)),
+      (sentence) => NOT_RETROACTIVE.some((pattern) => {
+        const match = pattern.exec(sentence);
+        // A question only when nothing breaks the clause before the phrase: "is this not retroactive?" asks, but
+        // "would it be possible to archive these, not retroactively?" says it.
+        return match !== null && !(sentence.includes("?") && QUESTION_START.test(sentence) && !CLAUSE_BREAK.test(sentence.slice(0, match.index)));
+      }),
     );
   // Only a clause that is nothing but the request counts ("and do the inbox too"), in a sentence with no negation that
   // isn't a question, so "don't include the inbox", "skip the inbox too" and "do the inbox?" never do. Line breaks and
