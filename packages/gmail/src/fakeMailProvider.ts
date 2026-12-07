@@ -171,6 +171,8 @@ export class FakeMailProvider implements MailProvider {
   async createFilter(criteria: Criteria, actions: Actions): Promise<{ id: string; existed: boolean }> {
     const filter = { criteria: Criteria.parse(criteria), actions: Actions.parse(actions) };
     assertFilterLabels(filter.actions);
+    // Like Gmail, a filter's labels exist once it does.
+    for (const name of filter.actions.addLabels ?? []) this.labelId(name);
     // Like Gmail, an identical filter isn't created twice.
     for (const [id, existing] of this.filters) {
       if (JSON.stringify(existing) === JSON.stringify(filter)) return { id, existed: true };
