@@ -6,9 +6,10 @@ import {
   toGmailSearchQuery,
   type Actions,
 } from "@sifter/core";
-import type { MailProvider } from "@sifter/gmail";
+import type { MailMessage, MailProvider } from "@sifter/gmail";
 import { AiOutputError, type AiClient, type RepliedToSummary } from "@sifter/ai";
 import { ChangeConflictError, ChangeNotPendingError, PlanError, type App, type CallerContext, type Change } from "@sifter/app";
+import { cleanUpAfterApply, ERROR_LABEL, SIFTER_KIND_HEADER } from "./cleanup.js";
 import { SIFTER_CHANGE_HEADER, SIFTER_COMMAND_HEADER, SIFTER_PREVIEW_HEADER, type Command, type OwnerConfig } from "./commandIntake.js";
 
 export interface EmailAdapterDeps {
@@ -20,7 +21,7 @@ export interface EmailAdapterDeps {
 
 export type CommandOutcome =
   | { kind: "already-answered" }
-  | { kind: "previewed" | "applied" | "rephrase" | "refused" | "asked" | "not-available" | "not-pending"; sentId: string };
+  | { kind: "previewed" | "applied" | "rephrase" | "refused" | "asked" | "not-available" | "not-pending" | "failed"; sentId: string };
 
 /** A reply to Sifter's preview that just says yes. */
 const YES = /^(yes|yep|yeah|ok|okay|sure|apply( it)?|confirm(ed)?|go ahead|do it)( please)?[.!]*$/i;
@@ -32,7 +33,11 @@ const YES = /^(yes|yep|yeah|ok|okay|sure|apply( it)?|confirm(ed)?|go ahead|do it
  * says a standalone "confirm" in the owner's own words.
  */
 export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContext, command: Command): Promise<CommandOutcome> {
-  if (await alreadyAnswered(deps.mail, command)) return { kind: "already-answered" };
+  const answered = await alreadyAnswered(deps.mail, command);
+  if (answered) {
+    await finishAnswered(deps, command, answered);
+    return { kind: "already-answered" };
+  }
 
   const changeId = command.repliedTo?.isSifterReply ? command.repliedTo.sifterChangeId : undefined;
   if (changeId) return answerPreview(deps, ctx, command, changeId);
@@ -125,18 +130,53 @@ async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comma
     if (error instanceof ChangeNotPendingError || error instanceof ChangeConflictError) {
       return reply(deps, command, "not-pending", "That change can't be applied any more (it expired or changed). Send the command again for a new preview.", change.id);
     }
+    if (isPermanent(error)) {
+      // The command stays where it is, labelled, and the reply says why (spec: When something goes wrong).
+      await deps.mail.applyActions([command.messageId], { addLabels: [ERROR_LABEL] });
+      const reason = clean(error instanceof Error ? error.message : String(error), 300);
+      return reply(deps, command, "failed", `Sifter couldn't apply this, and changed nothing: ${reason}`, change.id);
+    }
     throw error;
   }
   const summary = renderApplied(applied);
   // Applied without a preview: the confirmation goes straight to Trash (spec step 6, decision 5).
-  const silent = command.options.applyWithoutPreview && !command.repliedTo?.isSifterReply;
-  return reply(deps, command, "applied", summary, change.id, undefined, { silent });
+  const outcome = await reply(deps, command, "applied", summary, change.id, undefined, { silent: isSilent(command) });
+  // Step 8: the change's commands and Sifter's earlier replies go to Trash.
+  await cleanUpAfterApply(deps.mail, deps.owner, command.threadId, change.id, command.messageId);
+  return outcome;
 }
 
 /** Step 6: the command's thread already holds Sifter's reply to it. */
-async function alreadyAnswered(mail: MailProvider, command: Command): Promise<boolean> {
-  const thread = await mail.getThread(command.threadId, [SIFTER_COMMAND_HEADER]);
-  return thread.some((m) => firstHeader(headersFromList(m.headers), SIFTER_COMMAND_HEADER)?.trim() === command.messageId);
+async function alreadyAnswered(mail: MailProvider, command: Command): Promise<MailMessage | undefined> {
+  const thread = await mail.getThread(command.threadId, [SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_KIND_HEADER]);
+  return thread.find((m) => firstHeader(headersFromList(m.headers), SIFTER_COMMAND_HEADER)?.trim() === command.messageId);
+}
+
+/**
+ * Does what normally follows a reply already sent (step 6): the reply's own
+ * label step if it didn't happen, and the clean-up after a confirmation.
+ */
+async function finishAnswered(deps: EmailAdapterDeps, command: Command, answer: MailMessage): Promise<void> {
+  const headers = headersFromList(answer.headers);
+  const kind = firstHeader(headers, SIFTER_KIND_HEADER)?.trim();
+  const silent = kind === "applied" && isSilent(command);
+  if (!answer.labelIds.includes("INBOX") && !answer.labelIds.includes("TRASH")) {
+    if (silent) await deps.mail.trash([answer.id]);
+    else await deps.mail.showInInbox([answer.id]);
+  }
+  const changeId = firstHeader(headers, SIFTER_CHANGE_HEADER)?.trim();
+  if (kind === "applied" && changeId) await cleanUpAfterApply(deps.mail, deps.owner, command.threadId, changeId, command.messageId);
+}
+
+/** Applied without a preview: the confirmation goes straight to Trash (decision 5). */
+function isSilent(command: Command): boolean {
+  return command.options.applyWithoutPreview && !command.repliedTo?.isSifterReply;
+}
+
+/** A failure that will fail the same way again, so it is recorded rather than retried. */
+function isPermanent(error: unknown): boolean {
+  const status = (error as { status?: unknown })?.status;
+  return typeof status === "number" && [400, 404, 413, 422].includes(status);
 }
 
 /**
@@ -158,6 +198,7 @@ async function reply(
   const headers: Record<string, string> = { [SIFTER_COMMAND_HEADER]: command.messageId };
   if (changeId) headers[SIFTER_CHANGE_HEADER] = changeId;
   if (previewVersion !== undefined) headers[SIFTER_PREVIEW_HEADER] = String(previewVersion);
+  headers[SIFTER_KIND_HEADER] = kind;
   const base = clean(command.subject, 190) || "Sifter";
   const subject = /^re:/i.test(base) ? base : `Re: ${base}`;
   const sent = await deps.mail.send({

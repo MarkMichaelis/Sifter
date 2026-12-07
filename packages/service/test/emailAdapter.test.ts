@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FakeMailProvider } from "@sifter/gmail";
+import { FakeMailProvider, GmailApiError } from "@sifter/gmail";
 import { AiOutputError, type AiClient, type Interpretation, type InterpretRequest } from "@sifter/ai";
 import { createApp, InMemoryChangeStore, InMemoryRuleStore, type CallerContext, type Change } from "@sifter/app";
 import { readCommand, type OwnerConfig } from "../src/commandIntake.js";
@@ -135,6 +135,65 @@ describe("respondToCommand", () => {
     const yes = t.command("yes", { inReplyTo: await t.messageIdOf(sentIdOf(p2)) });
     await t.run(yes);
     expect(t.applied).toEqual([{ id: first, version: 2 }]);
+  });
+
+  it("after a yes, trashes the commands and Sifter's earlier replies one by one, keeping the newsletter and the confirmation", async () => {
+    const t = setup([createRule]);
+    const first = t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");
+    const preview = sentIdOf(await t.run(first));
+    const yes = t.command("yes", { inReplyTo: await t.messageIdOf(preview) });
+    const confirmation = sentIdOf(await t.run(yes));
+    const trashed = async (id: string) => (await t.mail.getMessage(id)).labelIds.includes("TRASH");
+    expect(await trashed(first)).toBe(true);
+    expect(await trashed(preview)).toBe(true);
+    expect(await trashed(yes)).toBe(true);
+    expect(await trashed(t.newsletter)).toBe(false);
+    expect(await trashed(confirmation)).toBe(false);
+    expect((await t.mail.getMessage(confirmation)).labelIds).toEqual(expect.arrayContaining(["INBOX", "UNREAD"]));
+  });
+
+  it("after a standalone confirm, trashes the command and the confirmation, keeping the newsletter", async () => {
+    const t = setup([createRule]);
+    const id = t.command("Label these Receipts. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n");
+    const confirmation = sentIdOf(await t.run(id));
+    expect((await t.mail.getMessage(id)).labelIds).toContain("TRASH");
+    expect((await t.mail.getMessage(confirmation)).labelIds).toContain("TRASH");
+    expect((await t.mail.getMessage(t.newsletter)).labelIds).not.toContain("TRASH");
+  });
+
+  it("finishes the clean-up on a repeated notification when it failed the first time", async () => {
+    const t = setup([createRule]);
+    const id = t.command("Label these Receipts. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n");
+    const trash = t.mail.trash.bind(t.mail);
+    t.mail.trash = async () => {
+      throw new Error("Gmail is down");
+    };
+    await expect(t.run(id)).rejects.toThrow(/Gmail is down/);
+    t.mail.trash = trash;
+    expect((await t.run(id)).kind).toBe("already-answered");
+    expect((await t.mail.getMessage(id)).labelIds).toContain("TRASH");
+    expect(t.mail.sent.filter((m) => m.text.includes("Applied"))).toHaveLength(1);
+  });
+
+  it("labels the command _sift/error and explains when applying fails for good, and retries anything else", async () => {
+    const t = setup([createRule, createRule]);
+    const createFilter = t.mail.createFilter.bind(t.mail);
+    t.mail.createFilter = async () => {
+      throw new GmailApiError(400, "filters.create", "Invalid filter");
+    };
+    const id = t.command("Label these Receipts. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n");
+    const outcome = await t.run(id);
+    expect(outcome.kind).toBe("failed");
+    expect((await t.mail.getMessage(id)).labelIds).toContain(t.mail.labelId("_sift/error"));
+    expect(t.mail.sent.at(-1)?.text).toMatch(/Invalid filter/);
+    expect(t.mail.filters.size).toBe(0);
+
+    t.mail.createFilter = async () => {
+      throw new GmailApiError(503, "filters.create", "Backend error");
+    };
+    const other = t.command("Label these Receipts. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n");
+    await expect(t.run(other)).rejects.toThrow(/Backend error/);
+    t.mail.createFilter = createFilter;
   });
 
   it("answers only once: a repeated notification for an answered command sends nothing", async () => {

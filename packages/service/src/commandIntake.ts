@@ -209,7 +209,7 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
 }
 
 /** Sent from the mailbox itself: the SENT label, which no one else can set, and one of the owner's addresses in From. */
-function sentByOwner(message: MailMessage, owner: OwnerConfig): boolean {
+export function sentByOwner(message: MailMessage, owner: OwnerConfig): boolean {
   const from = parseAddress(firstHeader(headersFromList(message.headers), "From"))?.address;
   const ownAddresses = new Set(owner.addresses.map(canonicalAddress));
   return message.labelIds.includes("SENT") && !!from && ownAddresses.has(canonicalAddress(from));

@@ -1,0 +1,46 @@
+import { firstHeader, headersFromList, type Actions, type Criteria } from "@sifter/core";
+import type { MailProvider } from "@sifter/gmail";
+import { COMMAND_TAGS, SIFTER_CHANGE_HEADER, SIFTER_COMMAND_HEADER, sentByOwner, type OwnerConfig } from "./commandIntake.js";
+
+/** The label the command filter puts on command mail; the push watch covers it, since commands skip the inbox. */
+export const COMMAND_LABEL = "_sift/commands";
+/** The label on a command that failed for good, left where it is with Sifter's reply giving the reason. */
+export const ERROR_LABEL = "_sift/error";
+
+/** The one ordinary filter for the command addresses (spec: How you use it): label, mark read, skip the inbox. */
+export function commandFilter(owner: OwnerConfig): { criteria: Criteria; actions: Actions } {
+  const to = owner.addresses.flatMap((address) => {
+    const lower = address.trim().toLowerCase();
+    const at = lower.lastIndexOf("@");
+    return COMMAND_TAGS.map((tag) => `${lower.slice(0, at)}+${tag}${lower.slice(at)}`);
+  });
+  return { criteria: { to }, actions: { addLabels: [COMMAND_LABEL], skipInbox: true, markRead: true } };
+}
+
+/** Creates the command filter on first run; an identical one already there is used as it is. */
+export async function ensureCommandFilter(mail: MailProvider, owner: OwnerConfig): Promise<string> {
+  const { criteria, actions } = commandFilter(owner);
+  return (await mail.createFilter(criteria, actions)).id;
+}
+
+/**
+ * Step 8 after a change is applied: moves the change's commands and Sifter's
+ * replies about it to Trash, message by message, so the newsletter they were
+ * about stays where it is. Confirmations are kept (a confirmation sent without
+ * a preview is already in Trash). Only messages you sent are touched, since
+ * anyone can add Sifter's headers. Safe to repeat.
+ */
+export async function cleanUpAfterApply(mail: MailProvider, owner: OwnerConfig, threadId: string, changeId: string, commandId: string): Promise<void> {
+  const thread = await mail.getThread(threadId, ["From", SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_KIND_HEADER]);
+  const header = (m: (typeof thread)[number], name: string) => firstHeader(headersFromList(m.headers), name)?.trim();
+  const replies = thread.filter((m) => sentByOwner(m, owner) && header(m, SIFTER_CHANGE_HEADER) === changeId && header(m, SIFTER_COMMAND_HEADER));
+  const commands = new Set([changeId, commandId, ...replies.map((m) => header(m, SIFTER_COMMAND_HEADER)!)]);
+  const ids = [
+    ...replies.filter((m) => header(m, SIFTER_KIND_HEADER) !== "applied").map((m) => m.id),
+    ...thread.filter((m) => commands.has(m.id) && sentByOwner(m, owner) && !header(m, SIFTER_COMMAND_HEADER)).map((m) => m.id),
+  ].filter((id) => !thread.find((m) => m.id === id)?.labelIds.includes("TRASH"));
+  if (ids.length) await mail.trash(ids);
+}
+
+/** On every Sifter reply: what kind of answer it is, so a repeat knows what followed it. */
+export const SIFTER_KIND_HEADER = "X-Sifter-Kind";
