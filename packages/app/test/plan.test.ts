@@ -326,6 +326,10 @@ describe("planRule", () => {
     await expect(plan({ listId: ["family.example.com"] }, "a")).rejects.toThrow(/group's own/);
     await expect(plan({ from: ["family@example.com"], listId: ["family.example.com"] }, "b")).rejects.toThrow(PlanError);
     await expect(plan({ from: ["news@acme.example"], listId: ["family.example.com"] }, "c")).rejects.toThrow(PlanError);
+    await expect(plan({ from: ["family@example.com"], header: { name: "List-ID", value: "family.example.com" } }, "d")).rejects.toThrow(PlanError);
+    await expect(plan({ from: ["family@example.com"], header: { name: "X-List", value: "family.example.com" } }, "e")).rejects.toThrow(PlanError);
+    await expect(plan({ listId: ["family"] }, "f")).rejects.toThrow(/group's own/);
+    await expect(plan({ listId: ["family.example"] }, "g")).rejects.toThrow(/group's own/);
     // A list ID under your own domain is yours too.
     expect(() =>
       validateRuleInput({ name: "S", criteria: { listId: ["staff.example.com"] }, actions: { skipInbox: true } }, ctx),
