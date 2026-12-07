@@ -162,6 +162,39 @@ describe("applying an approved import plan", () => {
     });
   }
 
+  it("doesn't remove a rule changed after an attempt stopped partway through removing it", async () => {
+    const t = setup();
+    const { dup } = await planned(t);
+    const remove = t.mail.deleteFilter;
+    t.mail.deleteFilter = async () => {
+      throw new Error("Gmail unavailable");
+    };
+    await expect(t.app.applyImport(ctx, "imp-1", [1])).rejects.toThrow(/Gmail unavailable/);
+    t.mail.deleteFilter = remove;
+    const rule = await t.rules.getRule(ctx.account, `import-${dup}`);
+    await t.rules.putRule(ctx.account, { ...rule!, actions: { star: true } });
+    const result = await t.app.applyImport(ctx, "imp-1");
+    expect(result).toMatchObject({ progress: { applied: [], skipped: [{ number: 1, reason: expect.stringMatching(/changed/) }] } });
+    expect(await t.rules.getRule(ctx.account, `import-${dup}`)).toBeDefined();
+    expect(t.mail.existingFilters.has(dup)).toBe(true);
+  });
+
+  it("doesn't take over a different group with the merge's name when resuming", async () => {
+    const t = setup();
+    const { m1 } = await planned(t);
+    const create = t.mail.createFilter;
+    t.mail.createFilter = async () => {
+      throw new Error("Gmail unavailable");
+    };
+    await expect(t.app.applyImport(ctx, "imp-1", [2])).rejects.toThrow(/Gmail unavailable/);
+    t.mail.createFilter = create;
+    await t.rules.putGroup(ctx.account, { name: "Imported: label News", actions: { trash: true }, members: [{ kind: "address", value: "z@nine.example" }], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] });
+    const result = await t.app.applyImport(ctx, "imp-1");
+    expect(result).toMatchObject({ progress: { applied: [], skipped: [{ number: 2, reason: expect.stringMatching(/group/) }] } });
+    expect(await t.rules.getGroup(ctx.account, "Imported: label News")).toMatchObject({ actions: { trash: true }, members: [{ value: "z@nine.example" }] });
+    expect(t.mail.existingFilters.has(m1)).toBe(true);
+  });
+
   it("refuses a plan that expired, was replaced by a newer one, or doesn't exist", async () => {
     const t = setup();
     await planned(t);
