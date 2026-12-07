@@ -2,7 +2,6 @@ import {
   firstHeader,
   headersFromList,
   identifySender,
-  parseListId,
   suggestMatch,
   toGmailSearchQuery,
   type Actions,
@@ -188,10 +187,11 @@ function summarise(command: Command, ctx: CallerContext): RepliedToSummary {
     const value = firstHeader(headers, name);
     if (value) summary[key] = value;
   }
-  const listId = parseListId(firstHeader(headers, "List-ID"));
-  if (listId) summary.listId = listId;
+  // The newsletter's own List-ID only: a group's own List-ID matches everything sent through it.
+  const identity = identifySender(headers, { addresses: ctx.ownerAddresses });
+  if (identity.listId) summary.listId = identity.listId;
   try {
-    summary.suggestedMatch = toGmailSearchQuery(suggestMatch(identifySender(headers, { addresses: ctx.ownerAddresses })).criteria);
+    summary.suggestedMatch = toGmailSearchQuery(suggestMatch(identity).criteria);
   } catch {
     // No identifiable sender: the AI chooses from the headers alone.
   }

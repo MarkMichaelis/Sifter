@@ -28,11 +28,13 @@ const KNOWN_OPERATOR =
   /(?:^|[^A-Za-z])(?:from|to|cc|bcc|subject|list|label|deliveredto|has|is|in|category|filename|larger|smaller|size|after|before|older|newer|older_than|newer_than|rfc822msgid|around|header|replyto|header_name)\s*:/i;
 const ANY_OPERATOR = /[A-Za-z_]:\S/;
 /** A negated term outside a quoted phrase (`-word`, `NOT word`): that is what doesNotHave is for. */
-const NEGATED = /(?:^|[^\p{L}\p{N}])-(?=[\p{L}\p{N}"(])|\bNOT\b/u;
+const NEGATED = /(?:^|[^\p{L}\p{N}])-(?=[^\s-])|\bNOT\b/u;
 /** A real word: two letters or digits in a row. */
 const WORD = /[\p{L}\p{N}]{2}/u;
 const CONTROL = /[\p{Cc}\p{Zl}\p{Zp}\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\ufeff]/u;
 const OPERATOR_HINT = 'put a phrase with a colon in double quotes, or use the rule\'s own fields';
+/** Quoted phrases, kept as an empty `""` so what surrounds them (a minus, a colon) is still seen. */
+const blankQuotes = (text: string) => text.replace(/"[^"]*"/g, '""');
 
 /**
  * Checks a rule against the schema and the sender invariants the schema
@@ -45,20 +47,30 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
   const rule = parsed.data;
   const { criteria } = rule;
 
+  const owners = new Set(ctx.ownerAddresses.map(canonicalAddress));
+  // A group the evidence came through delivers to the owner, configured or not.
+  if (evidence?.via) owners.add(canonicalAddress(evidence.via.address));
+  const ownerDomains = new Set([...owners].map((a) => a.slice(a.lastIndexOf("@") + 1)));
+  const own: Owned = { addresses: owners, domains: ownerDomains };
+
   for (const field of ["subjectWords", "hasWords", "doesNotHave"] as const) {
     const text = criteria[field];
     if (!text) continue;
     if (CONTROL.test(text)) throw new PlanError(`The ${field} words must be on one line, without control characters.`);
-    const unquoted = text.replace(/"[^"]*"/g, " ");
+    const unquoted = blankQuotes(text);
     if (KNOWN_OPERATOR.test(unquoted) || ANY_OPERATOR.test(unquoted)) {
       throw new PlanError(`The ${field} words can't contain a Gmail search operator such as "from:"; ${OPERATOR_HINT}.`);
     }
     if (field !== "doesNotHave" && NEGATED.test(unquoted)) {
-      throw new PlanError(`The ${field} words can't exclude words; use "doesn't have" for that.`);
+      throw new PlanError(`The ${field} words can't exclude words; use "doesn't have" for that, or put a phrase with a dash or NOT in double quotes.`);
     }
   }
   for (const id of criteria.listId ?? []) {
     if (!LIST_ID.test(id)) throw new PlanError(`"${id}" isn't a mailing-list ID.`);
+    // A group stamps its own List-ID (group@domain -> group.domain) on everything sent through it.
+    if (isOwnListId(id.toLowerCase(), own)) {
+      throw new PlanError(`${id} is your group's own list ID, which matches everything sent through the group; use the newsletter's own list ID or name.`);
+    }
   }
   for (const entry of [...(criteria.to ?? []), ...(criteria.cc ?? []), ...(criteria.deliveredTo ?? [])]) {
     if (!ADDRESS.test(entry) && !DOMAIN.test(entry)) throw new PlanError(`"${entry}" isn't a plain address or domain.`);
@@ -69,17 +81,13 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
     }
   }
 
-  const owners = new Set(ctx.ownerAddresses.map(canonicalAddress));
-  // A group the evidence came through delivers to the owner, configured or not.
-  if (evidence?.via) owners.add(canonicalAddress(evidence.via.address));
-  const ownerDomains = new Set([...owners].map((a) => a.slice(a.lastIndexOf("@") + 1)));
 
   const senderHeader = criteria.header && SENDER_HEADERS.has(criteria.header.name.toLowerCase()) ? criteria.header : undefined;
   const from = [...(criteria.from ?? []), ...(senderHeader ? [senderHeader.value] : [])];
   for (const entry of from) {
     if (!ADDRESS.test(entry) && !DOMAIN.test(entry)) throw new PlanError(`"${entry}" isn't a plain sender address or domain.`);
   }
-  const narrowedByContent = hasContentTerm(criteria);
+  const narrowedByContent = hasContentTerm(criteria, own);
 
   const ownAddress = from.some((f) => isAddress(f) && owners.has(canonicalAddress(f)));
   const ownDomain = from.some((f) => !isAddress(f) && ownerDomains.has(f.replace(/^@/, "").toLowerCase()));
@@ -131,15 +139,32 @@ function coveredBy(domain: string, evidence: SenderIdentity | undefined): boolea
   return evidence.signingDomains.some((d) => d.includes(".") && (domain === d || domain.endsWith(`.${d}`)));
 }
 
-function hasContentTerm(criteria: Criteria): boolean {
-  const header = criteria.header;
-  const contentHeader = !!header && CONTENT_HEADER.test(header.name) && WORD.test(header.value);
-  return !!(criteria.listId || hasPositiveWord(criteria.subjectWords) || hasPositiveWord(criteria.hasWords) || contentHeader);
+interface Owned {
+  addresses: Set<string>;
+  domains: Set<string>;
 }
 
-/** Whether search text holds a real word to match, not only punctuation, OR or AND. Negation is refused earlier. */
-function hasPositiveWord(text: string | undefined): boolean {
+function isOwnListId(id: string, own: Owned): boolean {
+  return [...own.addresses].some((a) => a.replace("@", ".") === id) || [...own.domains].some((d) => id === d || id.endsWith(`.${d}`));
+}
+
+function hasContentTerm(criteria: Criteria, own: Owned): boolean {
+  const header = criteria.header;
+  const contentHeader = !!header && CONTENT_HEADER.test(header.name) && WORD.test(withoutOwn(header.value, own));
+  return !!(criteria.listId || hasPositiveWord(criteria.subjectWords, own) || hasPositiveWord(criteria.hasWords, own) || contentHeader);
+}
+
+/** Text with the owner's addresses and domains taken out: Gmail matches bare words against address headers too. */
+function withoutOwn(text: string, own: Owned): string {
+  let result = text.toLowerCase();
+  for (const term of [...own.addresses, ...own.domains].sort((a, b) => b.length - a.length)) result = result.split(term).join(" ");
+  return result;
+}
+
+/** Whether search text holds a real word to match, not only punctuation, OR, AND or your own address. Negation is refused earlier. */
+function hasPositiveWord(text: string | undefined, own: Owned): boolean {
   if (!text) return false;
-  if ([...text.matchAll(/"([^"]*)"/g)].some((m) => WORD.test(m[1] ?? ""))) return true;
-  return WORD.test(text.replace(/"[^"]*"/g, " ").replace(/\b(?:OR|AND)\b/g, " "));
+  const cleaned = withoutOwn(text, own);
+  if ([...cleaned.matchAll(/"([^"]*)"/g)].some((m) => WORD.test(m[1] ?? ""))) return true;
+  return WORD.test(cleaned.replace(/"[^"]*"/g, " ").replace(/\b(?:or|and)\b/g, " "));
 }
