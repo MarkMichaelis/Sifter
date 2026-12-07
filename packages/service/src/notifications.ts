@@ -121,13 +121,17 @@ export class NotificationProcessor {
     if (this.handlerTimeoutMs >= this.leaseMs) throw new Error("handlerTimeoutMs must be shorter than leaseMs.");
   }
 
-  /** Processes a notification after any earlier one for the same account has finished. */
-  process(notification: GmailNotification): Promise<ProcessResult> {
+  /**
+   * Processes a notification after any earlier one for the same account has
+   * finished. `deadline` (epoch ms) overrides the usual budget, for a caller
+   * that shares one budget across several runs (the daily job).
+   */
+  process(notification: GmailNotification, deadline?: number): Promise<ProcessResult> {
     if (!isHistoryId(notification.historyId)) {
       return Promise.reject(new Error(`Not a Gmail history ID: ${JSON.stringify(notification.historyId)}.`));
     }
     // The budget counts from arrival, including the wait behind earlier notifications.
-    const deadline = this.now() + this.handlerTimeoutMs;
+    deadline ??= this.now() + this.handlerTimeoutMs;
     return this.enqueue(notification.emailAddress, () => this.processNow(notification.emailAddress, notification.historyId, deadline));
   }
 
@@ -136,10 +140,11 @@ export class NotificationProcessor {
    * oldest first as given, in the account's queue with its notifications.
    * Each is claimed like a notified message, so one already done is skipped
    * and none is handled twice; it stops at the first that can't finish. The
-   * cursor doesn't move.
+   * queue orders work within this instance only: another instance can handle
+   * a different command for the same account at the same time. The cursor doesn't move. `deadline` is as for `process`.
    */
-  catchUp(account: string, messageIds: readonly string[]): Promise<{ handled: number; skipped: number }> {
-    const deadline = this.now() + this.handlerTimeoutMs;
+  catchUp(account: string, messageIds: readonly string[], deadline?: number): Promise<{ handled: number; skipped: number }> {
+    deadline ??= this.now() + this.handlerTimeoutMs;
     return this.enqueue(account, () => this.handleInOrder(account, messageIds, deadline));
   }
 
