@@ -463,7 +463,13 @@ describe("readCommand", () => {
   });
 
   it("always previews when List-Post names the command address percent-encoded", async () => {
-    for (const post of ["<mailto:user%2Bsift@example.com>", "<mailto:user%2bsifter%40example.com>"]) {
+    for (const post of [
+      "<mailto:user%2Bsift@example.com>",
+      "<mailto:user%2bsifter%40example.com>",
+      // An invalid byte in the same run mustn't switch the decoding off.
+      "<mailto:x@y.example%FF%2C%75%73%65%72%2Bsift@example.com>",
+      "<mailto:x@y.example?to=%FF%2C%75%73%65%72%2Bsift%40example.com>",
+    ]) {
       const mail = mailbox();
       const { command } = replyScenario(mail, {
         originalHeaders: { "List-Post": post },
@@ -537,6 +543,25 @@ describe("readCommand", () => {
       text: "Your message was read. Confirm.",
     });
     expect(await readCommand(mail, OWNER, receipt)).toEqual({ kind: "ignored", reason: "receipt" });
+    // A receipt the owner didn't send is refused for that reason first.
+    const foreign = mail.addMessage({
+      labelIds: ["INBOX"],
+      headers: { From: "x@example.org", To: "user+sift@example.com", "Content-Type": 'multipart/report; report-type="disposition-notification"' },
+      text: "read",
+    });
+    expect(await readCommand(mail, OWNER, foreign)).toEqual({ kind: "ignored", reason: "not-sent-by-owner" });
+  });
+
+  it("still reads a command sent as another multipart type, or naming a report only in a parameter", async () => {
+    for (const type of ['multipart/mixed; boundary="b"', 'text/plain; name="multipart/report disposition-notification.txt"']) {
+      const mail = mailbox();
+      const message = mail.addMessage({
+        labelIds: ["SENT"],
+        headers: { From: "user@example.com", To: "user+sift@example.com", Subject: "x", "Content-Type": type },
+        text: "Archive mail like this.",
+      });
+      expect((await readCommand(mail, OWNER, message)).kind, type).toBe("command");
+    }
   });
 
   it("reports a command sent from, and to, an alias the configuration doesn't list", async () => {
@@ -628,12 +653,14 @@ describe("createCommandHandler", () => {
     const ids = [1, 2].map(() =>
       mail.addMessage({ labelIds: ["SENT"], headers: { From: "other@example.org", To: "other+sift@example.org", Subject: "x" }, text: "Archive this." }),
     );
-    const handler = createCommandHandler({ providerFor: () => mail, ownerFor: () => OWNER, onCommand: async () => undefined });
+    const received: string[] = [];
+    const handler = createCommandHandler({ providerFor: () => mail, ownerFor: () => OWNER, onCommand: async (_a, cmd) => void received.push(cmd.messageId) });
     const lines: string[] = [];
     const stdout = vi.spyOn(process.stdout, "write").mockImplementation((line) => (lines.push(String(line)), true));
     for (const id of ids) await handler("user@example.com", id, new AbortController().signal);
     stdout.mockRestore();
     expect(lines.map((l) => JSON.parse(l))).toEqual([expect.objectContaining({ severity: "WARNING", alias: "other@example.org" })]);
+    expect(received).toEqual([]);
   });
 });
 
