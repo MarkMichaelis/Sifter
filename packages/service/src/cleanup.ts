@@ -24,7 +24,6 @@ export async function ensureCommandFilter(mail: MailProvider, owner: OwnerConfig
   return (await mail.createFilter(criteria, actions)).id;
 }
 
-
 /**
  * Step 8 after a change is applied: moves the change's commands and Sifter's
  * replies about it to Trash, message by message, so the newsletter they were

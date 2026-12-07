@@ -71,8 +71,10 @@ describe("buildPrompt limits", () => {
   });
 
   it("tells the model that earlier commands with a pending rule are changes to that rule", () => {
-    const { system } = buildPrompt({ command: "Bills", earlier: [{ command: "Change the label", question: "To what?" }], pendingRule: { name: "x", criteria: { from: ["a@b.example"] }, actions: { skipInbox: true } } as never }, context);
+    const { system, user } = buildPrompt({ command: "Bills", earlier: [{ command: "Change the label", question: "To what?" }], pendingRule: { name: "x", criteria: { from: ["a@b.example"] }, actions: { skipInbox: true } } as never }, context);
     expect(system).toMatch(/pending_rule[^.]*earlier_command|earlier_command[^.]*pending_rule/i);
+    for (const tag of ["<pending_rule>", "<earlier_command>", "<sifter_question>", "<command>"]) expect(user).toContain(tag);
+    expect(user.indexOf("<earlier_command>")).toBeLessThan(user.indexOf("<command>"));
   });
 
   it("cuts each field of the untrusted summary and the command to a bounded length", () => {
