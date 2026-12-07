@@ -429,7 +429,7 @@ async function planLeave(deps: EmailAdapterDeps, ctx: CallerContext, command: Co
   // A removal can delete rules, so, as for a delete, confirm skips the preview only when
   // your own words name the sender on its own and the group, and no other group (decision 36).
   const groups = await deps.app.listGroups(ctx);
-  if (senderInText(command.text, change.member!) && onlyGroupNamed(command.text, change.rule.group!, groups.map((g) => g.name), change.member!.value)) {
+  if (senderInText(command.text, change.member!) && onlyGroupNamed(command.text, change.rule.group!, groups.map((g) => g.name), change.member!)) {
     return applyAndConfirm(deps, ctx, command, change);
   }
   return preview(deps, command, change, "Your command didn't name the sender and the group exactly, so nothing was changed yet. Here is the preview.");
@@ -459,34 +459,56 @@ function foldText(text: string): string {
     .trim();
 }
 
-/** Every whole-word place the name appears in already folded text, as [start, end). */
+/**
+ * Every place the name appears in already folded text as words of its own, as
+ * [start, end): bounded by a space, the text's ends, or ordinary punctuation. A
+ * name glued to anything else ("auto_archive", "auto-archive" for "archive") isn't counted.
+ */
 function placesOf(t: string, name: string): [number, number][] {
   const places: [number, number][] = [];
   if (!name) return places;
+  const edge = (c: string | undefined) => c === undefined || /[\s,.;:!?"()[\]<>]/.test(c);
   for (let i = t.indexOf(name); i >= 0; i = t.indexOf(name, i + 1)) {
-    if (!/[\p{L}\p{N}]/u.test(t[i - 1] ?? " ") && !/[\p{L}\p{N}]/u.test(t[i + name.length] ?? " ")) places.push([i, i + name.length]);
+    if (edge(t[i - 1]) && edge(t[i + name.length])) places.push([i, i + name.length]);
   }
   return places;
 }
 
+/** A space-separated word without the brackets, quotes and punctuation around it, or a mailto: in front. */
+function bareWord(word: string): string {
+  return word.replace(/^[<(\["'`]+/, "").replace(/^mailto:/, "").replace(/[>)\]"'`,;:.!?]+$/, "");
+}
+
+/** The text with every word that passes the test blanked to spaces of the same length, so places still line up. */
+function blankWords(t: string, test: (word: string) => boolean): string {
+  return t.replace(/\S+/g, (w) => (test(bareWord(w)) ? " ".repeat(w.length) : w));
+}
+
+/** The forms a sender is written in: an address as it is, a domain with or without "@". */
+function senderForms(member: GroupMember): string[] {
+  const value = member.value.toLowerCase();
+  return member.kind === "domain" ? [value.startsWith("@") ? value : `@${value}`, value.replace(/^@/, "")] : [value];
+}
+
 /**
- * The text names the chosen group, outside any address, and names no other
- * group, except inside the chosen name itself ("Archive" in "Auto-archive") or
- * inside the sender's own address.
- * Anything doubtful counts against it, so the worst case is a preview.
+ * The text names the chosen group outside any address or domain, and names no
+ * other group, except inside the chosen name itself or as the sender's own
+ * address. Exactly one group folds to the chosen name. Anything doubtful counts
+ * against it, so the worst case is a preview.
  */
-function onlyGroupNamed(text: string, chosen: string, groups: string[], sender: string): boolean {
-  // The sender's own address is blanked, so a group "News" isn't named by news@shop.example.
-  const t = ` ${foldText(text)} `.split(sender.toLowerCase()).join(" ".repeat(sender.length));
+function onlyGroupNamed(text: string, chosen: string, groups: string[], member: GroupMember): boolean {
+  const t = ` ${foldText(text)} `;
   const name = foldText(chosen);
-  // Addresses blanked to spaces of the same length, so places still line up.
-  const noAddresses = t.replace(/\S*@\S*/g, (m) => " ".repeat(m.length));
-  const mine = placesOf(noAddresses, name);
+  const folded = groups.map(foldText);
+  if (folded.filter((g) => g === name).length !== 1) return false;
+  // Where the chosen name counts: not in any address or anything that looks like a domain.
+  const plain = blankWords(t, (w) => w.includes("@") || /[\p{L}\p{N}-]\.\p{L}{2,}/u.test(w));
+  const mine = placesOf(plain, name);
   if (!mine.length) return false;
-  return groups
-    .map(foldText)
-    .filter((g) => g !== name)
-    .every((g) => placesOf(t, g).every(([s, e]) => mine.some(([ms, me]) => ms <= s && e <= me)));
+  // Where other groups count: everywhere but the sender's own word.
+  const forms = senderForms(member);
+  const rest = blankWords(t, (w) => forms.includes(w));
+  return folded.filter((g) => g !== name).every((g) => placesOf(rest, g).every(([s, e]) => mine.some(([ms, me]) => ms <= s && e <= me)));
 }
 
 /**
@@ -496,13 +518,8 @@ function onlyGroupNamed(text: string, chosen: string, groups: string[], sender: 
  * "news@shop.example".
  */
 function senderInText(text: string, member: GroupMember): boolean {
-  const value = member.value.toLowerCase();
-  const forms = member.kind === "domain" ? [value.startsWith("@") ? value : `@${value}`, value.replace(/^@/, "")] : [value];
-  const words = text
-    .toLowerCase()
-    .split(/\s+/)
-    .map((w) => w.replace(/^mailto:/, "").replace(/^[<(\["'`]+|[>)\]"'`,;:.!?]+$/g, "").replace(/^[<(\["'`]+/, ""));
-  return words.some((w) => forms.includes(w));
+  const forms = senderForms(member);
+  return text.toLowerCase().split(/\s+/).some((w) => forms.includes(bareWord(w)));
 }
 
 /** The name appears in the text as whole words (not inside a longer word), ignoring case and spacing. */

@@ -582,6 +582,30 @@ describe("respondToCommand", () => {
     for (const name of ["News", "Archive"]) expect((await t.rules.getGroup(ctx.account, name))?.members).toHaveLength(2);
   });
 
+  it("previews a confirmed removal of a domain when the group is read only out of a domain or address", async () => {
+    const domain = { kind: "domain" as const, value: "@news.example" };
+    const shop = { kind: "domain" as const, value: "@shop.example" };
+    const t = setup([
+      { intent: "remove_from_group", group: "News", member: domain },
+      { intent: "remove_from_group", group: "News", member: shop },
+      { intent: "remove_from_group", group: "Archive", member: shop },
+      { intent: "remove_from_group", group: "Archive", member: shop },
+      { intent: "remove_from_group", group: "Newsletters", member: shop },
+    ]);
+    const group = (name: string) => ({ name, actions: { skipInbox: true }, members: [domain, shop], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] });
+    for (const name of ["News", "Archive", "Auto-archive", "Newsletters"]) await t.rules.putGroup(ctx.account, group(name));
+    const fresh = (text: string) => t.command(text, { headers: { "In-Reply-To": "", Subject: "Sifter" } });
+
+    expect((await t.run(fresh("Remove news.example from the newsletter group. Confirm."))).kind).toBe("previewed");
+    expect((await t.run(fresh("Remove @shop.example (e.g. news@shop.example) from my newsletter group. Confirm."))).kind).toBe("previewed");
+    expect((await t.run(fresh("Remove shop.example from Auto_archive. Confirm."))).kind).toBe("previewed");
+    expect((await t.run(fresh("Remove shop.example from Auto\uFF0Darchive. Confirm."))).kind).toBe("previewed");
+    expect((await t.rules.getGroup(ctx.account, "News"))?.members).toHaveLength(2);
+    expect((await t.rules.getGroup(ctx.account, "Archive"))?.members).toHaveLength(2);
+    // A bare domain, exactly named, still goes at once.
+    expect((await t.run(fresh("Take shop.example out of Newsletters. Confirm."))).kind).toBe("applied");
+  });
+
   it("answers anything but yes to a removal preview without asking the AI", async () => {
     const member = { kind: "address" as const, value: "billing@acme.example" };
     const t = setup([{ intent: "remove_from_group", group: "Auto-archive", member }]);
