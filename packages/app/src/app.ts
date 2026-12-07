@@ -9,6 +9,7 @@ import type { ImportPlan, ImportPlanStore } from "./importPlanStore.js";
 import { buildPreview, getIfExists } from "./preview.js";
 import { ChangeNotPendingError, PlanError, type CallerContext, type Change, type RuleInput } from "./types.js";
 import { validateRuleInput } from "./validate.js";
+import { applyImportPlan } from "./importApply.js";
 
 /** Imported rules are named for the filter they took over. */
 const IMPORT_PREFIX = "import-";
@@ -309,7 +310,14 @@ export function createApp(deps: AppDependencies) {
         unmanaged: unmanaged.map((u) => ({ filterId: u.filterId, reason: u.reason })),
         plan,
         ruleNames: Object.fromEntries(imported.filter((r) => named.has(r.id)).map((r) => [r.id, r.name])),
+        snapshot: Object.fromEntries(imported.filter((r) => named.has(r.id)).map((r) => [r.id, { criteria: r.criteria, actions: r.actions, filterIds: r.filterIds }])),
       });
+    },
+
+    /** Applies an approved import plan, all of its proposed items or the numbers named; see applyImportPlan. */
+    applyImport(ctx: CallerContext, planId: string, numbers?: readonly number[]): Promise<ImportPlan> {
+      if (!deps.importPlans) throw new Error("No import plan store is configured, so a plan can't be applied.");
+      return applyImportPlan({ mail: deps.mail, rules: deps.rules, plans: deps.importPlans, now }, ctx, planId, numbers);
     },
 
     /** Applies a change at the version the caller saw; see applyChange. */

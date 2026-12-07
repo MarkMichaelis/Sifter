@@ -19,7 +19,7 @@ export interface Removed {
  * is now, and `fallback` (what applying it did) is used once it is gone.
  */
 export async function removeRule(
-  deps: ApplyDependencies,
+  deps: Pick<ApplyDependencies, "mail" | "rules">,
   ctx: CallerContext,
   ruleId: string,
   rule: RuleInput,
@@ -61,7 +61,7 @@ export async function removeRule(
  * deleted unless another rule or group adopted it, which then owns it.
  * `rebuilding` names a group whose own old filters are being removed.
  */
-export async function filterRemover(deps: ApplyDependencies, ctx: CallerContext, exceptRuleId?: string) {
+export async function filterRemover(deps: Pick<ApplyDependencies, "mail" | "rules">, ctx: CallerContext, exceptRuleId?: string) {
   const others = (await deps.rules.listRules(ctx.account)).filter((r) => r.id !== exceptRuleId);
   const groups = await deps.rules.listGroups(ctx.account);
   const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();

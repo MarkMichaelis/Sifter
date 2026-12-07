@@ -1,4 +1,4 @@
-import type { ConsolidationPlan } from "@sifter/core";
+import type { Actions, ConsolidationPlan, Criteria } from "@sifter/core";
 import { ChangeConflictError } from "./changeStore.js";
 
 /**
@@ -22,6 +22,29 @@ export interface ImportPlan {
   plan: ConsolidationPlan;
   /** The names of the rules the items name, as they were when planned. */
   ruleNames: Record<string, string>;
+  /** The rules the items name, as they were when planned; applying skips an item whose rules have changed since. */
+  snapshot: Record<string, RuleSnapshot>;
+  /** Set once applying starts: the items being applied and how far it got, so a retry finishes rather than redoes. */
+  progress?: ImportProgress;
+}
+
+export interface RuleSnapshot {
+  criteria: Criteria;
+  actions: Actions;
+  filterIds: string[];
+}
+
+export interface ImportProgress {
+  /** The item numbers approved, fixed when applying starts. */
+  selected: number[];
+  /** Items finished. */
+  applied: number[];
+  /** Items left alone, with why. */
+  skipped: Array<{ number: number; reason: string }>;
+  /** Rules already removed, by item, so a retry doesn't take their absence for a change. */
+  removedRules: string[];
+  /** Merge items whose group is already recorded. */
+  groupsCreated: number[];
 }
 
 /** Import plans, per account. Firestore in production (#39). */
