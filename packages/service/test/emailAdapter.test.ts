@@ -256,11 +256,40 @@ describe("respondToCommand", () => {
     expect(outcome.kind).toBe("undone");
     expect(t.mail.filters.size).toBe(0);
     expect(t.mail.sent.at(-1)?.text).toMatch(/Undid "Acme billing"/);
-    expect(t.mail.sent.at(-1)?.text).toMatch(/1 Gmail filter removed/);
+    expect(t.mail.sent.at(-1)?.text).toMatch(/the 1 Gmail filter Sifter made for it are removed/);
 
     const again = await t.run(t.command("undo", { inReplyTo: await t.messageIdOf(confirmation) }));
     expect(again.kind).toBe("undone");
+    expect(t.mail.sent.at(-1)?.text).toMatch(/was already undone/);
     expect(t.requests).toHaveLength(1);
+  });
+
+  it("points to undo when an applied rule is answered in other words, and keeps the undo reply when a yes is repeated", async () => {
+    const t = setup([createRule]);
+    const preview = sentIdOf(await t.run(t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n")));
+    const yes = t.command("yes", { inReplyTo: await t.messageIdOf(preview) });
+    const confirmation = sentIdOf(await t.run(yes));
+    await t.run(t.command("revert this rule please", { inReplyTo: await t.messageIdOf(confirmation) }));
+    expect(t.mail.sent.at(-1)?.text).toMatch(/reply just "undo"/);
+    const undoReply = sentIdOf(await t.run(t.command("undo", { inReplyTo: await t.messageIdOf(confirmation) })));
+    expect((await t.run(yes)).kind).toBe("already-answered");
+    expect((await t.mail.getMessage(undoReply)).labelIds).not.toContain("TRASH");
+  });
+
+  it("labels the undo command _sift/error when undoing fails for good, and finishes on another undo", async () => {
+    const t = setup([createRule]);
+    const preview = sentIdOf(await t.run(t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n")));
+    const confirmation = sentIdOf(await t.run(t.command("yes", { inReplyTo: await t.messageIdOf(preview) })));
+    const deleteFilter = t.mail.deleteFilter.bind(t.mail);
+    t.mail.deleteFilter = async () => {
+      throw new GmailApiError(400, "filters.delete", "Bad request");
+    };
+    const undo = t.command("undo", { inReplyTo: await t.messageIdOf(confirmation) });
+    expect((await t.run(undo)).kind).toBe("failed");
+    expect((await t.mail.getMessage(undo)).labelIds).toContain(t.mail.labelId("_sift/error"));
+    t.mail.deleteFilter = deleteFilter;
+    expect((await t.run(t.command("undo", { inReplyTo: await t.messageIdOf(confirmation) }))).kind).toBe("undone");
+    expect(t.mail.filters.size).toBe(0);
   });
 
   it("has nothing to undo for a preview that was never applied", async () => {

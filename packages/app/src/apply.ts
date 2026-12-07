@@ -50,7 +50,6 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
       leaseUntil: deps.now() + APPLY_LEASE_MS,
       createdFilterIds: [...ownIds],
       ...(stored.progress?.commitStarted ? { commitStarted: true } : {}),
-      ...(stored.progress?.commitStarted && stored.progress.addedMembers ? { addedMembers: stored.progress.addedMembers } : {}),
     },
   };
   await deps.changes.replace(change, change.version, (s) => s.status === stored.status && s.progress?.attemptId === stored.progress?.attemptId);
@@ -81,10 +80,7 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
       processed = ids.length;
     }
     // Marked on the change first, so an attempt taking over after a crash never rolls it back.
-    if (!committing) {
-      const { addedMembers } = enforced.result;
-      await save({ ...change, progress: { ...change.progress!, commitStarted: true, ...(addedMembers ? { addedMembers } : {}) } });
-    }
+    if (!committing) await save({ ...change, progress: { ...change.progress!, commitStarted: true } });
     committing = true;
     await enforced.commit();
     const { progress: _done, ...rest } = change;
@@ -164,11 +160,9 @@ async function enforce(
   if (rule.group && members) {
     // A plain sender or list joins the group's sender list, and the group's filters are rebuilt.
     const group: StoredGroup = existingGroup ?? { name: rule.group, actions: rule.actions, members: [], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] };
-    // Fixed when recording starts: a retry after that sees the senders already in the group.
-    const addedMembers = change.progress?.addedMembers ?? members.filter((m) => !group.members.some((g) => sameMember(g, m)));
     const rebuilt = await rebuildGroup(group, mergeMembers(group.members, members), createFilter);
     return {
-      result: { filterIds: rebuilt.filterIds, adoptedFilterIds: rebuilt.adoptedFilterIds, group: group.name, addedMembers },
+      result: { filterIds: rebuilt.filterIds, adoptedFilterIds: rebuilt.adoptedFilterIds, group: group.name },
       async commit() {
         await deps.rules.putGroup(ctx.account, rebuilt);
         await deps.rules.putRule(ctx.account, record([], []));
@@ -207,7 +201,7 @@ export function filtersFor(criteria: Criteria, actions: Actions): PlannedFilter[
 }
 
 /** The group members a rule's criteria amount to, when it is only senders or only list IDs; otherwise undefined. */
-function groupMembers(criteria: Criteria): GroupMember[] | undefined {
+export function groupMembers(criteria: Criteria): GroupMember[] | undefined {
   const keys = Object.keys(criteria);
   if (keys.length !== 1) return undefined;
   if (criteria.from) {
@@ -250,11 +244,17 @@ export async function rebuildGroup(
   return { ...group, members, filterIds, adoptedFilterIds: adopted, staleFilterIds: [...new Set(stale)] };
 }
 
-/** Deletes a recorded group's stale filters; any it can't delete stay stale for the next rebuild. */
-export async function deleteStaleFilters(deps: ApplyDependencies, ctx: CallerContext, group: StoredGroup): Promise<void> {
-  const left: string[] = [];
-  for (const id of group.staleFilterIds) await deps.mail.deleteFilter(id).catch(() => left.push(id));
-  await deps.rules.putGroup(ctx.account, { ...group, staleFilterIds: left }).catch(() => undefined);
+/**
+ * Best effort, after a group is recorded: deletes its stale filters, and any
+ * it can't delete stay stale for the next rebuild. Only the stale list is
+ * updated, on the group as it is now, so a change recorded meanwhile stands.
+ */
+async function deleteStaleFilters(deps: ApplyDependencies, ctx: CallerContext, group: StoredGroup): Promise<void> {
+  const deleted: string[] = [];
+  for (const id of group.staleFilterIds) await deps.mail.deleteFilter(id).then(() => deleted.push(id), () => undefined);
+  const current = await deps.rules.getGroup(ctx.account, group.name).catch(() => undefined);
+  if (!current || !deleted.length) return;
+  await deps.rules.putGroup(ctx.account, { ...current, staleFilterIds: current.staleFilterIds.filter((id) => !deleted.includes(id)) }).catch(() => undefined);
 }
 
 export function sameActions(a: Actions, b: Actions): boolean {
