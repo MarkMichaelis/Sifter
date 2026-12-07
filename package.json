@@ -7,7 +7,7 @@
   ],
   "scripts": {
     "build": "tsc -b packages/core packages/gmail packages/ai packages/app packages/sheets packages/service",
-    "typecheck": "tsc -b packages/core packages/gmail packages/ai packages/app packages/sheets packages/service --pretty",
+    "typecheck": "tsc -b packages/core packages/gmail packages/ai packages/app packages/sheets packages/service --pretty && tsc -p scripts --pretty",
     "test": "vitest run",
     "test:watch": "vitest"
   },
