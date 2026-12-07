@@ -6,5 +6,5 @@
     "composite": true
   },
   "include": ["src"],
-  "references": [{ "path": "../core" }, { "path": "../gmail" }, { "path": "../ai" }, { "path": "../app" }]
+  "references": [{ "path": "../core" }, { "path": "../gmail" }, { "path": "../ai" }, { "path": "../app" }, { "path": "../sheets" }]
 }

@@ -1,5 +1,6 @@
 import { loadConfig } from "./config.js";
-import { createServer, log } from "./server.js";
+import { createServer, log, type ServiceHandlers } from "./server.js";
+import { createHandlers, productionDependencies } from "./wiring.js";
 
 /**
  * The accounts and the AI come from the settings file (config.ts, decision 57).
@@ -11,24 +12,20 @@ const config = await loadConfig().catch((error: unknown) => {
   log("ERROR", "Sifter couldn't read its settings file.", { error: error instanceof Error ? error.message : String(error) });
   process.exit(1);
 });
-if (!config) log("WARNING", "No settings file: Sifter manages no accounts.", {});
+// Handlers are live now, so a missing file (a lost secret mount) means mail goes unhandled until it is back.
+if (!config) log("ERROR", "No settings file: Sifter manages no accounts.", {});
 const accounts = config?.accounts.map((a) => a.address) ?? [];
 const port = Number(process.env.PORT ?? 8080);
 const version = process.env.K_REVISION ?? "local";
 
-const server = createServer(
-  { accounts, version },
-  {
-    async onGmailNotification(notification) {
-      // Phase 1 work in progress: fetch history since the last processed ID and handle commands.
-      log("INFO", "Gmail notification received.", { ...notification });
-    },
-    async onDailyJob() {
-      // Phase 1 work in progress: renew each account's Gmail watch and run the catch-up pass.
-      log("INFO", "Daily job ran.", { accounts: accounts.length });
-    },
-  },
-);
+const handlers: ServiceHandlers = config
+  ? createHandlers(config, productionDependencies(config))
+  : {
+      // No account is configured, so no notification reaches this and the daily job has nothing to do.
+      async onGmailNotification() {},
+      async onDailyJob() {},
+    };
+const server = createServer({ accounts, version }, handlers);
 
 server.listen(port, () => log("INFO", "Sifter service started.", { port, version, accounts: accounts.length }));
 
