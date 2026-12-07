@@ -1,5 +1,9 @@
+import { mkdtempSync, readFileSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { buildSeedMessages, groupAddressFor, seedTestMail, type SeedMessage } from "./seed-test-mail.ts";
+import { buildSeedMessages, groupAddressFor, isMain, MAX_OTHER_MAIL, seedTestMail, type SeedMessage } from "./seed-test-mail.ts";
 
 const ACCOUNT = "sifter-test@test-domain.example";
 
@@ -11,7 +15,8 @@ describe("the seed messages", () => {
   const messages = buildSeedMessages(ACCOUNT);
 
   it("are every header fixture, each with its own Message-ID", () => {
-    expect(messages.length).toBeGreaterThanOrEqual(40);
+    const index = JSON.parse(readFileSync(new URL("../tests/fixtures/newsletter-headers/index.json", import.meta.url), "utf8")) as unknown[];
+    expect(messages).toHaveLength(index.length);
     expect(new Set(messages.map((m) => m.messageId)).size).toBe(messages.length);
   });
 
@@ -33,6 +38,10 @@ describe("the seed messages", () => {
 
   it("name the group after the account, in its domain", () => {
     expect(groupAddressFor("Me.Test@Domain.example")).toBe("me.test-group@domain.example");
+  });
+
+  it("take an address with a $ literally", () => {
+    expect(decode(buildSeedMessages("a$&b@test-domain.example")[0]!.raw)).toContain("a$&b@test-domain.example");
   });
 });
 
@@ -73,11 +82,32 @@ describe("seeding the test mailbox", () => {
     expect(result).toEqual({ imported: 2, skipped: 0 });
     expect(gmail.imported.map((m) => m.labelIds)).toEqual([["INBOX", "UNREAD"], ["INBOX", "UNREAD"]]);
     expect(gmail.imported[0]?.query).toContain("internalDateSource=dateHeader");
+    expect(gmail.imported[0]?.query).toContain("neverMarkSpam=true");
   });
 
   it("imports nothing twice", async () => {
     const gmail = fakeGmail(3, ["a@news.example"]);
     expect(await seedTestMail({ account: ACCOUNT, getToken: async () => "mailbox-token", fetch: gmail.fetch, messages: sample, log: () => {} })).toEqual({ imported: 1, skipped: 1 });
+  });
+
+  it("allows a test account's few other messages, and refuses one more", async () => {
+    const run = (total: number) => seedTestMail({ account: ACCOUNT, getToken: async () => "mailbox-token", fetch: fakeGmail(total).fetch, messages: sample, log: () => {} });
+    await expect(run(sample.length + MAX_OTHER_MAIL)).resolves.toBeTruthy();
+    await expect(run(sample.length + MAX_OTHER_MAIL + 1)).rejects.toThrow(/doesn't look like a test account/);
+  });
+
+  it("refuses a mailbox whose size it can't read", async () => {
+    const fetch = async (input: string | URL | Request) => (String(input).endsWith("/profile") ? Response.json({}) : new Response("{}", { status: 404 }));
+    await expect(seedTestMail({ account: ACCOUNT, getToken: async () => "mailbox-token", fetch, messages: sample, log: () => {} })).rejects.toThrow(/doesn't look like a test account/);
+  });
+
+  it("runs when started through a symlink, and not when imported", () => {
+    const dir = mkdtempSync(join(tmpdir(), "seed-"));
+    const script = new URL("./seed-test-mail.ts", import.meta.url);
+    symlinkSync(new URL(".", script).pathname, join(dir, "linked"));
+    expect(isMain(script.href, join(dir, "linked", "seed-test-mail.ts"))).toBe(true);
+    expect(isMain(script.href, new URL("./seed-test-mail.test.ts", import.meta.url).pathname)).toBe(false);
+    expect(isMain(pathToFileURL(join(dir, "missing.ts")).href, undefined)).toBe(false);
   });
 
   it("refuses a mailbox with more mail than a test account would have", async () => {

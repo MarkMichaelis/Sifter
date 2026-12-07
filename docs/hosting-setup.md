@@ -120,7 +120,7 @@ The daily job starts each mailbox's Gmail watch; until it first runs, notificati
 
 ## 8. Optional: fill a test mailbox
 
-To try Sifter on realistic mail without touching a real mailbox, use a new, empty Workspace account in an authorized domain, and add it to the settings file. Then run this in Cloud Shell, from the repository. It needs Node.js 22.18 or later, which runs TypeScript directly (check with `node --version`):
+To try Sifter on realistic mail without touching a real mailbox, use a new, empty Workspace account in an authorized domain, and add it to the settings file. Then run this in Cloud Shell, from the repository. It needs Node.js 22.18 or later, which runs TypeScript directly (check with `node --version`; if it is older, run `nvm install 22` first):
 
 ```sh
 npm ci
@@ -136,4 +136,4 @@ gcloud iam service-accounts add-iam-policy-binding sifter-runtime@<your-project-
   --member user:<your-google-account> --role roles/iam.serviceAccountTokenCreator
 ```
 
-That role lets you act as Sifter in every authorized mailbox, so remove it again when you're done testing (`remove-iam-policy-binding` with the same arguments).
+The role can take a minute to apply. It lets you act as Sifter in every authorized mailbox, so remove it again when you're done testing (`remove-iam-policy-binding` with the same arguments).
