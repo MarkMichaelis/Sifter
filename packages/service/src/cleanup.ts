@@ -37,9 +37,9 @@ export async function ensureCommandFilter(mail: MailProvider, owner: OwnerConfig
 export async function cleanUpAfterApply(mail: MailProvider, owner: OwnerConfig, threadId: string, changeId: string, commandId: string): Promise<void> {
   const thread = await mail.getThread(threadId, ["From", "Message-ID", "In-Reply-To", "References", SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_KIND_HEADER, SIFTER_ASKED_HEADER]);
   const header = (m: (typeof thread)[number], name: string) => firstHeader(headersFromList(m.headers), name)?.trim();
-  // A "not used" answer (kind not-pending) came after the change was applied and tells you a later reply was dropped; it and that reply stay.
+  // A "not used" answer (kind too-late) came after the change was applied and tells you a later reply was dropped; it and that reply stay.
   const replies = thread.filter(
-    (m) => sentByOwner(m, owner) && header(m, SIFTER_CHANGE_HEADER) === changeId && header(m, SIFTER_COMMAND_HEADER) && header(m, SIFTER_KIND_HEADER) !== "not-pending",
+    (m) => sentByOwner(m, owner) && header(m, SIFTER_CHANGE_HEADER) === changeId && header(m, SIFTER_COMMAND_HEADER) && header(m, SIFTER_KIND_HEADER) !== "too-late",
   );
   const commands = new Set([changeId, commandId, ...replies.map((m) => header(m, SIFTER_COMMAND_HEADER)!)]);
   // Back from the change's own command: the question it answered, the command that question was about, and so on.
