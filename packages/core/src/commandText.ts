@@ -91,3 +91,22 @@ export function readCommandOptions(commandText: string, options: ReadOptions = {
   const applyWithoutPreview = options.quoteRemoved === true && sentences.some((s) => STANDALONE_APPLY.test(s));
   return { applyWithoutPreview, newMailOnly };
 }
+
+/** An answer to a consolidation plan: every proposed item, or only the numbers named. */
+export type PlanApproval = { all: true } | { numbers: number[] };
+
+/**
+ * Reads the first line of the owner's answer to a consolidation plan
+ * (spec: Importing and consolidating existing filters, step 5): exactly
+ * "yes", or "yes" followed by item numbers (spaces, commas or "and"
+ * between them). Anything else, a range or extra words included, is no
+ * approval, so nothing is applied on a guess.
+ */
+export function readPlanApproval(answer: string): PlanApproval | undefined {
+  const line = answer.trim().split(/\r?\n/)[0]!.trim().toLowerCase().replace(/[.!]+$/, "");
+  const match = /^yes((?:[\s,]+(?:and\s+)?\d+)*)$/.exec(line);
+  if (!match) return undefined;
+  const numbers = [...new Set((match[1]!.match(/\d+/g) ?? []).map(Number))].sort((a, b) => a - b);
+  if (!numbers.length) return { all: true };
+  return numbers.every((n) => n > 0) ? { numbers } : undefined;
+}
