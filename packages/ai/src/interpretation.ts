@@ -37,7 +37,7 @@ export const Interpretation = z.discriminatedUnion("intent", [
   z.object({ intent: z.literal("revise"), rule: ProposedRule }).strict(),
   z.object({ intent: z.literal("add_to_group"), group: GroupName, member: GroupMember }).strict(),
   z.object({ intent: z.literal("remove_from_group"), group: GroupName, member: GroupMember }).strict(),
-  z.object({ intent: z.literal("list"), group: GroupName.optional() }).strict(),
+  z.object({ intent: z.literal("list"), group: GroupName.optional(), target: Target.optional() }).strict(),
   z.object({ intent: z.literal("delete"), target: Target }).strict(),
   z.object({ intent: z.literal("undo"), target: Target.optional() }).strict(),
   z.object({ intent: z.literal("unclear"), question: z.string().trim().min(1).max(500) }).strict(),
@@ -157,7 +157,7 @@ export const INTERPRETATION_JSON_SCHEMA = {
         value: { type: "string" },
       },
     },
-    target: { type: "string", description: "The name of the rule or change to delete or undo." },
+    target: { type: "string", description: "The name of the rule or change to delete or undo; for list, words that narrow the list, such as a sender." },
     question: { type: "string", description: "For unclear: one short question to ask the person." },
   },
 } as const;

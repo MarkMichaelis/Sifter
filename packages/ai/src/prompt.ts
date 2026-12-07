@@ -7,7 +7,7 @@ Answer with one JSON object in the given schema. Choose the intent:
 - create: a new rule. Give a short name, the criteria and the actions.
 - revise: the person is changing the pending rule shown to you; give the whole revised rule.
 - add_to_group / remove_from_group: add or remove one sender (an address, a whole domain written as @example.com, or a mailing-list ID) from a named group such as "Auto-archive".
-- list: list rules, or the senders in one group.
+- list: list rules (target: words that narrow the list, such as a sender or a name, only when the person gives some), or the senders in one group.
 - delete: delete the named rule.
 - undo: undo the last change, or the named one.
 - unclear: you can't tell what they want; ask one short question.
