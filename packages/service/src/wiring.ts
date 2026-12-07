@@ -81,7 +81,13 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
       await respondToCommand({ mail: mailFor(account), ai: deps.ai, app: appFor(account), owner: owner(account) }, ctxFor(account), command);
     },
   });
-  const handle = createMessageHandler(handleCommand, (account, messageId) => appFor(account).enforceRules(ctxFor(account), messageId));
+  const handleMessage = createMessageHandler(handleCommand, (account, messageId) => appFor(account).enforceRules(ctxFor(account), messageId));
+  // Every message, from a notification or the daily catch-up, waits for its account to be ready:
+  // a failure is thrown, so the message is released and retried rather than handled without its rules Sheet.
+  const handle: typeof handleMessage = async (account, messageId, signal) => {
+    await deps.prepareAccount?.(account);
+    await handleMessage(account, messageId, signal);
+  };
   const processor = new NotificationProcessor(
     { listAddedMessages: (account, startHistoryId) => mailFor(account).listAddedMessages(startHistoryId) },
     deps.processing,
@@ -92,21 +98,12 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
   return {
     async onGmailNotification(notification) {
       owner(notification.emailAddress);
-      await deps.prepareAccount?.(notification.emailAddress.toLowerCase());
       await processor.process(notification);
     },
     async onDailyJob() {
-      // An account that can't be made ready still has its watch renewed; the job then fails, so it is retried.
-      const failures: unknown[] = [];
-      for (const a of config.accounts) {
-        await deps.prepareAccount?.(a.address).catch((error: unknown) => {
-          log("ERROR", "Sifter couldn't make an account ready.", { account: a.address, error: error instanceof Error ? error.message : String(error) });
-          failures.push(error);
-        });
-      }
+      // An account that can't be made ready still has its watch renewed; its mail fails in the second pass, so the job is retried.
       const accounts = config.accounts.map((a) => ({ account: a.address, owner: owner(a.address), mail: mailFor(a.address) }));
       await runDailyJob(accounts, { processor, topicName: config.topicName, now });
-      if (failures.length) throw new AggregateError(failures, "Some accounts couldn't be made ready.");
     },
   };
 }
@@ -129,8 +126,9 @@ export function createRuleSheets(
     let id = await settings.getSpreadsheetId(account);
     if (id === undefined) {
       const made = await create(account);
+      if (typeof made !== "string" || !made) throw new Error("Sheets made a spreadsheet but didn't give its ID.");
       id = await settings.setSpreadsheetIdIfAbsent(account, made);
-      if (id !== made) log("WARNING", "Another instance made the account's rules Sheet first; an unused one was left in its Drive.", { account });
+      if (id !== made) log("WARNING", "Another instance made the account's rules Sheet first; an unused, empty one was left in its Drive.", { account, unusedSpreadsheetId: made });
     }
     ids.set(account, id);
   }

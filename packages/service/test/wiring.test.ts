@@ -154,9 +154,19 @@ describe("two accounts", () => {
       },
       now: () => NOW,
     });
-    await expect(handlers.onDailyJob()).rejects.toThrow("couldn't be made ready");
+    mail.addMessage({
+      threadId: "t1",
+      labelIds: ["SENT"],
+      headers: { From: ACCOUNT, To: "user+sift@example.com", Subject: "Sifter", "Message-ID": "<cmd-4@mail.example.com>" },
+      text: "Label mail from the Acme billing list Receipts and skip the inbox.",
+      internalDate: NOW - 60_000,
+    });
+    await expect(handlers.onDailyJob()).rejects.toThrow();
     expect(topics).toHaveLength(1);
+    // Its mail waits: the catch-up doesn't answer a command without the account's rules Sheet.
+    expect(mail.sent).toHaveLength(0);
     // A notification waits for the account to be ready: it fails, so Pub/Sub retries it.
+    mail.addMessage({ headers: { From: "news@acme.example", To: ACCOUNT }, internalDate: NOW });
     await expect(handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: mail.historyId })).rejects.toThrow("Drive unavailable");
   });
 
