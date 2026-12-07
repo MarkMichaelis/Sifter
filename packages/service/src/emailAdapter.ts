@@ -8,7 +8,7 @@ import {
 } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
 import { AiOutputError, type AiClient, type RepliedToSummary } from "@sifter/ai";
-import { ChangeNotPendingError, PlanError, type App, type CallerContext, type Change } from "@sifter/app";
+import { ChangeConflictError, ChangeNotPendingError, PlanError, type App, type CallerContext, type Change } from "@sifter/app";
 import { SIFTER_CHANGE_HEADER, SIFTER_COMMAND_HEADER, SIFTER_PREVIEW_HEADER, type Command, type OwnerConfig } from "./commandIntake.js";
 
 export interface EmailAdapterDeps {
@@ -116,7 +116,17 @@ function preview(deps: EmailAdapterDeps, command: Command, change: Change, note?
 }
 
 async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, change: Change): Promise<CommandOutcome> {
-  const applied = await deps.app.apply(ctx, change.id, change.version);
+  let applied: Change;
+  try {
+    applied = await deps.app.apply(ctx, change.id, change.version);
+  } catch (error) {
+    // Errors meant for the person are answered, so a retry doesn't fail the same way forever.
+    if (error instanceof PlanError) return reply(deps, command, "refused", error.message, change.id);
+    if (error instanceof ChangeNotPendingError || error instanceof ChangeConflictError) {
+      return reply(deps, command, "not-pending", "That change can't be applied any more (it expired or changed). Send the command again for a new preview.", change.id);
+    }
+    throw error;
+  }
   const summary = renderApplied(applied);
   // Applied without a preview: the confirmation goes straight to Trash (spec step 6, decision 5).
   const silent = command.options.applyWithoutPreview && !command.repliedTo?.isSifterReply;

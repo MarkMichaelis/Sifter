@@ -8,8 +8,12 @@ export interface ChangeStore {
   get(account: string, id: string): Promise<Change | undefined>;
   /** Stores the change unless one with its ID exists; returns whichever is stored. */
   createIfAbsent(change: Change): Promise<Change>;
-  /** Replaces the change only if its stored version is still `expectedVersion`. */
-  replace(change: Change, expectedVersion: number): Promise<void>;
+  /**
+   * Replaces the change only if its stored version is still `expectedVersion`
+   * and `guard`, when given, accepts the stored change (checked atomically,
+   * as a Firestore transaction would).
+   */
+  replace(change: Change, expectedVersion: number, guard?: (stored: Change) => boolean): Promise<void>;
 }
 
 /** A change was modified by someone else since it was read. */
@@ -35,9 +39,11 @@ export class InMemoryChangeStore implements ChangeStore {
     return structuredClone(change);
   }
 
-  async replace(change: Change, expectedVersion: number): Promise<void> {
+  async replace(change: Change, expectedVersion: number, guard?: (stored: Change) => boolean): Promise<void> {
     const existing = this.changes.get(key(change.account, change.id));
-    if (!existing || existing.version !== expectedVersion) throw new ChangeConflictError(change.id);
+    if (!existing || existing.version !== expectedVersion || (guard && !guard(structuredClone(existing)))) {
+      throw new ChangeConflictError(change.id);
+    }
     this.changes.set(key(change.account, change.id), structuredClone(change));
   }
 }
