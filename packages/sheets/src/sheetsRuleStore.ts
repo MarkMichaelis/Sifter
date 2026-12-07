@@ -90,7 +90,7 @@ export async function createRuleSpreadsheet(options: ClientOptions & { account: 
 export class SheetsRuleStore implements RuleStore {
   /**
    * A group's members are one JSON cell, and a Sheets cell holds at most
-   * 50,000 characters: this leaves a margin (about 1,000 addresses).
+   * 50,000 characters: this leaves a margin (roughly 900 addresses fit).
    */
   readonly maxGroupMembersLength = MAX_CELL_CHARS - 1_000;
   private readonly client: SheetsClient;
