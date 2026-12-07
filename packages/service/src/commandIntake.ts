@@ -31,6 +31,8 @@ export const SIFTER_CHANGE_HEADER = "X-Sifter-Change";
 export const SIFTER_PREVIEW_HEADER = "X-Sifter-Preview";
 /** On every Sifter reply: what kind of answer it is, so a repeat knows what followed it. */
 export const SIFTER_KIND_HEADER = "X-Sifter-Kind";
+/** On Sifter's question: the command that began the exchange, so an answer is read with it (spec step 6). */
+export const SIFTER_ASKED_HEADER = "X-Sifter-Asked";
 
 /**
  * Headers read from the replied-to message: everything sender identity and
@@ -105,6 +107,8 @@ export interface Command {
     sifterChangeId?: string;
     /** The X-Sifter-Preview value (the change version a preview shows), only when isSifterReply. */
     sifterPreviewVersion?: number;
+    /** The X-Sifter-Asked value (the command a question was about), only when isSifterReply. */
+    sifterAskedId?: string;
   };
 }
 
@@ -200,7 +204,7 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
   const wanted = [...inReplyTo, ...references.slice(-1)];
   let original: MailMessage | undefined;
   if (wanted.length) {
-    const thread = await mail.getThread(meta.threadId, [...REPLIED_TO_HEADERS, SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_PREVIEW_HEADER]);
+    const thread = await mail.getThread(meta.threadId, [...REPLIED_TO_HEADERS, SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_PREVIEW_HEADER, SIFTER_ASKED_HEADER]);
     for (const id of wanted) {
       const found = thread.filter(
         (m) => m.id !== messageId && messageIds(firstHeader(headersFromList(m.headers), "Message-ID"))[0] === id,
@@ -216,6 +220,7 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
       const sifterChangeId = firstHeader(headersFromList(original.headers), SIFTER_CHANGE_HEADER)?.trim();
       const previewHeader = firstHeader(headersFromList(original.headers), SIFTER_PREVIEW_HEADER)?.trim();
       const sifterPreviewVersion = previewHeader && /^[1-9]\d{0,8}$/.test(previewHeader) ? Number(previewHeader) : undefined;
+      const sifterAskedId = firstHeader(headersFromList(original.headers), SIFTER_ASKED_HEADER)?.trim();
       command.repliedTo = {
         messageId: original.id,
         headers: original.headers.filter((h) => REPLIED_TO_HEADERS.some((n) => n.toLowerCase() === h.name.toLowerCase())),
@@ -223,6 +228,7 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
         ...(isSifterReply ? { sifterCommandId } : {}),
         ...(isSifterReply && sifterChangeId ? { sifterChangeId } : {}),
         ...(isSifterReply && sifterPreviewVersion ? { sifterPreviewVersion } : {}),
+        ...(isSifterReply && sifterAskedId ? { sifterAskedId } : {}),
       };
     }
   }

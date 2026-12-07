@@ -25,6 +25,8 @@ import {
 } from "@sifter/app";
 import { cleanUpAfterApply, ERROR_LABEL } from "./cleanup.js";
 import {
+  readCommand,
+  SIFTER_ASKED_HEADER,
   SIFTER_CHANGE_HEADER,
   SIFTER_COMMAND_HEADER,
   SIFTER_KIND_HEADER,
@@ -70,18 +72,26 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
   const changeId = command.repliedTo?.isSifterReply ? command.repliedTo.sifterChangeId : undefined;
   if (changeId) return answerPreview(deps, ctx, command, changeId);
 
+  // An answer to Sifter's question is read with the command that began the exchange, about the email that one was about.
+  const earlier = await earlierCommand(deps, command);
+  const about = earlier ? earlier.command : command;
+  // Sifter's own reply is not an email the command is about.
+  const aboutEmail = about.repliedTo && !about.repliedTo.isSifterReply ? about.repliedTo : undefined;
+
   let interpretation;
   try {
     interpretation = await deps.ai.interpret({
       command: command.text,
-      // Sifter's own reply is not an email the command is about.
-      ...(command.repliedTo && !command.repliedTo.isSifterReply ? { repliedTo: summarise(command, ctx) } : {}),
+      ...(aboutEmail ? { repliedTo: summarise(about, ctx) } : {}),
+      ...(earlier ? { earlier: { command: earlier.command.text, ...(earlier.question ? { question: earlier.question } : {}) } } : {}),
     });
   } catch (error) {
     if (error instanceof AiOutputError) return reply(deps, command, "rephrase", REPHRASE);
     throw error;
   }
-  if (interpretation.intent === "unclear") return reply(deps, command, "asked", clean(interpretation.question, 500));
+  if (interpretation.intent === "unclear") {
+    return reply(deps, command, "asked", clean(interpretation.question, 500), undefined, undefined, { askedId: about.messageId });
+  }
   if (interpretation.intent === "undo") return reply(deps, command, "not-available", UNDO_HOW);
   if (interpretation.intent === "list") return list(deps, ctx, command, interpretation.group, interpretation.target);
   if (interpretation.intent === "delete") return planDelete(deps, ctx, command, interpretation.target);
@@ -95,14 +105,15 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
   try {
     change = await deps.app.planRule(ctx, interpretation.rule, {
       changeId: command.messageId,
-      ...(command.repliedTo && !command.repliedTo.isSifterReply ? { messageId: command.repliedTo.messageId } : {}),
+      ...(aboutEmail ? { messageId: aboutEmail.messageId } : {}),
       processInbox: !command.options.newMailOnly,
     });
   } catch (error) {
     if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300));
     throw error;
   }
-  if (command.options.applyWithoutPreview) return applyAndConfirm(deps, ctx, command, change);
+  // An answer to a question always gets a preview: the request is pieced together from two emails.
+  if (command.options.applyWithoutPreview && !earlier) return applyAndConfirm(deps, ctx, command, change);
   return preview(deps, command, change);
 }
 
@@ -271,9 +282,10 @@ async function reply(
   text: string,
   changeId?: string,
   previewVersion?: number,
-  options: { silent?: boolean } = {},
+  options: { silent?: boolean; askedId?: string } = {},
 ): Promise<CommandOutcome> {
   const headers: Record<string, string> = { [SIFTER_COMMAND_HEADER]: command.messageId };
+  if (options.askedId) headers[SIFTER_ASKED_HEADER] = options.askedId;
   if (changeId) headers[SIFTER_CHANGE_HEADER] = changeId;
   if (previewVersion !== undefined) headers[SIFTER_PREVIEW_HEADER] = String(previewVersion);
   headers[SIFTER_KIND_HEADER] = kind;
@@ -290,6 +302,24 @@ async function reply(
   if (options.silent) await deps.mail.trash([sent.id]);
   else await deps.mail.showInInbox([sent.id]);
   return { kind, sentId: sent.id };
+}
+
+/**
+ * For an answer to Sifter's question: the command the question was about,
+ * read again as a command (so it is still the owner's, sent from this
+ * mailbox), and the question. Only one in the same thread counts; anything
+ * else, or a command since deleted, leaves the answer to stand alone.
+ */
+async function earlierCommand(deps: EmailAdapterDeps, command: Command): Promise<{ command: Command; question?: string } | undefined> {
+  const askedId = command.repliedTo?.isSifterReply ? command.repliedTo.sifterAskedId : undefined;
+  if (!askedId || askedId === command.messageId) return undefined;
+  const read = await readCommand(deps.mail, deps.owner, askedId);
+  if (read.kind !== "command" || read.command.threadId !== command.threadId) return undefined;
+  const question = await deps.mail.getMessage(command.repliedTo!.messageId, { body: true }).then(
+    (m) => (m.text ? clean(m.text, 500) : undefined),
+    () => undefined,
+  );
+  return { command: read.command, ...(question ? { question } : {}) };
 }
 
 /** One line of untrusted or AI-written text: control and line-break characters become spaces, and it is cut to `max`. */
