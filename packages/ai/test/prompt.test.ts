@@ -44,7 +44,19 @@ describe("buildPrompt", () => {
   });
 });
 
+describe("buildPrompt limits", () => {
+  it("cuts each field of the untrusted summary and the command to a bounded length", () => {
+    const { user } = buildPrompt({ command: "c".repeat(10_000), repliedTo: { subject: "s".repeat(10_000) } }, context);
+    expect(user.length).toBeLessThan(3_000);
+  });
+});
+
 describe("parseDeploymentContext", () => {
+  it("refuses a context larger than 8 KB in all", () => {
+    const commonSenders = Array.from({ length: 150 }, (_, i) => ({ name: `Sender number ${i} with a long name`, domain: `sender-${i}.example` }));
+    expect(() => parseDeploymentContext({ commonSenders })).toThrow(/8 KB/);
+  });
+
   it("refuses unknown fields and oversized notes", () => {
     expect(() => parseDeploymentContext({ accounts: [], apiKey: "x" })).toThrow();
     expect(() => parseDeploymentContext({ notes: "x".repeat(5000) })).toThrow();

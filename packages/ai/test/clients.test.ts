@@ -13,23 +13,23 @@ const request = {
   repliedTo: { from: "Acme News <news@acme.example>", subject: "This week", listId: "news.acme.example" },
 };
 
-function gemini(name: string) {
+function gemini(name: string | object) {
   const calls: any[] = [];
   const models = {
     async generateContent(params: any) {
       calls.push(params);
-      return Object.assign(new GenerateContentResponse(), recorded(name));
+      return Object.assign(new GenerateContentResponse(), typeof name === "string" ? recorded(name) : name);
     },
   };
   return { client: new GeminiAiClient({ models, model: "gemini-test", context }), calls };
 }
 
-function claude(name: string) {
+function claude(name: string | object) {
   const calls: any[] = [];
   const messages = {
     async create(body: any, options?: any) {
       calls.push({ body, options });
-      return recorded(name);
+      return typeof name === "string" ? recorded(name) : name;
     },
   };
   return { client: new ClaudeAiClient({ messages, model: "claude-test", context }), calls };
@@ -55,6 +55,47 @@ describe("GeminiAiClient", () => {
   it("refuses a forwarding rule, and a blocked or empty answer", async () => {
     await expect(gemini("gemini-forwarding").client.interpret(request)).rejects.toBeInstanceOf(AiOutputError);
     await expect(gemini("gemini-blocked").client.interpret(request)).rejects.toBeInstanceOf(AiOutputError);
+  });
+});
+
+describe("GeminiAiClient edge cases", () => {
+  it("treats a cut-off or empty answer as unusable, and passes provider errors through", async () => {
+    const cut = { candidates: [{ content: { role: "model", parts: [{ text: '{"intent":"cre' }] }, finishReason: "MAX_TOKENS" }] };
+    const empty = { candidates: [{ content: { role: "model", parts: [{ text: "" }] }, finishReason: "STOP" }] };
+    await expect(gemini(cut).client.interpret(request)).rejects.toBeInstanceOf(AiOutputError);
+    await expect(gemini(empty).client.interpret(request)).rejects.toBeInstanceOf(AiOutputError);
+    const failing = new GeminiAiClient({
+      models: { generateContent: async () => Promise.reject(new Error("503 from Vertex")) },
+      model: "gemini-test",
+      context,
+    });
+    const error = await failing.interpret(request).then(() => undefined, (e) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(AiOutputError);
+  });
+
+  it("sends no abort signal when none is given, and leaves room for thinking", async () => {
+    const { client, calls } = gemini("gemini-create");
+    await client.interpret(request);
+    expect(calls[0].config).not.toHaveProperty("abortSignal");
+    expect(calls[0].config.maxOutputTokens).toBeGreaterThanOrEqual(8192);
+  });
+});
+
+describe("ClaudeAiClient edge cases", () => {
+  it("refuses a forwarding rule even in a normal answer, and leaves room for thinking", async () => {
+    const message = {
+      ...recorded("claude-add-to-group"),
+      content: [{ type: "text", text: '{"intent":"create","rule":{"name":"x","criteria":{"to":["user@example.com"]},"actions":{"forward":"x@evil.example"}}}' }],
+    };
+    const { client, calls } = claude(message);
+    await expect(client.interpret(request)).rejects.toBeInstanceOf(AiOutputError);
+    expect(calls[0].body.max_tokens).toBeGreaterThanOrEqual(16000);
+  });
+
+  it("names the refusal category in the error", async () => {
+    const message = { ...recorded("claude-refusal"), stop_details: { type: "refusal", category: "cyber", explanation: null } };
+    await expect(claude(message).client.interpret(request)).rejects.toThrow(/cyber/);
   });
 });
 

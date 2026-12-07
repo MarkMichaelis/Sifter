@@ -23,7 +23,8 @@ export class ClaudeAiClient implements AiClient {
     const message = await this.messages.create(
       {
         model: this.options.model,
-        max_tokens: 4096,
+        // Thinking counts against max_tokens.
+        max_tokens: 16000,
         system,
         messages: [{ role: "user", content: user }],
         output_config: { format: { type: "json_schema", schema: INTERPRETATION_JSON_SCHEMA as unknown as Record<string, unknown> } },
@@ -31,7 +32,8 @@ export class ClaudeAiClient implements AiClient {
       options.signal ? { signal: options.signal } : {},
     );
     if (message.stop_reason !== "end_turn") {
-      throw new AiOutputError(`Claude gave no usable answer (${message.stop_reason ?? "no stop reason"}).`);
+      const category = message.stop_details?.category ? `, ${message.stop_details.category}` : "";
+      throw new AiOutputError(`Claude gave no usable answer (${message.stop_reason ?? "no stop reason"}${category}).`);
     }
     const text = message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
     if (!text) throw new AiOutputError("Claude's answer had no text.");

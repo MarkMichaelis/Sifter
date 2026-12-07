@@ -33,6 +33,14 @@ export const DeploymentContext = z
   .strict();
 export type DeploymentContext = z.infer<typeof DeploymentContext>;
 
+/** The most the context may add to each request, as JSON. */
+export const MAX_CONTEXT_BYTES = 8 * 1024;
+
 export function parseDeploymentContext(value: unknown): DeploymentContext {
-  return DeploymentContext.parse(value);
+  const context = DeploymentContext.parse(value);
+  const size = Buffer.byteLength(JSON.stringify(context), "utf8");
+  if (size > MAX_CONTEXT_BYTES) {
+    throw new Error(`The deployment context is ${size} bytes; it may be at most 8 KB.`);
+  }
+  return context;
 }
