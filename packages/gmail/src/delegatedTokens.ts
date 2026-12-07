@@ -36,13 +36,14 @@ export class DelegatedTokenSource implements TokenSource {
   private readonly fetch: typeof fetch;
   private readonly now: () => number;
   private serviceAccount: Promise<string> | undefined;
-  private runtimeToken: Promise<CachedToken> | undefined;
+  private readonly runtime: RuntimeTokenSource;
   private readonly tokens = new Map<string, Promise<CachedToken>>();
 
   constructor(private readonly options: DelegatedTokenSourceOptions) {
     this.fetch = options.fetch ?? fetch;
     this.now = options.now ?? Date.now;
     if (options.serviceAccountEmail) this.serviceAccount = Promise.resolve(options.serviceAccountEmail);
+    this.runtime = new RuntimeTokenSource({ fetch: this.fetch, now: this.now });
   }
 
   async getToken(account: string): Promise<string> {
@@ -71,7 +72,7 @@ export class DelegatedTokenSource implements TokenSource {
 
   private async delegate(account: string): Promise<CachedToken> {
     const serviceAccount = await this.getServiceAccount();
-    const runtime = await this.getRuntimeToken();
+    const runtimeToken = await this.runtime.getToken();
     const iat = Math.floor(this.now() / 1000);
     const payload = JSON.stringify({
       iss: serviceAccount,
@@ -84,7 +85,7 @@ export class DelegatedTokenSource implements TokenSource {
     const signUrl = `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${serviceAccount}:signJwt`;
     const signed = await this.fetch(signUrl, {
       method: "POST",
-      headers: { authorization: `Bearer ${runtime.token}`, "content-type": "application/json" },
+      headers: { authorization: `Bearer ${runtimeToken}`, "content-type": "application/json" },
       body: JSON.stringify({ payload }),
     });
     if (!signed.ok) {
@@ -123,17 +124,6 @@ export class DelegatedTokenSource implements TokenSource {
     return this.serviceAccount;
   }
 
-  private async getRuntimeToken(): Promise<CachedToken> {
-    const cached = await this.runtimeToken?.catch(() => undefined);
-    if (cached && this.fresh(cached)) return cached;
-    const pending = this.fetch(`${METADATA}/token`, { headers: { "metadata-flavor": "Google" } }).then(async (res) => {
-      if (!res.ok) throw new Error(`Reading the runtime service account's token failed (${res.status}).`);
-      return this.toCached((await res.json()) as TokenResponse);
-    });
-    this.runtimeToken = pending;
-    return pending;
-  }
-
   private toCached(response: TokenResponse): CachedToken {
     if (!response.access_token) throw new Error("The token response had no access token.");
     return { token: response.access_token, expiresAt: this.now() + (response.expires_in ?? TOKEN_LIFETIME_S) * 1000 };
@@ -143,4 +133,33 @@ export class DelegatedTokenSource implements TokenSource {
 interface TokenResponse {
   access_token?: string;
   expires_in?: number;
+}
+
+/**
+ * The runtime service account's own access token, from the Cloud Run
+ * metadata server (default cloud-platform scope), for Google APIs Sifter
+ * calls as itself, such as Firestore. Cached until shortly before it expires.
+ */
+export class RuntimeTokenSource {
+  private readonly fetch: typeof fetch;
+  private readonly now: () => number;
+  private cached: Promise<CachedToken> | undefined;
+
+  constructor(options: { fetch?: typeof fetch; now?: () => number } = {}) {
+    this.fetch = options.fetch ?? fetch;
+    this.now = options.now ?? Date.now;
+  }
+
+  async getToken(): Promise<string> {
+    const cached = await this.cached?.catch(() => undefined);
+    if (cached && cached.expiresAt - REFRESH_EARLY_MS > this.now()) return cached.token;
+    const pending = this.fetch(`${METADATA}/token`, { headers: { "metadata-flavor": "Google" } }).then(async (res) => {
+      if (!res.ok) throw new Error(`Reading the runtime service account's token failed (${res.status}).`);
+      const body = (await res.json()) as TokenResponse;
+      if (!body.access_token) throw new Error("The token response had no access token.");
+      return { token: body.access_token, expiresAt: this.now() + (body.expires_in ?? TOKEN_LIFETIME_S) * 1000 };
+    });
+    this.cached = pending;
+    return (await pending).token;
+  }
 }
