@@ -7,8 +7,12 @@ const BASE = "https://sheets.googleapis.com/v4/spreadsheets";
 const REQUEST_TIMEOUT_MS = 30_000;
 const MAX_ATTEMPTS = 4;
 
-/** The OAuth scope the rule spreadsheet needs, authorized for domain-wide delegation. */
-export const SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
+/**
+ * The OAuth scope the rule spreadsheet needs, authorized for domain-wide
+ * delegation: per-file Drive access, which covers spreadsheets Sifter itself
+ * created and nothing else in the account's Drive.
+ */
+export const SHEETS_SCOPE = "https://www.googleapis.com/auth/drive.file";
 
 /** The spreadsheet's tabs and their header rows. Column A is each row's key. */
 export const SHEET_TABS = {
@@ -50,13 +54,17 @@ export async function createRuleSpreadsheet(options: ClientOptions & { account: 
   const created = await client.call<{ spreadsheetId: string }>(options.account, "spreadsheets.create", {
     method: "POST",
     url: BASE,
-    body: { properties: { title: options.title }, sheets: Object.keys(SHEET_TABS).map((title) => ({ properties: { title } })) },
+    // The header rows go in the same call, so a spreadsheet never exists without them.
+    body: {
+      properties: { title: options.title },
+      sheets: Object.entries(SHEET_TABS).map(([title, header]) => ({
+        properties: { title },
+        data: [{ startRow: 0, startColumn: 0, rowData: [{ values: header.map((h) => ({ userEnteredValue: { stringValue: h } })) }] }],
+      })),
+    },
     // A lost response may still have created it; a second spreadsheet is worse than an error.
     retryUnsure: false,
   });
-  for (const [tab, header] of Object.entries(SHEET_TABS)) {
-    await client.update(options.account, created.spreadsheetId, `${tab}!A1`, [...header]);
-  }
   return created.spreadsheetId;
 }
 
@@ -128,7 +136,12 @@ export class SheetsRuleStore implements RuleStore {
 
   async readLog(account: string): Promise<LogEntry[]> {
     const rows = await this.rows(account, "Log");
-    return rows.slice(1).map((values, i) => parseRow("Log", i + 2, values, logFromRow));
+    // A row someone cleared by hand is skipped; numbering stays that of the sheet.
+    return rows
+      .map((values, i) => ({ values, row: i + 1 }))
+      .slice(1)
+      .filter(({ values }) => values.some((c) => c.trim() !== ""))
+      .map(({ values, row }) => parseRow("Log", row, values, logFromRow));
   }
 
   private spreadsheet(account: string): string {
@@ -148,6 +161,7 @@ export class SheetsRuleStore implements RuleStore {
     return index < 0 ? undefined : { row: index + 1, values: rows[index]! };
   }
 
+  /** A row someone moves by hand between the read and the write could be overwritten; writes are one at a time and the window is milliseconds. */
   private async upsert(account: string, tab: Tab, matches: (key: string) => boolean, values: string[]): Promise<void> {
     const found = await this.find(account, tab, matches);
     const id = this.spreadsheet(account);
@@ -160,7 +174,8 @@ function column(count: number): string {
   return String.fromCharCode("A".charCodeAt(0) + count - 1);
 }
 
-const ids = (cell: string | undefined) => (cell ? cell.split(",").filter(Boolean) : []);
+const ids = (cell: string | undefined) => (cell ? cell.split(",").map((id) => id.trim()).filter(Boolean) : []);
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 const json = (cell: string | undefined) => JSON.parse(cell || "null") as unknown;
 
 const StoredRuleRow = z
@@ -231,7 +246,7 @@ function logFromRow(r: string[]): LogEntry {
   return LogRow.parse({
     changeId: r[0],
     action: r[1],
-    time: Date.parse(r[2] ?? ""),
+    time: ISO_TIME.test(r[2] ?? "") ? Date.parse(r[2]!) : Number.NaN,
     ruleId: r[3],
     name: r[4] ?? "",
     ...(r[5] ? { group: r[5] } : {}),

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { InMemoryRuleStore, type RuleStore, type StoredGroup, type StoredRule } from "@sifter/app";
 import type { TokenSource } from "@sifter/gmail";
-import { createRuleSpreadsheet, SheetsRuleStore, SHEET_TABS } from "../src/index.js";
+import { createRuleSpreadsheet, SheetsRuleStore, SHEET_TABS, SHEETS_SCOPE } from "../src/index.js";
 import { FakeSheets } from "./fakeSheets.js";
 
 const ACCOUNT = "user@example.com";
@@ -77,8 +77,9 @@ for (const [kind, make] of [
 }
 
 describe("SheetsRuleStore", () => {
-  it("creates the spreadsheet with a header row on each tab", async () => {
+  it("creates the spreadsheet with a header row on each tab, in one call", async () => {
     const { sheets, id } = await sheetsStore();
+    expect(sheets.requests.map((r) => `${r.method} ${r.url.pathname}`)).toEqual(["POST /v4/spreadsheets"]);
     for (const tab of Object.keys(SHEET_TABS)) expect(sheets.tab(id, tab)[0]).toEqual(SHEET_TABS[tab as keyof typeof SHEET_TABS]);
   });
 
@@ -98,6 +99,28 @@ describe("SheetsRuleStore", () => {
     const actionsColumn = SHEET_TABS.Rules.indexOf("Actions");
     row[actionsColumn] = JSON.stringify({ forwardTo: "someone@elsewhere.example" });
     await expect(store.getRule(ACCOUNT, "cmd-1")).rejects.toThrow(/Rules row 2/);
+  });
+
+  it("tolerates hand edits that keep the meaning: a cleared log row, spaces between filter IDs", async () => {
+    const { sheets, id, store } = await sheetsStore();
+    await store.logChange(ACCOUNT, entry);
+    await store.logChange(ACCOUNT, { ...entry, changeId: "cmd-2" });
+    sheets.tab(id, "Log")[1] = sheets.tab(id, "Log")[1]!.map(() => "");
+    expect((await store.readLog(ACCOUNT)).map((e) => e.changeId)).toEqual(["cmd-2"]);
+    await store.putRule(ACCOUNT, rule);
+    sheets.tab(id, "Rules")[1]![SHEET_TABS.Rules.indexOf("Filter IDs")] = "f1, f2 ";
+    expect((await store.getRule(ACCOUNT, "cmd-1"))?.filterIds).toEqual(["f1", "f2"]);
+  });
+
+  it("refuses a log time that isn't an ISO date-time", async () => {
+    const { sheets, id, store } = await sheetsStore();
+    await store.logChange(ACCOUNT, entry);
+    sheets.tab(id, "Log")[1]![SHEET_TABS.Log.indexOf("Time")] = "46000";
+    await expect(store.readLog(ACCOUNT)).rejects.toThrow(/Log row 2/);
+  });
+
+  it("uses the per-file Drive scope that the setup already authorizes", () => {
+    expect(SHEETS_SCOPE).toBe("https://www.googleapis.com/auth/drive.file");
   });
 
   it("refuses an account with no spreadsheet configured", async () => {
