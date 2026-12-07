@@ -620,6 +620,14 @@ describe("rule validation without false refusals", () => {
       expect(rule({ from: [domain] }), domain).toThrow(/shared by many/);
     }
   });
+
+  it("refuses every public suffix on the Public Suffix List, not only the hand-kept ones", () => {
+    for (const domain of ["@myshopify.com", "@s3.amazonaws.com", "@ltd.co.im", "@k12.ca.us"]) {
+      expect(rule({ from: [domain] }), domain).toThrow(/shared by many/);
+    }
+    // A name under a public suffix is someone's own domain: it needs DKIM evidence, as any domain does.
+    expect(rule({ from: ["@shop.myshopify.com"] })).toThrow(/DKIM/);
+  });
 });
 
 describe("revise", () => {
