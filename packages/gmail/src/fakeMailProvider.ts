@@ -173,8 +173,16 @@ export class FakeMailProvider implements MailProvider {
   async send(message: OutgoingMessage): Promise<{ id: string; threadId: string }> {
     buildMime(message); // the same checks the Gmail provider makes
     this.sent.push(message);
-    const headers: Record<string, string> = { To: message.to.join(", "), Subject: message.subject, ...message.headers };
+    const headers: Record<string, string> = {
+      From: this.account,
+      To: message.to.join(", "),
+      Subject: message.subject,
+      // Gmail gives every sent message a Message-ID.
+      "Message-ID": `<sent-${this.nextId}@fake.example>`,
+      ...message.headers,
+    };
     if (message.inReplyTo) headers["In-Reply-To"] = message.inReplyTo;
+    if (message.references?.length) headers.References = message.references.join(" ");
     const id = this.addMessage({ headers, labelIds: ["SENT"], threadId: message.threadId, text: message.text });
     return { id, threadId: this.require(id).threadId };
   }

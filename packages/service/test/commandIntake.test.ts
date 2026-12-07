@@ -236,10 +236,11 @@ describe("readCommand", () => {
   it("marks a replied-to message that is Sifter's own reply", async () => {
     const mail = mailbox();
     const { command } = replyScenario(mail, {
-      originalHeaders: { "X-Sifter-Command": "<cmd-0@mail.example.com>", From: "user@example.com" },
+      originalHeaders: { "X-Sifter-Command": "<cmd-0@mail.example.com>", "X-Sifter-Change": "change-0", From: "user@example.com" },
       originalLabelIds: ["SENT"],
     });
     const result = await readCommand(mail, OWNER, command);
+    expect(result.kind === "command" && result.command.repliedTo?.sifterChangeId).toBe("change-0");
     expect(result.kind === "command" && result.command.repliedTo?.isSifterReply).toBe(true);
     expect(result.kind === "command" && result.command.repliedTo?.sifterCommandId).toBe("<cmd-0@mail.example.com>");
   });

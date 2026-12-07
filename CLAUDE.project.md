@@ -11,6 +11,7 @@ Sifter manages Gmail filters from plain-English email commands sent to the user'
 │   │   ├── src/
 │   │   └── test/      # Vitest tests
 │   ├── ai/            # AiClient: Gemini and Claude on Vertex AI, prompt, output validation
+│   ├── app/           # Application API: plan, revise, previews, sender invariants
 │   ├── gmail/         # MailProvider interface, Gmail REST implementation, test fake
 │   └── service/       # Cloud Run HTTP service
 ├── tests/fixtures/    # Anonymized, header-only newsletter fixtures

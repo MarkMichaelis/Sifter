@@ -114,7 +114,7 @@ export function suggestMatch(identity: SenderIdentity): MatchSuggestion {
 }
 
 /** True when one of the DKIM-passing domains is the sender's domain or a parent or child of it. */
-function signedBySameOrganization(domain: string, signingDomains: readonly string[]): boolean {
+export function signedBySameOrganization(domain: string, signingDomains: readonly string[]): boolean {
   return signingDomains.some((d) => d === domain || domain.endsWith(`.${d}`) || d.endsWith(`.${domain}`));
 }
 

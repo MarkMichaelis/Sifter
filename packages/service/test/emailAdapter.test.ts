@@ -1,0 +1,172 @@
+import { describe, expect, it } from "vitest";
+import { FakeMailProvider } from "@sifter/gmail";
+import { AiOutputError, type AiClient, type Interpretation, type InterpretRequest } from "@sifter/ai";
+import { createApp, InMemoryChangeStore, type CallerContext, type Change } from "@sifter/app";
+import { readCommand, type OwnerConfig } from "../src/commandIntake.js";
+import { respondToCommand, type ChangeApplier, type CommandOutcome } from "../src/emailAdapter.js";
+
+function sentIdOf(outcome: CommandOutcome): string {
+  if (!("sentId" in outcome)) throw new Error(`nothing was sent (${outcome.kind})`);
+  return outcome.sentId;
+}
+
+const OWNER: OwnerConfig = { addresses: ["user@example.com"] };
+const ctx: CallerContext = { account: "user@example.com", ownerAddresses: ["user@example.com"], channel: "email" };
+
+const createRule: Interpretation = {
+  intent: "create",
+  rule: { name: "Acme billing", criteria: { listId: ["billing.acme.example"] }, actions: { addLabels: ["Receipts"], skipInbox: true } },
+};
+
+function setup(answers: Array<Interpretation | Error>) {
+  const mail = new FakeMailProvider("user@example.com");
+  const newsletter = mail.addMessage({
+    threadId: "t1",
+    headers: {
+      From: "Acme Billing <billing@acme.example>",
+      To: "user@example.com",
+      Subject: "Your March invoice",
+      "List-Id": "<billing.acme.example>",
+      "Message-ID": "<news-1@acme.example>",
+    },
+    text: "Your invoice is attached.",
+  });
+  const requests: InterpretRequest[] = [];
+  const ai: AiClient = {
+    async interpret(request) {
+      requests.push(request);
+      const next = answers.shift();
+      if (!next) throw new Error("no scripted answer");
+      if (next instanceof Error) throw next;
+      return next;
+    },
+  };
+  const applied: Array<{ id: string; version: number }> = [];
+  const store = new InMemoryChangeStore();
+  const apply: ChangeApplier = {
+    async apply(_ctx, change: Change) {
+      applied.push({ id: change.id, version: change.version });
+      await store.replace({ ...change, status: "applied" }, change.version);
+      return { summary: `Applied ${change.rule.name}.` };
+    },
+  };
+  const app = createApp({ mail, changes: store, now: () => Date.UTC(2026, 11, 1) });
+  const deps = { mail, ai, app, apply, owner: OWNER };
+  function command(text: string, extra: { inReplyTo?: string; headers?: Record<string, string> } = {}) {
+    return mail.addMessage({
+      threadId: "t1",
+      labelIds: ["SENT"],
+      headers: {
+        From: "user@example.com",
+        To: "user+sift@example.com",
+        Subject: "Re: Your March invoice",
+        "Message-ID": `<cmd-${Math.random()}@mail.example.com>`,
+        "In-Reply-To": extra.inReplyTo ?? "<news-1@acme.example>",
+        ...extra.headers,
+      },
+      text,
+    });
+  }
+  async function run(id: string) {
+    const read = await readCommand(mail, OWNER, id);
+    if (read.kind !== "command") throw new Error(`not a command: ${read.reason}`);
+    return respondToCommand(deps, ctx, read.command);
+  }
+  async function messageIdOf(id: string): Promise<string> {
+    const m = await mail.getMessage(id, { headers: ["Message-ID"] });
+    return m.headers.find((h) => h.name === "Message-ID")!.value;
+  }
+  return { mail, newsletter, requests, applied, command, run, messageIdOf };
+}
+
+describe("respondToCommand", () => {
+  it("previews a new rule in the command's thread, keyed to the command, with the replied-to message as untrusted data", async () => {
+    const t = setup([createRule]);
+    const id = t.command("Label these Receipts and skip the inbox.\n\nOn Mon, Acme Billing <billing@acme.example> wrote:\n> Your invoice is attached.\n");
+    const outcome = await t.run(id);
+    expect(outcome.kind).toBe("previewed");
+    expect(t.requests[0]?.command).toBe("Label these Receipts and skip the inbox.");
+    expect(t.requests[0]?.repliedTo).toMatchObject({ subject: "Your March invoice", listId: "billing.acme.example", suggestedMatch: "list:billing.acme.example" });
+    const reply = t.mail.sent.at(-1)!;
+    expect(reply.threadId).toBe("t1");
+    expect(reply.headers).toMatchObject({ "X-Sifter-Command": id, "X-Sifter-Change": id });
+    expect(reply.text).toContain("This matches 1 message");
+    expect(reply.text).toContain("list:billing.acme.example");
+    expect(reply.text).toContain("Reply \"yes\" to apply");
+    expect(t.applied).toEqual([]);
+  });
+
+  it("applies straight away on a standalone confirm, without a preview", async () => {
+    const t = setup([createRule]);
+    const id = t.command("Label these Receipts. Confirm.\n\nOn Mon, Acme Billing <billing@acme.example> wrote:\n> Your invoice is attached.\n");
+    const outcome = await t.run(id);
+    expect(outcome.kind).toBe("applied");
+    expect(t.applied).toEqual([{ id, version: 1 }]);
+    expect(t.mail.sent.at(-1)?.text).toContain("Applied Acme billing.");
+    // The confirmation goes straight to Trash, leaving a record without clutter.
+    const confirmation = await t.mail.getMessage(sentIdOf(outcome));
+    expect(confirmation.labelIds).toContain("TRASH");
+  });
+
+  it("applies the pending change when the owner answers Sifter's preview with yes", async () => {
+    const t = setup([createRule]);
+    const first = t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");
+    const previewed = await t.run(first);
+    const yes = t.command("Yes\n\nOn Mon, Sifter wrote:\n> This matches 1 message\n", { inReplyTo: await t.messageIdOf(sentIdOf(previewed)) });
+    const outcome = await t.run(yes);
+    expect(outcome.kind).toBe("applied");
+    expect(t.applied).toEqual([{ id: first, version: 1 }]);
+    expect(t.requests).toHaveLength(1);
+  });
+
+  it("revises the pending change from any other answer, and the next yes applies the revision", async () => {
+    const revised: Interpretation = { intent: "revise", rule: { ...createRule.rule, actions: { addLabels: ["Bills"] } } } as Interpretation;
+    const t = setup([createRule, revised]);
+    const first = t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");
+    const p1 = await t.run(first);
+    const change = t.command("Use the label Bills instead.\n\nOn Mon, Sifter wrote:\n> preview\n", { inReplyTo: await t.messageIdOf(sentIdOf(p1)) });
+    const p2 = await t.run(change);
+    expect(p2.kind).toBe("previewed");
+    expect(t.requests[1]?.pendingRule?.actions).toEqual({ addLabels: ["Receipts"], skipInbox: true });
+    expect(t.mail.sent.at(-1)?.headers).toMatchObject({ "X-Sifter-Change": first });
+    expect(t.mail.sent.at(-1)?.text).toContain("Bills");
+    const yes = t.command("yes", { inReplyTo: await t.messageIdOf(sentIdOf(p2)) });
+    await t.run(yes);
+    expect(t.applied).toEqual([{ id: first, version: 2 }]);
+  });
+
+  it("answers only once: a repeated notification for an answered command sends nothing", async () => {
+    const t = setup([createRule]);
+    const id = t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");
+    await t.run(id);
+    const sent = t.mail.sent.length;
+    const again = await t.run(id);
+    expect(again.kind).toBe("already-answered");
+    expect(t.mail.sent.length).toBe(sent);
+  });
+
+  it("asks to rephrase when the AI's answer can't be used, and explains a rule that can't be planned", async () => {
+    const t = setup([new AiOutputError("bad"), { intent: "create", rule: { name: "Me", criteria: { from: ["user@example.com"] }, actions: { skipInbox: true } } }]);
+    expect((await t.run(t.command("Do the thing.\n\nOn Mon, Acme wrote:\n> x\n"))).kind).toBe("rephrase");
+    expect(t.mail.sent.at(-1)?.text).toMatch(/rephrase/i);
+    expect((await t.run(t.command("Archive mail from me.\n\nOn Mon, Acme wrote:\n> x\n"))).kind).toBe("refused");
+    expect(t.mail.sent.at(-1)?.text).toMatch(/your own address/);
+  });
+
+  it("passes on the AI's question, and says plainly when an intent isn't available yet", async () => {
+    const t = setup([{ intent: "unclear", question: "Which label?" }, { intent: "undo" }]);
+    expect((await t.run(t.command("Label these.\n\nOn Mon, Acme wrote:\n> x\n"))).kind).toBe("asked");
+    expect(t.mail.sent.at(-1)?.text).toContain("Which label?");
+    expect((await t.run(t.command("Undo.\n\nOn Mon, Acme wrote:\n> x\n"))).kind).toBe("not-available");
+  });
+
+  it("asks for a new preview when yes answers a change that has expired or was already applied", async () => {
+    const t = setup([createRule]);
+    const first = t.command("Label these Receipts. Confirm.\n\nOn Mon, Acme wrote:\n> x\n");
+    const done = await t.run(first);
+    const yes = t.command("yes", { inReplyTo: await t.messageIdOf(sentIdOf(done)) });
+    const outcome = await t.run(yes);
+    expect(outcome.kind).toBe("not-pending");
+    expect(t.applied).toHaveLength(1);
+  });
+});

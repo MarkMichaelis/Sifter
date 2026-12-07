@@ -24,6 +24,8 @@ export const COMMAND_TAGS = ["sift", "sifter"] as const;
 
 /** The header Sifter puts on every reply it sends, naming the command it answers. */
 export const SIFTER_COMMAND_HEADER = "X-Sifter-Command";
+/** On Sifter's preview replies: the pending change the preview shows, which a "yes" applies. */
+export const SIFTER_CHANGE_HEADER = "X-Sifter-Change";
 
 /**
  * Headers read from the replied-to message: everything sender identity and
@@ -91,6 +93,8 @@ export interface Command {
     isSifterReply: boolean;
     /** The X-Sifter-Command value (the command it answered), only when isSifterReply. */
     sifterCommandId?: string;
+    /** The X-Sifter-Change value (the pending change a preview shows), only when isSifterReply. */
+    sifterChangeId?: string;
   };
 }
 
@@ -163,7 +167,7 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
   const wanted = [...inReplyTo, ...references.slice(-1)];
   let original: MailMessage | undefined;
   if (wanted.length) {
-    const thread = await mail.getThread(meta.threadId, [...REPLIED_TO_HEADERS, SIFTER_COMMAND_HEADER]);
+    const thread = await mail.getThread(meta.threadId, [...REPLIED_TO_HEADERS, SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER]);
     for (const id of wanted) {
       const found = thread.filter(
         (m) => m.id !== messageId && messageIds(firstHeader(headersFromList(m.headers), "Message-ID"))[0] === id,
@@ -176,11 +180,13 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
     if (original) {
       const sifterCommandId = firstHeader(headersFromList(original.headers), SIFTER_COMMAND_HEADER)?.trim();
       const isSifterReply = sifterCommandId !== undefined && sentByOwner(original, owner);
+      const sifterChangeId = firstHeader(headersFromList(original.headers), SIFTER_CHANGE_HEADER)?.trim();
       command.repliedTo = {
         messageId: original.id,
         headers: original.headers.filter((h) => REPLIED_TO_HEADERS.some((n) => n.toLowerCase() === h.name.toLowerCase())),
         isSifterReply,
         ...(isSifterReply ? { sifterCommandId } : {}),
+        ...(isSifterReply && sifterChangeId ? { sifterChangeId } : {}),
       };
     }
   }

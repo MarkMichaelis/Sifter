@@ -1,0 +1,94 @@
+import { z } from "zod";
+import { Actions, Criteria, type Enforcement } from "@sifter/core";
+
+/** Who is calling and for which mailbox. Every use case acts on this account only. */
+export interface CallerContext {
+  account: string;
+  /** The account's own addresses, including group addresses that deliver to it. */
+  ownerAddresses: readonly string[];
+  channel: "email" | "mcp";
+}
+
+/** A rule as a caller proposes it. Sifter assigns the ID and decides the enforcement. */
+export const RuleInput = z
+  .object({
+    name: z.string().trim().min(1).max(100),
+    criteria: Criteria,
+    actions: Actions,
+    group: z.string().trim().min(1).max(100).optional(),
+  })
+  .strict();
+export type RuleInput = z.infer<typeof RuleInput>;
+
+export type ChangeStatus = "pending" | "applying" | "applied" | "undoing" | "undone";
+
+/** One Gmail filter the change will create. */
+export interface PlannedFilter {
+  criteria: Criteria;
+  actions: Actions;
+}
+
+export interface PreviewRow {
+  /** When the message arrived, as an ISO date-time. */
+  date: string;
+  /** The real sender, as Sifter identifies it. */
+  sender: string;
+  /** The From address, only when it differs from the real sender. */
+  from?: string;
+  to: string;
+  subject: string;
+  listId?: string;
+  location: "inbox" | "archived";
+  unread: boolean;
+  /** A few words around the matched words, which are wrapped in **. */
+  snippet?: string;
+  /** This message's value for each other criterion the rule uses, by column name. */
+  values: Record<string, string>;
+}
+
+export interface Preview {
+  /** Gmail's estimate of how many messages match now. */
+  total: number;
+  /** Up to three subjects of matching messages. */
+  samples: string[];
+  /** The 20 most recent matching messages. */
+  rows: PreviewRow[];
+  /** Extra columns shown, one per criterion beyond sender, To, subject and List-ID. */
+  columns: string[];
+  /** The Gmail search the filter uses. */
+  query: string;
+}
+
+export interface Change {
+  /** For email, the command's message ID, so planning again finds the same change. */
+  id: string;
+  account: string;
+  kind: "rule";
+  status: ChangeStatus;
+  /** Incremented by every revision; apply refuses a change revised since it was shown. */
+  version: number;
+  rule: RuleInput;
+  enforcement: Enforcement;
+  filters: PlannedFilter[];
+  processInbox: boolean;
+  preview: Preview;
+  channel: CallerContext["channel"];
+  createdAt: number;
+  expiresAt: number;
+}
+
+/** The request can't be planned as given; the message says why, for the person. */
+export class PlanError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PlanError";
+  }
+}
+
+/** The change doesn't exist, has expired, or is no longer pending. */
+export class ChangeNotPendingError extends Error {
+  constructor(id: string, reason: string) {
+    super(`Change ${id} ${reason}.`);
+    this.name = "ChangeNotPendingError";
+  }
+}
