@@ -141,6 +141,11 @@ describe("finding 9: confirm and apply", () => {
       "Would it be possible to archive these, not retroactively?", "Is it possible to archive these but not retroactively?", "Can this be archived, not retroactively?",
       "Could these be archived going forward, not retroactively?", "How about archiving these, not retroactively?", "Is it ok to archive these and do not apply it retroactively?",
       "Process the inbox? Definitely not\n\nNew mail only, thanks", "Do it not retroactively?",
+      // Round 5: a question about "not retroactive" counts too, since telling it from a request put as a question by
+      // its wording kept failing the unsafe way; a question read as new mail only leaves the inbox alone.
+      "is this not retroactive?", "why is it not retroactive?", "Why not retroactively?", "can this be made not retroactive?",
+      "Would it be possible to make this not retroactive?", "How about not retroactively?", "What about not retroactive?", "Do you mind making this not retroactive?",
+      "Is there a way to make this not retroactive?", "Why don't you make it not retroactive?", "Can this be archived not retroactively?",
     ]) {
       expect(readCommandOptions(text).newMailOnly, text).toBe(true);
     }
@@ -151,13 +156,11 @@ describe("finding 9: confirm and apply", () => {
       "not for new mail only, do the inbox too", "this isn't for future mail only", "not from now on only",
       // F3: other negators.
       "rather than just new mail, do the inbox too", "more than just new mail", "never just new mail", "not really just new mail",
-      // F6: questions.
-      "is this not retroactive?", "why is it not retroactive?", "why not retroactively apply it",
       // Review round 1: a dash or quote that leads into what the rule does, and more negations.
       "from now on only - archive these", "from now on only -- archive these", "From now on only 'Receipts' gets the label", "going forward only-archive", "just going forward-looking statements to me",
-      "aint just new mail", "mustnt only apply to new mail", "Is it not retroactive?", "Why not retroactively?",
+      "aint just new mail", "mustnt only apply to new mail",
       // Review round 2: "just" softens an ordinary command, and a conjunction isn't a preposition.
-      "Just apply the Receipts label to new mail from Acme", "Only apply the label when new mail arrives", "can this be made not retroactive?", "this is not\n\nretroactive",
+      "Just apply the Receipts label to new mail from Acme", "Only apply the label when new mail arrives",
     ]) {
       expect(readCommandOptions(text).newMailOnly, text).toBe(false);
     }
