@@ -266,7 +266,7 @@ export function groupFits(rules: RuleStore, members: readonly GroupMember[]): bo
 /** Refuses a group the rule store couldn't record (spec: Groups). */
 export function checkGroupFits(rules: RuleStore, name: string, members: readonly GroupMember[]): void {
   if (!groupFits(rules, members)) {
-    throw new PlanError(`The group "${name}" would have ${members.length} senders, more than the rule spreadsheet can hold in one group. Start a second group for the rest.`);
+    throw new PlanError(`The group "${name}" would have ${members.length} members, more than the rule spreadsheet can hold in one group. Start a second group for the rest.`);
   }
 }
 
