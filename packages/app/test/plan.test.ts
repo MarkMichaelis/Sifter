@@ -191,6 +191,20 @@ describe("planRule", () => {
     const fromMe = (criteria: object) => () =>
       validateRuleInput({ name: "Me", criteria: { from: ["user@example.com"], ...criteria }, actions: { skipInbox: true } }, ctx);
     for (const criteria of [
+      { hasWords: "*" },
+      { hasWords: "." },
+      { hasWords: '""' },
+      { hasWords: "()" },
+      { hasWords: "OR" },
+      { hasWords: "NOT zzz" },
+      { hasWords: "+-zzz" },
+      { hasWords: "a,-zzz" },
+      { hasWords: "a|-zzz" },
+      { header: { name: "DKIM-Signature", value: "v=1" } },
+      { header: { name: "Received-SPF", value: "pass" } },
+      { header: { name: "X-Received", value: "by" } },
+      { header: { name: "Subject", value: "*" } },
+      { header: { name: "X-Mailer", value: "*" } },
       { hasWords: "-zzzqqq" },
       { subjectWords: "(-zzzqqq)" },
       { hasWords: "a OR -a" },
@@ -200,8 +214,10 @@ describe("planRule", () => {
     ]) {
       expect(fromMe(criteria), JSON.stringify(criteria)).toThrow(PlanError);
     }
-    // A negated word inside a quoted phrase is just a word.
+    // A negated word inside a quoted phrase is just a word, and a newsletter header is content.
     expect(fromMe({ hasWords: '"Acme -Weekly"' })()).toBeTruthy();
+    expect(fromMe({ header: { name: "X-Newsletter", value: "acme-weekly" } })()).toBeTruthy();
+    expect(fromMe({ header: { name: "List-Unsubscribe-Post", value: "One-Click" } })()).toBeTruthy();
   });
 
   it("refuses any search operator in free text, however it is joined on", () => {
@@ -211,7 +227,29 @@ describe("planRule", () => {
       expect(words(bad), bad).toThrow(/search operator/);
     }
     expect(words('"from:user" news')()).toBeTruthy();
+    expect(words("Order:1234")).toThrow(/double quotes/);
     expect(words("Meeting at 10:30")()).toBeTruthy();
+  });
+
+  it("holds recipient fields, file names and header values to the same rules", () => {
+    const rule = (criteria: object) => () =>
+      validateRuleInput({ name: "S", criteria: { listId: ["billing.acme.example"], ...criteria }, actions: { skipInbox: true } }, ctx);
+    expect(rule({ to: ["x,from:first.last@corp.example"] })).toThrow(PlanError);
+    expect(rule({ cc: ["<a@b.example>"] })).toThrow(PlanError);
+    expect(rule({ deliveredTo: ["a@b.example,from:me"] })).toThrow(PlanError);
+    expect(rule({ filename: "x,from:me" })).toThrow(PlanError);
+    expect(rule({ header: { name: "X-Campaign", value: "a,from:me" } })).toThrow(PlanError);
+    expect(rule({ to: ["o'brien@shop.example"], filename: "invoice.pdf" })()).toBeTruthy();
+  });
+
+  it("allows ordinary subjects, apostrophes, joined emoji and list IDs", () => {
+    const ok = (criteria: object, from = ["billing@acme.example"]) =>
+      validateRuleInput({ name: "S", criteria: { from, ...criteria }, actions: { skipInbox: true } }, ctx);
+    expect(ok({ subjectWords: "Weekly digest - March" }).criteria.subjectWords).toBe("Weekly digest - March");
+    expect(ok({ subjectWords: "Family \u{1F468}\u200D\u{1F469} news" })).toBeTruthy();
+    expect(ok({}, ["o'brien@shop.example"])).toBeTruthy();
+    expect(ok({ listId: ["acme-news"] })).toBeTruthy();
+    expect(ok({ listId: ["news+daily.acme.example"] })).toBeTruthy();
   });
 
   it("refuses line breaks and control characters in free text", () => {
