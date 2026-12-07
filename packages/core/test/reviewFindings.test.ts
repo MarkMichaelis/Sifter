@@ -101,6 +101,21 @@ describe("finding 9: confirm and apply", () => {
     }
   });
 
+  it("recognizes from-now-on and future-mail ways of saying new mail only (#84)", () => {
+    for (const text of [
+      "future mail only, do the inbox too", "going forward only and do the inbox", "not retroactively, include the inbox", "just new mail from now on. inbox too",
+      "Archive these, future mail only", "only future messages", "only incoming mail", "upcoming emails only", "just new messages",
+      "from now on only", "only from now on", "Label these going forward only", "only going forward", "from here on out only",
+      "don't apply it retroactively", "do not apply this retroactively", "not retroactive", "non-retroactive please", "never retroactively",
+    ]) {
+      expect(readCommandOptions(text), text).toMatchObject({ newMailOnly: true, includeInbox: false });
+    }
+    // "From now on" alone says what the rule does, not that the inbox is left alone.
+    for (const text of ["From now on, archive these", "Going forward, label these Receipts", "archive future mail from this sender", "label new mail from them", "is it retroactive?", "apply it retroactively"]) {
+      expect(readCommandOptions(text).newMailOnly, text).toBe(false);
+    }
+  });
+
   it("recognizes asking for the inbox too, which a later answer uses to undo an earlier new mail only (#81)", () => {
     for (const text of ["Receipts, and do the inbox too", "Process the inbox", "include existing mail", "apply it to my inbox as well", "Inbox too.", "Receipts and please do the inbox too", "do the inbox too please", "Receipts - do the inbox too", "Receipts — do the inbox too", "Receipts.\n\nDo the inbox too", "important: do the inbox too",
       // Round 4: a sign-off after a blank line.
