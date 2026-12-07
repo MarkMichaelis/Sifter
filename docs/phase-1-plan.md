@@ -217,7 +217,7 @@ Google can't be the authorization server directly: it doesn't issue tokens for a
 
 ## Testing and acceptance criteria
 
-**Tests:** Vitest unit tests for `core`, covering the compiler, size splitting, match selection, reply stripping and schema validation. Match selection uses the anonymized header fixtures in `tests/fixtures/newsletter-headers`, including newsletters that appear to come from the account owner. AI parsing is tested against recorded responses, plus a live check of about 30 sample commands run against both Gemini and Claude to compare accuracy. The Gmail layer runs behind its interface, with a fake for tests. For live checks, `scripts/seed-test-mail.ts` imports the same fixtures into a new test mailbox (decision 60).
+**Tests:** Vitest unit tests for `core`, covering the compiler, size splitting, match selection, reply stripping and schema validation. Match selection uses the anonymized header fixtures in `tests/fixtures/newsletter-headers`, including newsletters that appear to come from the account owner. AI parsing is tested against recorded responses, plus a live check of about 30 sample commands run against both Gemini and Claude to compare accuracy. The Gmail layer runs behind its interface, with a fake for tests. For live checks, `scripts/seed-test-mail.ts` imports the same fixtures into a new test mailbox (decision 61).
 
 **Phase 1 is done when:**
 
