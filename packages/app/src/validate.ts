@@ -43,7 +43,7 @@ const RECIPIENT_HEADERS = new Set([
 /** Headers a group sets to the message's original sender. */
 const ORIGINAL_SENDER_HEADERS = new Set(["x-original-from", "x-original-sender", "sender"]);
 /** Second-level labels under a country code that are public suffixes (co.uk, com.au and the like). */
-const PUBLIC_SECOND_LEVEL = new Set(["co", "com", "org", "net", "ac", "gov", "edu", "ne", "or", "go", "gv", "mil", "ltd", "plc", "me", "sch", "nhs", "nom", "police", "mod"]);
+const PUBLIC_SECOND_LEVEL = new Set(["co", "com", "org", "net", "ac", "gov", "edu", "ne", "or", "go", "gv", "mil", "ltd", "plc", "me", "sch", "nhs", "nom", "police"]);
 /** Other public suffixes, where anyone can have a name of their own (from the Public Suffix List). */
 const PUBLIC_SUFFIXES = new Set([
   "uk.com", "us.com", "eu.com", "gb.net", "uk.net", "jpn.com", "za.com",
@@ -58,7 +58,7 @@ const CONTENT_HEADER = /^(?:list-id$|x-(?!received|google-|gm-|original-|forward
 
 const ADDRESS = /^[A-Za-z0-9.!#$%&'+/=?^_`|~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 /** A domain ends in a top-level label of letters (or an internationalised one), so a version number such as 6.9.1 isn't one. */
-const DOMAIN = /^@?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:[A-Za-z]{2,}|xn--[A-Za-z0-9-]+)$/;
+const DOMAIN = /^@?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:[A-Za-z]{2,}|xn--[A-Za-z0-9-]+)$/i;
 const LIST_ID = /^[A-Za-z0-9_~+-]+(?:\.[A-Za-z0-9_~+-]+)*$/;
 
 /**
@@ -143,7 +143,8 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
   const header = criteria.header && { name: criteria.header.name, value: criteria.header.value.replace(/^<(.*)>$/, "$1") };
   const headerName = header?.name.toLowerCase();
   // Brackets, a wildcard or a trailing dot don't stop a value from naming an address; it is then held to the rules as written.
-  const looksLikeAddress = !!header && (ADDRESS.test(senderShape(header.value)) || DOMAIN.test(senderShape(header.value)));
+  // Any value with an @ is one, as Sifter matches it (a bad one is then refused); a bare dotted value only with a real top-level label.
+  const looksLikeAddress = !!header && (senderShape(header.value).includes("@") || DOMAIN.test(senderShape(header.value)));
   const recipientHeader = header && RECIPIENT_HEADERS.has(headerName!) && looksLikeAddress ? header : undefined;
   if (recipientHeader && !ADDRESS.test(recipientHeader.value) && !DOMAIN.test(recipientHeader.value)) {
     throw new PlanError(`"${recipientHeader.value}" isn't a plain address or domain.`);
@@ -215,7 +216,14 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
     if (rule.actions.neverSpam) throw new PlanError("A rule that matches a header is checked by Sifter on inbox mail, so it can't keep mail out of spam.");
     if (rule.group) throw new PlanError("A rule that matches a header is checked by Sifter itself, so it can't join a group, whose senders become Gmail filters. Send it without the group.");
     // Sifter matches a whole domain only when written @domain, so a bare one would match nothing.
-    const bare = [...(criteria.from ?? []), ...(criteria.to ?? []), ...(criteria.cc ?? []), ...(criteria.deliveredTo ?? []), ...(senderHeader ? [senderHeader.value] : [])].find(
+    const bare = [
+      ...(criteria.from ?? []),
+      ...(criteria.to ?? []),
+      ...(criteria.cc ?? []),
+      ...(criteria.deliveredTo ?? []),
+      ...(senderHeader ? [senderHeader.value] : []),
+      ...(recipientHeader ? [recipientHeader.value] : []),
+    ].find(
       (v) => !v.includes("@"),
     );
     if (bare) throw new PlanError(`Write the whole domain as @${bare.toLowerCase()} in a rule that matches a header.`);
@@ -284,7 +292,12 @@ function isOwnListId(id: string, own: Owned): boolean {
 function hasContentTerm(criteria: Criteria, own: Owned): boolean {
   const header = criteria.header;
   const contentHeader = !!header && CONTENT_HEADER.test(header.name) && hasPositiveWord(header.value, own);
-  return !!(criteria.listId || hasPositiveWord(criteria.subjectWords, own) || contentHeader || (criteria.hasWords && everyAlternativeHasWord(criteria.hasWords, own)));
+  return !!(
+    criteria.listId ||
+    (criteria.subjectWords && everyAlternativeHasWord(criteria.subjectWords, own)) ||
+    contentHeader ||
+    (criteria.hasWords && everyAlternativeHasWord(criteria.hasWords, own))
+  );
 }
 
 /**
@@ -306,26 +319,38 @@ function withoutOwn(text: string, own: Owned): string {
  * Whether every way Gmail could read search text needs a real word: OR
  * (uppercase only, as Gmail reads it) and | separate alternatives, and
  * brackets group, so `Handyman (tips OR family)` always needs "Handyman".
- * Quoted phrases are one term. Text Gmail might read some other way (an
- * unmatched bracket or quote, or braces, which the schema refuses anyway)
- * counts as not.
+ * Quoted phrases are one term. Text Gmail might read some other way counts
+ * as not: an OR joined to punctuation (`acme,OR,family`), an OR or bracket
+ * with nothing on one side, and an unmatched bracket or quote or braces
+ * (which the schema refuses anyway). Gmail reads only an uppercase OR as
+ * the operator (Google's search help writes it so).
  */
 function everyAlternativeHasWord(text: string, own: Owned): boolean {
   if ((text.match(/"/g) ?? []).length % 2 || /[{}]/.test(text)) return false;
   const tokens = text.match(/"[^"]*"|[()|]|[^"()|\s]+/g) ?? [];
+  if (tokens.some((t) => t !== "OR" && !t.startsWith('"') && /(?:^|[^\p{L}\p{N}])OR(?:[^\p{L}\p{N}]|$)/u.test(t))) return false;
   let at = 0;
   // Alternatives joined by OR or |, up to `close`: true when each needs a word.
   const expression = (close: string | undefined): boolean => {
     let all = true;
     let any = false;
+    let terms = 0;
     for (;;) {
       const t = tokens[at++];
-      if (t === close) return all && any;
+      if (t === close) {
+        if (!terms) throw new SyntaxError("empty");
+        return all && any;
+      }
       if (t === undefined || t === ")") throw new SyntaxError("unbalanced");
       if (t === "OR" || t === "|") {
+        if (!terms) throw new SyntaxError("empty");
         all &&= any;
         any = false;
-      } else if (t === "(") {
+        terms = 0;
+        continue;
+      }
+      terms++;
+      if (t === "(") {
         any = expression(")") || any;
       } else {
         any = hasPositiveWord(t, own) || any;
