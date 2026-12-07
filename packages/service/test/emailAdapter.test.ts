@@ -287,6 +287,24 @@ describe("respondToCommand", () => {
     expect(t2.mail.sent.at(-1)?.headers).toMatchObject({ "X-Sifter-Change": first2 });
   });
 
+  it("doesn't call a rule applied while it is still being applied, and \"yes\" in answer finishes it (#56)", async () => {
+    const t = setup([createRule, createRule]);
+    const first = t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");
+    const preview = sentIdOf(await t.run(first));
+    const change = (await t.store.get(ctx.account, first))!;
+    // An apply that started and stopped (its lease has run out).
+    await t.store.replace({ ...change, status: "applying" } as Change, change.version);
+    const outcome = await t.run(t.command("Use Bills.", { inReplyTo: await t.messageIdOf(preview) }));
+    expect(outcome.kind).toBe("too-late");
+    const answer = t.mail.sent.at(-1)!;
+    expect(answer.text).toMatch(/being applied/);
+    expect(answer.text).not.toMatch(/was applied|already applied/);
+    expect(answer.text).toMatch(/"yes"/);
+    const yes = t.command("yes", { inReplyTo: await t.messageIdOf(sentIdOf(outcome)) });
+    expect((await t.run(yes)).kind).toBe("applied");
+    expect((await t.store.get(ctx.account, first))?.status).toBe("applied");
+  });
+
   it("keeps a late revise and its 'not used' answer out of Trash when clean-up runs again (#56)", async () => {
     const revised: Interpretation = { intent: "revise", rule: { ...createRule.rule, actions: { addLabels: ["Bills"] } } } as Interpretation;
     const t = setup([createRule, revised]);

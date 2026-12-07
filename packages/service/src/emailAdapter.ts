@@ -133,6 +133,19 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
   return preview(deps, command, change);
 }
 
+/**
+ * Answers a revision that came after the change was taken by an apply. Sending the command again would make a second
+ * rule, so it points to undo. While the apply is still running it may yet fail and leave the change pending, so it
+ * isn't called applied: "yes" finishes it or shows the current preview.
+ */
+function tooLate(deps: EmailAdapterDeps, command: Command, change: Change, applied: string): Promise<CommandOutcome> {
+  const text =
+    change.status === "applying"
+      ? 'That rule was being applied when your reply was read, so your reply wasn\'t used. Reply "yes" to finish applying it and see the result, or reply just "undo" to reverse it. To change it afterwards, send a new command in a new email.'
+      : `${applied} Send a new command in a new email to change it, or reply just "undo" to reverse it.`;
+  return reply(deps, command, "too-late", text, change.id);
+}
+
 async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, changeId: string): Promise<CommandOutcome> {
   const change = await deps.app.getChange(ctx, changeId);
   if (UNDO.test(command.text.trim())) return undoAndConfirm(deps, ctx, command, changeId, change);
@@ -169,7 +182,7 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
   }
   if (change.status !== "pending") {
     // With the change ID, so "undo" in answer to it reaches the change.
-    return reply(deps, command, "too-late", 'That rule was already applied, so it can\'t be revised here. Send a new command in a new email to change it, or reply just "undo" to reverse it.', change.id);
+    return tooLate(deps, command, change, "That rule was already applied, so it can't be revised here.");
   }
 
   // An answer to Sifter's question about this change is read with the commands that led to it since the preview.
@@ -200,7 +213,7 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
       if (current?.status === "pending") return preview(deps, command, current, "The rule changed while your reply was read, so your reply wasn't used. Here is the current preview; reply again to change it.");
       if (current?.status === "applying" || current?.status === "applied") {
         // Sending the command again would make a second rule, so point to undo instead.
-        return reply(deps, command, "too-late", 'That rule was applied while your reply was read, so your reply wasn\'t used. Send a new command in a new email to change it, or reply just "undo" to reverse it.', change.id);
+        return tooLate(deps, command, current, "That rule was applied while your reply was read, so your reply wasn't used.");
       }
       return reply(deps, command, "not-pending", "That preview is no longer pending. Send the command again for a new preview.");
     }

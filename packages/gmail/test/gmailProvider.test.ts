@@ -628,6 +628,27 @@ describe("GmailProvider errors and retries", () => {
     expect(((await provider.listAddedMessages("1").catch((e: unknown) => e)) as { rateLimited?: boolean }).rateLimited).toBe(false);
   });
 
+  it("reads a 403's reasons whole, so a lasting reason or message that only mentions a limit isn't retried (#56)", async () => {
+    const lasting = [
+      { code: 403, errors: [{ reason: "storageQuotaExceeded" }] },
+      { code: 403, message: "rateLimitExceeded is not why: the caller does not have permission", errors: [{ reason: "forbidden" }] },
+      { code: 403, message: "Daily quota exceeded." },
+    ];
+    for (const error of lasting) {
+      const { provider } = harness([at("GET", "/history", () => json({ error }, 403))]);
+      expect(((await provider.listAddedMessages("1").catch((e: unknown) => e)) as { rateLimited?: boolean }).rateLimited, JSON.stringify(error)).toBe(false);
+    }
+    const limits = [
+      { code: 403, errors: [{ reason: "userRateLimitExceeded" }] },
+      { code: 403, errors: [{ reason: "forbidden" }, { reason: "rateLimitExceeded" }] },
+      { code: 403, status: "PERMISSION_DENIED", details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "RATE_LIMIT_EXCEEDED" }] },
+    ];
+    for (const error of limits) {
+      const { provider } = harness([at("GET", "/history", () => json({ error }, 403))]);
+      expect(((await provider.listAddedMessages("1").catch((e: unknown) => e)) as { rateLimited?: boolean }).rateLimited, JSON.stringify(error)).toBe(true);
+    }
+  });
+
   it("retries a read that failed in the network", async () => {
     let calls = 0;
     const provider = new GmailProvider({
