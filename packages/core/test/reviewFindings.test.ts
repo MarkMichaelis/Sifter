@@ -332,3 +332,16 @@ describe("re-review: a name with no letters or digits never stands in for the re
     expect(suggestMatch(identity).criteria).toEqual({ from: ["group@example.com"], hasWords: '"दैनिक"' });
   });
 });
+
+describe("PR 46 review: a DKIM header.i with a local part", () => {
+  it("takes only the domain after the @ as the signing domain", () => {
+    const identity = identifySender(
+      headers(
+        "Authentication-Results: mx.example.com; dkim=pass header.i=bank.example@attacker.example; dkim=pass header.d=other.example",
+        "From: Someone <x@attacker.example>",
+      ),
+      OWNER,
+    );
+    expect(identity.signingDomains).toEqual(["attacker.example", "other.example"]);
+  });
+});

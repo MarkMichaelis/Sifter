@@ -8,25 +8,15 @@ import { PlanError, RuleInput, type CallerContext } from "./types.js";
 
 /** Headers that name a sender; matching one of them is matching a sender, not content. */
 const SENDER_HEADERS = new Set(["from", "sender", "reply-to", "return-path", "x-original-from", "x-original-sender"]);
-/** Headers that every message to you carries, or that the mail system adds: never a content term. */
-const NOT_CONTENT_HEADERS = new Set([
-  ...SENDER_HEADERS,
-  "to",
-  "cc",
-  "bcc",
-  "delivered-to",
-  "x-original-to",
-  "received",
-  "date",
-  "message-id",
-  "mime-version",
-  "content-type",
-  "authentication-results",
-]);
+/**
+ * Only a header a newsletter sets for itself counts as content: List-*
+ * headers, and X- headers other than those mail systems add on the way.
+ */
+const CONTENT_HEADER = /^(?:list-|x-(?!received|google-|gm-|original-|forwarded-|ms-|spam|ham|mailer-daemon))/i;
 
-const ADDRESS = /^[A-Za-z0-9.!#$%&+/=?^_`|~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+const ADDRESS = /^[A-Za-z0-9.!#$%&'+/=?^_`|~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 const DOMAIN = /^@?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
-const LIST_ID = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+$/;
+const LIST_ID = /^[A-Za-z0-9_~+-]+(?:\.[A-Za-z0-9_~+-]+)*$/;
 
 /**
  * Gmail search operators. In free text they would change what the filter
@@ -37,9 +27,12 @@ const LIST_ID = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+$/;
 const KNOWN_OPERATOR =
   /(?:^|[^A-Za-z])(?:from|to|cc|bcc|subject|list|label|deliveredto|has|is|in|category|filename|larger|smaller|size|after|before|older|newer|older_than|newer_than|rfc822msgid|around|header|replyto|header_name)\s*:/i;
 const ANY_OPERATOR = /[A-Za-z_]:\S/;
-/** A word negated outside a quoted phrase: that is what doesNotHave is for. */
-const NEGATED = /(?:^|[\s(])-/;
-const CONTROL = /[\p{Cc}\p{Zl}\p{Zp}\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/u;
+/** A negated term outside a quoted phrase (`-word`, `NOT word`): that is what doesNotHave is for. */
+const NEGATED = /(?:^|[^\p{L}\p{N}])-(?=[\p{L}\p{N}"(])|\bNOT\b/u;
+/** A real word: two letters or digits in a row. */
+const WORD = /[\p{L}\p{N}]{2}/u;
+const CONTROL = /[\p{Cc}\p{Zl}\p{Zp}\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\ufeff]/u;
+const OPERATOR_HINT = 'put a phrase with a colon in double quotes, or use the rule\'s own fields';
 
 /**
  * Checks a rule against the schema and the sender invariants the schema
@@ -58,7 +51,7 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
     if (CONTROL.test(text)) throw new PlanError(`The ${field} words must be on one line, without control characters.`);
     const unquoted = text.replace(/"[^"]*"/g, " ");
     if (KNOWN_OPERATOR.test(unquoted) || ANY_OPERATOR.test(unquoted)) {
-      throw new PlanError(`The ${field} words can't contain a Gmail search operator such as "from:"; use the rule's own fields instead.`);
+      throw new PlanError(`The ${field} words can't contain a Gmail search operator such as "from:"; ${OPERATOR_HINT}.`);
     }
     if (field !== "doesNotHave" && NEGATED.test(unquoted)) {
       throw new PlanError(`The ${field} words can't exclude words; use "doesn't have" for that.`);
@@ -66,6 +59,14 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
   }
   for (const id of criteria.listId ?? []) {
     if (!LIST_ID.test(id)) throw new PlanError(`"${id}" isn't a mailing-list ID.`);
+  }
+  for (const entry of [...(criteria.to ?? []), ...(criteria.cc ?? []), ...(criteria.deliveredTo ?? [])]) {
+    if (!ADDRESS.test(entry) && !DOMAIN.test(entry)) throw new PlanError(`"${entry}" isn't a plain address or domain.`);
+  }
+  for (const value of [criteria.filename, criteria.header?.value]) {
+    if (value && (value.includes(",") || KNOWN_OPERATOR.test(value) || ANY_OPERATOR.test(value))) {
+      throw new PlanError(`"${value}" can't contain a comma or a Gmail search operator.`);
+    }
   }
 
   const owners = new Set(ctx.ownerAddresses.map(canonicalAddress));
@@ -131,6 +132,14 @@ function coveredBy(domain: string, evidence: SenderIdentity | undefined): boolea
 }
 
 function hasContentTerm(criteria: Criteria): boolean {
-  const contentHeader = !!criteria.header && !NOT_CONTENT_HEADERS.has(criteria.header.name.toLowerCase());
-  return !!(criteria.listId || criteria.subjectWords || criteria.hasWords || contentHeader);
+  const header = criteria.header;
+  const contentHeader = !!header && CONTENT_HEADER.test(header.name) && WORD.test(header.value);
+  return !!(criteria.listId || hasPositiveWord(criteria.subjectWords) || hasPositiveWord(criteria.hasWords) || contentHeader);
+}
+
+/** Whether search text holds a real word to match, not only punctuation, OR or AND. Negation is refused earlier. */
+function hasPositiveWord(text: string | undefined): boolean {
+  if (!text) return false;
+  if ([...text.matchAll(/"([^"]*)"/g)].some((m) => WORD.test(m[1] ?? ""))) return true;
+  return WORD.test(text.replace(/"[^"]*"/g, " ").replace(/\b(?:OR|AND)\b/g, " "));
 }

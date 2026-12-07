@@ -211,7 +211,7 @@ export function renderPreview(change: Change): string {
   const samples = preview.samples.length ? `, for example: ${preview.samples.map((s) => `'${clean(s, 80)}'`).join(", ")}` : "";
   const lines = [
     `This matches ${count}${samples}.`,
-    `Filter: \`${clean(preview.query, 600)}\` → ${describeActions(change.rule.actions)}.`,
+    `Filter: \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}.`,
     `Rule name (the AI's wording): ${clean(change.rule.name)}`,
     change.processInbox
       ? "It also applies to matching mail already in your inbox."

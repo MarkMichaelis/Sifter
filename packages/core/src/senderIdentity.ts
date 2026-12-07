@@ -118,7 +118,13 @@ export function identifySender(headers: HeaderMap, owner: OwnerIdentity): Sender
       receivingResults
         .split(";")
         .filter((part) => /^\s*dkim=pass\b/i.test(part))
-        .flatMap((part) => [...part.matchAll(/header\.[di]=@?([A-Za-z0-9.-]+)/g)].map((m) => (m[1] ?? "").toLowerCase())),
+        // header.d is a domain; header.i is an identity whose domain follows its last "@".
+        .flatMap((part) =>
+          [...part.matchAll(/header\.([di])=([^\s;]+)/g)].map((m) => {
+            const value = m[1] === "i" ? (m[2] ?? "").slice((m[2] ?? "").lastIndexOf("@") + 1) : (m[2] ?? "");
+            return /^[A-Za-z0-9.-]+$/.test(value) ? value.toLowerCase() : "";
+          }),
+        ),
     ),
   ].filter((d) => d && !isOwnerDomain(d));
 
