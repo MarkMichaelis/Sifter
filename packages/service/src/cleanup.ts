@@ -31,12 +31,16 @@ export async function ensureCommandFilter(mail: MailProvider, owner: OwnerConfig
  * a preview is already in Trash). Only messages you sent are touched, since
  * anyone can add Sifter's headers. The commands and questions that led to
  * the change (an answer to Sifter's question, and the command it asked
- * about, and so on back) go too. Safe to repeat.
+ * about, and so on back) go too. A reply that came too late to be used, and
+ * Sifter's answer saying so, stay. Safe to repeat.
  */
 export async function cleanUpAfterApply(mail: MailProvider, owner: OwnerConfig, threadId: string, changeId: string, commandId: string): Promise<void> {
   const thread = await mail.getThread(threadId, ["From", "Message-ID", "In-Reply-To", "References", SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_KIND_HEADER, SIFTER_ASKED_HEADER]);
   const header = (m: (typeof thread)[number], name: string) => firstHeader(headersFromList(m.headers), name)?.trim();
-  const replies = thread.filter((m) => sentByOwner(m, owner) && header(m, SIFTER_CHANGE_HEADER) === changeId && header(m, SIFTER_COMMAND_HEADER));
+  // A "not used" answer (kind not-pending) came after the change was applied and tells you a later reply was dropped; it and that reply stay.
+  const replies = thread.filter(
+    (m) => sentByOwner(m, owner) && header(m, SIFTER_CHANGE_HEADER) === changeId && header(m, SIFTER_COMMAND_HEADER) && header(m, SIFTER_KIND_HEADER) !== "not-pending",
+  );
   const commands = new Set([changeId, commandId, ...replies.map((m) => header(m, SIFTER_COMMAND_HEADER)!)]);
   // Back from the change's own command: the question it answered, the command that question was about, and so on.
   const questions: string[] = [];
