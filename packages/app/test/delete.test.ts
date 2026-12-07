@@ -96,6 +96,18 @@ describe("delete", () => {
     expect(t.mail.filters.size).toBe(0);
   });
 
+  it("refuses to undo a delete whose group's actions changed since, leaving it applied", async () => {
+    const t = setup();
+    await t.add("c1", archive("a@one.example"));
+    await t.app.planDelete(ctx, "c1", { changeId: "d1" });
+    await t.app.apply(ctx, "d1", 1);
+    const group = (await t.rules.getGroup(ctx.account, "Auto-archive"))!;
+    await t.rules.putGroup(ctx.account, { ...group, actions: { skipInbox: true, markRead: true } });
+    await expect(t.app.undo(ctx, "d1")).rejects.toThrow(PlanError);
+    expect((await t.changes.get(ctx.account, "d1"))?.status).toBe("applied");
+    expect(await t.rules.getRule(ctx.account, "c1")).toBeUndefined();
+  });
+
   it("undoing a delete of a group member puts its senders back", async () => {
     const t = setup();
     await t.add("c1", archive("a@one.example"));

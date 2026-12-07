@@ -412,10 +412,32 @@ describe("respondToCommand", () => {
     await t.run(t.command("Label these Receipts. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n"));
     await t.run(t.command("Archive Acme deals. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n"));
     expect((await t.run(t.command("Delete the acme rule."))).kind).toBe("asked");
-    expect(t.mail.sent.at(-1)?.text).toMatch(/2 rules match "acme": "Acme billing", "Acme deals"/);
+    expect(t.mail.sent.at(-1)?.text).toMatch(/2 rules match "acme": "Acme billing" \(.*\), "Acme deals" \(/);
     expect((await t.run(t.command("Delete the zebra rule."))).kind).toBe("refused");
     expect(t.mail.sent.at(-1)?.text).toMatch(/No rule matches "zebra"/);
     expect(t.mail.filters.size).toBe(2);
+  });
+
+  it("previews a delete despite confirm unless the command names the rule exactly", async () => {
+    const t = setup([createRule, { intent: "delete", target: "receipts" }]);
+    await t.run(t.command("Label these Receipts. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n"));
+    const fresh = t.command("Delete that rule. Confirm.", { headers: { "In-Reply-To": "", Subject: "Sifter" } });
+    expect((await t.run(fresh)).kind).toBe("previewed");
+    expect(t.mail.filters.size).toBe(1);
+  });
+
+  it("asks for a distinguishing word when rules share a name, and answers a delete asked in reply to a preview", async () => {
+    const twin: Interpretation = { intent: "create", rule: { name: "Acme billing", criteria: { from: ["deals@acme.example"] }, actions: { skipInbox: true } } };
+    const t = setup([createRule, twin, { intent: "delete", target: "Acme billing" }, createRule, { intent: "delete", target: "Acme billing" }]);
+    await t.run(t.command("Label these Receipts. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n"));
+    await t.run(t.command("Archive Acme deals. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n"));
+    expect((await t.run(t.command("Delete the Acme billing rule."))).kind).toBe("asked");
+    const asked = t.mail.sent.at(-1)!.text;
+    expect(asked).toMatch(/`from:\(deals@acme\.example\)`/);
+    expect(asked).toMatch(/a word only the one you mean has, such as its sender/);
+    const preview = sentIdOf(await t.run(t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n")));
+    await t.run(t.command("delete the Acme billing rule", { inReplyTo: await t.messageIdOf(preview) }));
+    expect(t.mail.sent.at(-1)!.text).toMatch(/Send a delete as a new email/);
   });
 
   it("deletes at once when the command says confirm", async () => {
