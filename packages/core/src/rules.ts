@@ -15,6 +15,14 @@ export const GmailCategory = z.enum([
 export const LinkedContent = z.enum(["drive", "document", "spreadsheet", "presentation", "youtube"]);
 
 /** An address, domain (`@example.com`) or list ID: one token, no spaces, quotes, grouping or leading minus. */
+/** An attachment name: spaces allowed (the query quotes it), but no quotes, brackets, leading dash or control character. */
+const FileName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .regex(/^[^\s"(){}-][^"(){}\p{Cc}]*$/u, "Must be a file name without quotes, brackets or control characters, not starting with a dash.");
+
 const Token = z
   .string()
   .trim()
@@ -49,7 +57,7 @@ export const Criteria = z
     largerThanBytes: z.number().int().positive().optional(),
     smallerThanBytes: z.number().int().positive().optional(),
     hasAttachment: z.boolean().optional(),
-    filename: Token.optional(),
+    filename: FileName.optional(),
     category: GmailCategory.optional(),
     hasLinked: LinkedContent.optional(),
     header: z

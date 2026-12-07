@@ -34,6 +34,14 @@ describe("rule schema", () => {
 });
 
 describe("Gmail compilation", () => {
+  it("allows a file name with spaces and quotes it (#11), but not quotes, brackets or a leading dash", () => {
+    const parsed = Criteria.parse({ filename: "March invoice.pdf" });
+    expect(toGmailSearchQuery(parsed)).toBe('filename:"March invoice.pdf"');
+    for (const filename of ['a "b".pdf', "(x).pdf", "-x.pdf", "a\nb.pdf", "a\tb.pdf", "  "]) {
+      expect(Criteria.safeParse({ filename }).success, JSON.stringify(filename)).toBe(false);
+    }
+  });
+
   it("puts operators without a dedicated field into the query", () => {
     expect(
       toGmailFilterCriteria({
