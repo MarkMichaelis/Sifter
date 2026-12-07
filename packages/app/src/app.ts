@@ -1,6 +1,7 @@
-import { criteriaLength, DEFAULT_MAX_FILTER_CHARS, headersFromList, identifySender, type SenderIdentity } from "@sifter/core";
+import { criteriaLength, DEFAULT_MAX_FILTER_CHARS, headersFromList, identifySender, type GroupMember, type SenderIdentity } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
-import { applyChange, filtersFor } from "./apply.js";
+import { applyChange, filtersFor, sameMember } from "./apply.js";
+import { memberCriteria, normalMember } from "./members.js";
 import { undoChange } from "./undo.js";
 import type { ChangeStore } from "./changeStore.js";
 import type { RuleStore, StoredGroup, StoredRule } from "./ruleStore.js";
@@ -93,7 +94,7 @@ export function createApp(deps: AppDependencies) {
     /** Re-plans a pending change with a revised rule, keeping its ID and options. */
     async revise(ctx: CallerContext, changeId: string, input: unknown, options: { messageId?: string } = {}): Promise<Change> {
       const change = await this.getPending(ctx, changeId);
-      if (change.kind === "delete") throw new PlanError("A delete can't be changed. Send a new command instead.");
+      if (change.kind !== "rule") throw new PlanError("Only a new rule can be changed this way. Send a new command instead.");
       const evidenceMessageId = options.messageId ?? change.evidenceMessageId;
       const { rule, filters, preview } = await plan(ctx, input, await evidenceFor(ctx, evidenceMessageId));
       const revised: Change = {
@@ -142,6 +143,35 @@ export function createApp(deps: AppDependencies) {
         filters: filtersFor(rule.criteria, rule.actions),
         processInbox: false,
         preview: await buildPreview(deps.mail, ctx, rule.criteria),
+        channel: ctx.channel,
+        createdAt: created,
+        expiresAt: created + CHANGE_TTL_MS,
+      });
+    },
+
+    /** Plans taking a sender out of a group: a pending change previewing the mail it matches now; touches nothing in Gmail. */
+    async planRemoveMember(ctx: CallerContext, groupName: string, member: GroupMember, options: { changeId: string }): Promise<Change> {
+      const existing = await deps.changes.get(ctx.account, options.changeId);
+      if (existing) return existing;
+      const group = await deps.rules.getGroup(ctx.account, groupName);
+      if (!group) throw new PlanError(`There is no group named "${groupName}".`);
+      const wanted = normalMember(member);
+      const found = group.members.find((m) => sameMember(m, wanted));
+      if (!found) throw new PlanError(`${wanted.value} isn't in the group "${group.name}", so there is nothing to take out.`);
+      const criteria = memberCriteria([found]);
+      const created = now();
+      return deps.changes.createIfAbsent({
+        id: options.changeId,
+        account: ctx.account,
+        kind: "remove_member",
+        member: found,
+        status: "pending",
+        version: 1,
+        rule: { name: found.value, criteria, actions: group.actions, group: group.name },
+        enforcement: "gmail",
+        filters: [],
+        processInbox: false,
+        preview: await buildPreview(deps.mail, ctx, criteria),
         channel: ctx.channel,
         createdAt: created,
         expiresAt: created + CHANGE_TTL_MS,

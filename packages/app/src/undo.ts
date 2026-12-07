@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { APPLY_LEASE_MS, applyChange, enforce, sameActions, type ApplyDependencies } from "./apply.js";
 import { removalEntry, removeRule } from "./remove.js";
+import { restoreMember } from "./members.js";
 import { ChangeBusyError, ChangeNotAppliedError, PlanError, type CallerContext, type Change, type PlannedFilter } from "./types.js";
 
 /**
@@ -52,7 +53,10 @@ export async function undoChange(deps: ApplyDependencies, ctx: CallerContext, ch
 
   try {
     let afterCommit: (() => Promise<void>) | undefined;
-    if (change.kind === "delete") {
+    if (change.kind === "remove_member") {
+      await restoreMember(deps, ctx, change.rule.group!, change.member!, change.result?.affectedRules ?? [], createFilter);
+      await deps.rules.logChange(ctx.account, { ...removalEntry(change, change.id, deps.now(), []), action: "created" });
+    } else if (change.kind === "delete") {
       // Undoing a delete brings the rule back, under its own ID, with filters created afresh;
       // unless another undo of a delete of it already did, before this attempt made anything.
       const restored = ownIds.size === 0 && (await deps.rules.getRule(ctx.account, change.ruleId!));

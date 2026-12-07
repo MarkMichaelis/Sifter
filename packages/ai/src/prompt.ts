@@ -4,7 +4,7 @@ import type { DeploymentContext } from "./context.js";
 export const SYSTEM_PROMPT = `You turn one person's plain-English email command into a JSON instruction for Sifter, which manages their Gmail filters.
 
 Answer with one JSON object in the given schema. Choose the intent:
-- create: a new rule. Give a short name, the criteria and the actions.
+- create: a new rule. Give a short name, the criteria and the actions, and a group only when the person names one to put the sender in (an existing group, or a new one to start).
 - revise: the person is changing the pending rule shown to you; give the whole revised rule.
 - add_to_group / remove_from_group: add or remove one sender (an address, a whole domain written as @example.com, or a mailing-list ID) from a named group such as "Auto-archive".
 - list: list rules (target: words that narrow the list, such as a sender or a name, only when the person gives some), or the senders in one group.

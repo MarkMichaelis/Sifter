@@ -20,6 +20,8 @@ export const ProposedRule = z
     name: z.string().trim().min(1).max(100),
     criteria: Criteria,
     actions: Actions,
+    /** A group the person named for the sender: an existing one to join, or a new one to start. */
+    group: z.string().trim().min(1).max(100).optional(),
   })
   .strict();
 export type ProposedRule = z.infer<typeof ProposedRule>;
@@ -102,6 +104,7 @@ export const INTERPRETATION_JSON_SCHEMA = {
       required: ["name", "criteria", "actions"],
       properties: {
         name: { type: "string", description: "A short name for the rule, such as the sender's name." },
+        group: { type: "string", description: "Only when the person names a group to put the sender in, such as Auto-archive." },
         criteria: {
           type: "object",
           additionalProperties: false,
