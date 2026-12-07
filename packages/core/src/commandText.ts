@@ -94,7 +94,7 @@ const NEGATION = /\b(no|not|never|without|nothing|none|neither|nor|cannot|except
 const NEW_MAIL = String.raw`(new|future|incoming|upcoming)\s+(mail|e-?mails?|messages?)`;
 const FROM_NOW = String.raw`(from\s+now\s+on|going\s+forwards?|from\s+here\s+on(\s+out)?)`;
 /** Words that negate the phrase after them: "not just new mail", "isnt for new mail only", "rather than just new mail". */
-const NEGATED = String.raw`(not|n't|\b(do|does|did|is|are|was|were|ca|wo|should|would|could|has|have|had|must|ai)nt|\bnever|\bthan|\bnot\s+(really|simply|merely))\s+`;
+const NEGATED = String.raw`(\bnot|\bcannot|n't|\b(do|does|did|is|are|was|were|ca|wo|should|would|could|has|have|had|must|ai)nt|\bnever|\bthan|\bnot\s+(really|simply|merely))\s+`;
 /** "Only" or "just" that isn't negated. Lookbehinds are checked only at a word start, so they stay fast. */
 const ONLY = String.raw`\b(?<!${NEGATED})(only|just)`;
 /** The end of a clause, so "from now on only archive these" and "just going forward this to you" don't count. A line break counts as an end: reading a wrapped line wrongly leaves the inbox alone, the safe way. */
@@ -110,14 +110,15 @@ const CLAUSE_END = String.raw`(?=\s*(["'“”„«»–—-]+\s*)?${END})`;
 const NEW_MAIL_ONLY = [
   new RegExp(String.raw`\b(?<!${NEGATED}((for|to|on|just)\s+)?)${NEW_MAIL}\s+only\b`),
   new RegExp(String.raw`${ONLY}\s+(for\s+|to\s+|on\s+)?(the\s+)?${NEW_MAIL}\b`),
-  // With a verb, only "only" counts ("just apply the label to new mail" softens an ordinary command), and an object needs "to", "on" or "for" after it.
+  new RegExp(String.raw`${ONLY}\s+appl(y|ies)\s+((it|this|them|that)\s+)?(to|on|for)\s+(the\s+)?${NEW_MAIL}\b`),
+  // With a noun object or "affects", only "only" counts ("just apply the label to new mail" softens an ordinary command), and an object needs "to", "on" or "for" after it.
   new RegExp(String.raw`\b(?<!${NEGATED})only\s+(appl(y|ies)\s+(((it|this|them|that|(the|this|that)\s+\w+(\s+\w+)?)\s+)?(to|on|for)\s+)|affects?\s+)(the\s+)?${NEW_MAIL}\b`),
   new RegExp(String.raw`\b(?<!${NEGATED})${FROM_NOW}\s+only\b${CLAUSE_END}`),
   new RegExp(String.raw`${ONLY}\s+${FROM_NOW}\b${CLAUSE_END}`),
 ];
-/** "Not retroactively", read only in a sentence that isn't a question ("is this not retroactive?" asks rather than says). A tag question ("not retroactively, ok?") still says it. */
 /** A question about the rule. A request put as a question ("could you archive these, not retroactively?") and "do not" still say it. */
 const QUESTION_START = /^\s*((is|are|was|were|does|did|why|how|what)\b|do\b(?!\s+not\b)|(can|could|should|would|will)\b(?!\s+(you|u|we|i)\b))/;
+/** "Not retroactively", read only in a sentence that isn't a question ("is this not retroactive?" asks rather than says). A tag question ("not retroactively, ok?") still says it. */
 const NOT_RETROACTIVE = [
   /\b(?<!\bwhy\s+)(not|non-?|never)\s*retro-?active(ly)?\b/,
   /\b(don'?t|do\s+not)\s+(apply|make)\s+(it\s+|this\s+|that\s+|them\s+)?retro-?active(ly)?\b/,
