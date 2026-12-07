@@ -1,6 +1,7 @@
 import {
   allHeaders,
   canonicalAddress,
+  decodeEncodedWords,
   extractCommand,
   firstHeader,
   headersFromList,
@@ -299,12 +300,19 @@ async function ownWordsOnly(
   // is scanned too, so a form the parser can't read ("Group: a@b;", a quoted
   // local part, a trailing dot) can't hide the command address.
   const pointsAtCommand = [...full.headers, ...original.headers]
-    // A mailto: URL may percent-encode the address (user%2Bsift%40...), so the decoded form is checked too.
-    .flatMap((h) => [h, { ...h, value: percentDecoded(h.value) }, { ...h, value: asciiDecoded(h.value) }])
+    // A mailto: URL may percent-encode the address (user%2Bsift%40...), and a
+    // display name or address may be an RFC 2047 encoded-word, so decoded forms are checked too.
+    .flatMap((h) => {
+      const decoded = [h.value, percentDecoded(h.value), asciiDecoded(h.value)];
+      return [...decoded, ...decoded.map(encodedWordsDecoded)];
+    })
     .some(
-      ({ value }) =>
+      (value) =>
         parseAddressList(value).some((a) => isCommandAddress(a.address, owner)) ||
-        rawAddresses(value.replace(/mailto:/gi, " ")).some((a) => isCommandAddress(a, owner) || /\+sift(er)?@/.test(a)),
+        rawAddresses(value.replace(/mailto:/gi, " ")).some((a) => isCommandAddress(a, owner) || /\+sift(er)?@/.test(a)) ||
+        // Failing closed: whatever a client might drop (spaces and folding, comments, quotes,
+        // invisible and control characters, compatibility forms), "+sift@" anywhere counts.
+        /\+sift(er)?@/.test(squashed(value)),
     );
   if (pointsAtCommand) return false;
   const renderings = [...(full.texts ?? [full.text ?? ""]), firstHeader(originalHeaders, "Subject") ?? ""];
@@ -335,6 +343,25 @@ async function ownWordsOnly(
  */
 function asciiDecoded(value: string): string {
   return value.replace(/%([0-7][0-9a-f])/gi, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+}
+
+/** RFC 2047 encoded-words decoded, or the value as it is if they can't be. */
+function encodedWordsDecoded(value: string): string {
+  try {
+    return decodeEncodedWords(value);
+  } catch {
+    return value;
+  }
+}
+
+/** A header value folded to compatibility forms, with comments, quotes, backslashes, whitespace, invisible and control characters removed. */
+function squashed(value: string): string {
+  return value
+    .normalize("NFKC")
+    .replace(INVISIBLE, "")
+    .replace(/\([^)]*\)/g, "")
+    .replace(/[\s"\\\p{Cc}]/gu, "")
+    .toLowerCase();
 }
 
 /** Decodes %XX escapes, leaving any run that isn't valid UTF-8 as it is. */
