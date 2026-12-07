@@ -427,9 +427,16 @@ async function planLeave(deps: EmailAdapterDeps, ctx: CallerContext, command: Co
   }
   if (!command.options.applyWithoutPreview) return preview(deps, command, change);
   // A removal can delete rules, so, as for a delete, confirm skips the preview only when
-  // your own words name the sender and the group (decision 36).
-  const sender = change.member!.value.replace(/^@/, "");
-  if (namesInText(command.text, sender) && namesInText(command.text, change.rule.group!)) return applyAndConfirm(deps, ctx, command, change);
+  // your own words name the sender and the group, and no other group (decision 36).
+  const named = change.rule.group!;
+  const others = (await deps.app.listGroups(ctx)).filter((g) => g.name.toLowerCase() !== named.toLowerCase());
+  // "Auto-archive" names "Archive" too, so each name is looked for with the longer names that contain it taken out.
+  const longer = others.filter((g) => g.name.toLowerCase().includes(named.toLowerCase())).map((g) => g.name);
+  const namesGroup = namesInText(without(command.text, longer), named);
+  const namesOther = others.some((g) => namesInText(without(command.text, [named]), g.name) && !g.name.toLowerCase().includes(named.toLowerCase()));
+  if (senderInText(command.text, change.member!) && namesGroup && !namesOther) {
+    return applyAndConfirm(deps, ctx, command, change);
+  }
   return preview(deps, command, change, "Your command didn't name the sender and the group exactly, so nothing was changed yet. Here is the preview.");
 }
 
@@ -444,6 +451,32 @@ async function planAndAnswer(deps: EmailAdapterDeps, ctx: CallerContext, command
   }
   if (command.options.applyWithoutPreview) return applyAndConfirm(deps, ctx, command, change);
   return preview(deps, command, change);
+}
+
+/** The text with every occurrence of the names cut out, ignoring case. */
+function without(text: string, names: string[]): string {
+  let out = text;
+  for (const name of names) out = out.split(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i")).join(" ");
+  return out;
+}
+
+/**
+ * The sender appears in the text on its own, not as part of a longer address or
+ * domain: "news@shop.example" doesn't name "@shop.example", and neither does
+ * "big-news@shop.example" name "news@shop.example".
+ */
+function senderInText(text: string, member: GroupMember): boolean {
+  const t = ` ${text.toLowerCase()} `;
+  const value = member.value.toLowerCase();
+  const forms = member.kind === "domain" ? [value.startsWith("@") ? value : `@${value}`, value.replace(/^@/, "")] : [value];
+  return forms.some((form) => {
+    for (let i = t.indexOf(form); i >= 0; i = t.indexOf(form, i + 1)) {
+      const before = t[i - 1] ?? " ";
+      const after = t.slice(i + form.length, i + form.length + 2);
+      if (!/[\p{L}\p{N}@._+%-]/u.test(before) && !/^([\p{L}\p{N}]|[.-][\p{L}\p{N}])/u.test(after)) return true;
+    }
+    return false;
+  });
 }
 
 /** The name appears in the text as whole words (not inside a longer word), ignoring case and spacing. */
