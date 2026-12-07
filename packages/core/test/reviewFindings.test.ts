@@ -125,6 +125,30 @@ describe("finding 9: confirm and apply", () => {
     expect(Date.now() - started).toBeLessThan(2000);
   });
 
+  it("doesn't read a negated or questioned only as new mail only, and reads a few more phrasings (#94)", () => {
+    for (const text of [
+      "only applies to new mail", "only apply the label to new mail", "only affect new mail", "from now on only - thanks", "from now on only thanks", 'Archive these "from now on only"',
+      "Archive these. Not retroactive.",
+    ]) {
+      expect(readCommandOptions(text).newMailOnly, text).toBe(true);
+    }
+    for (const text of [
+      // F1: negations without an apostrophe, and "cannot".
+      "dont only apply to new mail", "isnt just for new mail", "cannot only apply to new mail",
+      // F2: a negated trailing "only".
+      "not for new mail only, do the inbox too", "this isn't for future mail only", "not from now on only",
+      // F3: other negators.
+      "rather than just new mail, do the inbox too", "more than just new mail", "never just new mail", "not really just new mail",
+      // F6: questions.
+      "is this not retroactive?", "why is it not retroactive?", "why not retroactively apply it",
+    ]) {
+      expect(readCommandOptions(text).newMailOnly, text).toBe(false);
+    }
+    const started = Date.now();
+    for (const hostile of [`${"not retroactive ".repeat(20_000)}?`, `${"not for ".repeat(20_000)}new mail only`, `${"isnt ".repeat(20_000)}just new mail`, `${"from now on only".repeat(10_000)}x`]) readCommandOptions(hostile);
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
   it("recognizes asking for the inbox too, which a later answer uses to undo an earlier new mail only (#81)", () => {
     for (const text of ["Receipts, and do the inbox too", "Process the inbox", "include existing mail", "apply it to my inbox as well", "Inbox too.", "Receipts and please do the inbox too", "do the inbox too please", "Receipts - do the inbox too", "Receipts — do the inbox too", "Receipts.\n\nDo the inbox too", "important: do the inbox too",
       // Round 4: a sign-off after a blank line.
