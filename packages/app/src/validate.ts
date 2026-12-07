@@ -9,10 +9,10 @@ import { PlanError, RuleInput, type CallerContext } from "./types.js";
 /** Headers that name a sender; matching one of them is matching a sender, not content. */
 const SENDER_HEADERS = new Set(["from", "sender", "reply-to", "return-path", "x-original-from", "x-original-sender"]);
 /**
- * Only a header a newsletter sets for itself counts as content: List-*
- * headers, and X- headers other than those mail systems add on the way.
+ * Only a header a newsletter sets for itself counts as content: List-ID
+ * (other List- headers are the same on everything a group sends), and X- headers other than those mail systems add on the way.
  */
-const CONTENT_HEADER = /^(?:list-|x-(?!received|google-|gm-|original-|forwarded-|ms-|spam|ham|mailer-daemon))/i;
+const CONTENT_HEADER = /^(?:list-id$|x-(?!received|google-|gm-|original-|forwarded-|ms-|spam|ham|mailer-daemon))/i;
 
 const ADDRESS = /^[A-Za-z0-9.!#$%&'+/=?^_`|~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 const DOMAIN = /^@?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
@@ -60,6 +60,10 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
     const unquoted = blankQuotes(text);
     if (KNOWN_OPERATOR.test(unquoted) || ANY_OPERATOR.test(unquoted)) {
       throw new PlanError(`The ${field} words can't contain a Gmail search operator such as "from:"; ${OPERATOR_HINT}.`);
+    }
+    // Gmail matches bare words against address headers too, so your own address as a word would match your own mail.
+    if (field === "hasWords" && withoutOwn(text, own) !== text.toLowerCase()) {
+      throw new PlanError("The words can't include your own address or domain, since Gmail would match them in your own mail's headers.");
     }
     if (field !== "doesNotHave" && NEGATED.test(unquoted)) {
       throw new PlanError(`The ${field} words can't exclude words; use "doesn't have" for that, or put a phrase with a dash or NOT in double quotes.`);

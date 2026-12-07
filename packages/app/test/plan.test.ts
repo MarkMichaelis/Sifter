@@ -225,7 +225,7 @@ describe("planRule", () => {
     // A negated word inside a quoted phrase is just a word, and a newsletter header is content.
     expect(fromMe({ hasWords: '"Acme -Weekly"' })()).toBeTruthy();
     expect(fromMe({ header: { name: "X-Newsletter", value: "acme-weekly" } })()).toBeTruthy();
-    expect(fromMe({ header: { name: "List-Unsubscribe-Post", value: "One-Click" } })()).toBeTruthy();
+    expect(fromMe({ header: { name: "List-ID", value: "weekly.acme.example" } })()).toBeTruthy();
   });
 
   it("refuses any search operator in free text, however it is joined on", () => {
@@ -330,6 +330,12 @@ describe("planRule", () => {
     await expect(plan({ from: ["family@example.com"], header: { name: "X-List", value: "family.example.com" } }, "e")).rejects.toThrow(PlanError);
     await expect(plan({ listId: ["family"] }, "f")).rejects.toThrow(/group's own/);
     await expect(plan({ listId: ["family.example"] }, "g")).rejects.toThrow(/group's own/);
+    // An alternative that is your own address would match all of your group's mail.
+    for (const hasWords of ["acme OR family@example.com", "acme OR example.com", '(acme) OR ("family.example.com")', "acme or family@example.com"]) {
+      await expect(plan({ from: ["family@example.com"], hasWords }, `h-${hasWords}`), hasWords).rejects.toThrow(/your own address/);
+    }
+    // Only List-ID among the List- headers names the list; the rest are the same on every message a group sends.
+    await expect(plan({ from: ["family@example.com"], header: { name: "List-Archive", value: "groups.google.com" } }, "i")).rejects.toThrow(PlanError);
     // A list ID under your own domain is yours too.
     expect(() =>
       validateRuleInput({ name: "S", criteria: { listId: ["staff.example.com"] }, actions: { skipInbox: true } }, ctx),
