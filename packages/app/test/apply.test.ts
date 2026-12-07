@@ -234,6 +234,42 @@ describe("apply when something fails part way", () => {
     expect((await t.rules.getRule(ctx.account, "cmd-1"))?.filterIds).toEqual([...t.mail.filters.keys()]);
   });
 
+  it("doesn't roll back filters another attempt took over after this one's time ran out", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: true });
+    const search = t.mail.search.bind(t.mail);
+    let first = true;
+    t.mail.search = async (criteria, options) => {
+      if (first) {
+        first = false;
+        t.advance(6 * 60_000);
+        t.mail.search = search;
+        expect((await t.app.apply(ctx, "cmd-1", 1)).status).toBe("applied");
+      }
+      return search(criteria, options);
+    };
+    await expect(t.app.apply(ctx, "cmd-1", 1)).rejects.toThrow();
+    expect((await t.changes.get(ctx.account, "cmd-1"))?.status).toBe("applied");
+    expect(t.mail.filters.size).toBe(2);
+    expect((await t.rules.getRule(ctx.account, "cmd-1"))?.filterIds).toEqual([...t.mail.filters.keys()]);
+  });
+
+  it("only finishes a change an interrupted attempt marked as recording, even if this attempt fails early", async () => {
+    const t = setup();
+    const planned = await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: true });
+    const ids = [(await t.mail.createFilter({ listId: ["billing.acme.example"] }, { addLabels: ["Receipts"], skipInbox: true })).id];
+    await t.changes.replace({ ...planned, status: "applying", progress: { attemptId: "crashed", leaseUntil: 0, createdFilterIds: ids, commitStarted: true } }, 1);
+    const search = t.mail.search.bind(t.mail);
+    t.mail.search = async () => {
+      throw new Error("search unavailable");
+    };
+    await expect(t.app.apply(ctx, "cmd-1", 1)).rejects.toThrow(/search unavailable/);
+    expect((await t.changes.get(ctx.account, "cmd-1"))?.status).toBe("applying");
+    expect(t.mail.filters.has(ids[0]!)).toBe(true);
+    t.mail.search = search;
+    expect((await t.app.apply(ctx, "cmd-1", 1)).status).toBe("applied");
+  });
+
   it("makes another attempt wait while one holds the change, and lets it take over once that one's time is up", async () => {
     const t = setup();
     const planned = await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: false });
