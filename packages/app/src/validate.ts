@@ -129,6 +129,7 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
     const text = criteria[field];
     if (!text) continue;
     // An emoji's variation selector, and a keycap (a digit, a variation selector, the keycap mark), may touch a letter or digit.
+    // (Unlike EMOJI, an emoji without its selector stays: only the selector is an invisible character.)
     const emojiOut = text.replace(/[0-9#*]\ufe0f?\u20e3|\p{Extended_Pictographic}[\ufe0e\ufe0f]/gu, " ");
     if (CONTROL.test(text) || INVISIBLE_BY_LATIN.test(emojiOut) || INVISIBLE_BY_LATIN.test(skeleton(emojiOut, { keepInvisible: true }))) {
       throw new PlanError(`The ${field} words must be on one line, without control or invisible characters (such as a soft hyphen or a zero-width space).`);
@@ -443,6 +444,7 @@ function hasPositiveWord(text: string | undefined, own: Owned): boolean {
   if (!text) return false;
   // Words of two letters or digits that aren't OR, AND or a piece of your own address.
   return withoutOwn(text, own)
-    .split(/[^\p{L}\p{N}\p{M}]+/u)
+    // Marks stay inside a word (as in Hindi or Thai), except beside a Latin letter or digit, where Gmail may break the word.
+    .split(/[^\p{L}\p{N}\p{M}]+|(?<=[a-z0-9])\p{M}+|\p{M}+(?=[a-z0-9])/u)
     .some((word) => WORD.test(word) && word !== "or" && word !== "and" && !own.parts.has(word));
 }

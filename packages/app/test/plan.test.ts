@@ -589,6 +589,20 @@ describe("rule validation without false refusals", () => {
     for (const hasWords of ["\u0939\u093f\u0902\u0926\u0940", "\u0e14\u0e35\u0e25", "\u0dc3\u0dd2\u0d82\u0dc4\u0dbd"]) {
       expect(rule({ from: ["family@example.com"], hasWords }, groupCtx)(), JSON.stringify(hasWords)).toBeTruthy();
     }
+    // A mark touching a Latin letter or digit may still break the word there, so it can't join two pieces of your address.
+    for (const hasWords of ["user\u0336family", "acme OR user\u0336family", "family\u0301example", "x\u0336family"]) {
+      expect(rule({ from: ["family@example.com"], hasWords }, groupCtx), JSON.stringify(hasWords)).toThrow(PlanError);
+    }
+    expect(rule({ from: ["family@example.com"], header: { name: "X-Campaign", value: "user\u0336family" } }, groupCtx)).toThrow(/your own address/);
+    // The other full stops, colons and letters fold too, and ordinary text with them still passes.
+    expect(rule({ listId: ["news.acme.example"], hasWords: "user@example\uff0ecom" })).toThrow(/your own address/);
+    expect(rule({ listId: ["news.acme.example"], hasWords: "from\u2236boss" })).toThrow(/search operator/);
+    for (const hasWords of ["acme OR JE\u1e9e", "acme OR \u00c6SOP", "acme OR \u0153sop"]) {
+      expect(rule({ from: ["jess@example.com"], hasWords }, { ...jess, ownerAddresses: [...jess.ownerAddresses, "oesop@example.com"] }), JSON.stringify(hasWords)).toThrow(PlanError);
+    }
+    for (const hasWords of ["Acme\u2122 news", "\u00a9 2024 Acme", "5\ufe0f\u20e30% off", "Stra\u00dfe", "Score 3\u22362", "\u65b0\u7740\u3002\u304a\u77e5\u3089\u305b"]) {
+      expect(rule({ from: ["family@example.com"], hasWords }, groupCtx)(), JSON.stringify(hasWords)).toBeTruthy();
+    }
     // An emoji beside a word still leaves the word to narrow.
     expect(rule({ from: ["family@example.com"], hasWords: "Sale\u2764\ufe0fnow" }, groupCtx)()).toBeTruthy();
   });
