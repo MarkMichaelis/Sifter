@@ -26,10 +26,15 @@ export function createMessageHandler(
   };
 }
 
-/** A failure a retry may get past: HTTP 408, 429 or 5xx, or the request never got an answer. */
+/**
+ * A failure a retry may get past: HTTP 408, 429 or 5xx, Gmail's 403 rate
+ * limits, or a request that never got an answer. A programming error is not.
+ */
 function passing(error: unknown): boolean {
   const e = error as { status?: unknown; code?: unknown } | null;
   const status = typeof e?.status === "number" ? e.status : e?.code;
-  if (typeof status === "number") return status === 408 || status === 429 || status >= 500;
-  return error instanceof TypeError || (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError"));
+  const message = error instanceof Error ? error.message : "";
+  if (typeof status === "number") return status === 408 || status === 429 || status >= 500 || (status === 403 && /rate ?limit/i.test(message));
+  if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) return true;
+  return error instanceof TypeError && /fetch failed|network|socket|ECONN|ETIMEDOUT|EAI_AGAIN/i.test(`${message} ${String((error as { cause?: unknown }).cause ?? "")}`);
 }

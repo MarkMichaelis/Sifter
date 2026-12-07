@@ -138,11 +138,18 @@ export function createApp(deps: AppDependencies) {
       if (!message || !message.labelIds.includes("INBOX")) return [];
       const headers = headersFromList(message.headers);
       const acted: string[] = [];
+      const failures: unknown[] = [];
       for (const rule of rules) {
         if (!matchesHeaders(rule.criteria, headers)) continue;
-        await deps.mail.applyActions([messageId], rule.actions);
-        acted.push(rule.id);
+        // One rule failing doesn't stop the others; the first failure is reported after.
+        try {
+          await deps.mail.applyActions([messageId], rule.actions);
+          acted.push(rule.id);
+        } catch (error) {
+          failures.push(error);
+        }
       }
+      if (failures.length) throw failures[0];
       return acted;
     },
 
