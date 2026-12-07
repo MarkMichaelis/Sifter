@@ -53,7 +53,8 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
   try {
     interpretation = await deps.ai.interpret({
       command: command.text,
-      ...(command.repliedTo ? { repliedTo: summarise(command, ctx) } : {}),
+      // Sifter's own reply is not an email the command is about.
+      ...(command.repliedTo && !command.repliedTo.isSifterReply ? { repliedTo: summarise(command, ctx) } : {}),
     });
   } catch (error) {
     if (error instanceof AiOutputError) return reply(deps, command, "rephrase", REPHRASE);
@@ -89,7 +90,11 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
     if (change.status !== "pending") return applyAndConfirm(deps, ctx, command, change);
     // A yes applies only the version the replied-to preview showed.
     if (command.repliedTo?.sifterPreviewVersion === change.version) return applyAndConfirm(deps, ctx, command, change);
-    return preview(deps, command, change, "The rule has changed since the message you answered, so nothing was applied. Here is the current preview.");
+    const why =
+      command.repliedTo?.sifterPreviewVersion === undefined
+        ? "The message you answered wasn't a preview, so nothing was applied. Here is the preview to answer."
+        : "The rule has changed since the preview you answered, so nothing was applied. Here is the current preview.";
+    return preview(deps, command, change, why);
   }
   if (change.status !== "pending") {
     return reply(deps, command, "not-pending", "That rule was already applied, so it can't be revised here. Send a new command to change it.");
@@ -206,7 +211,7 @@ export function renderPreview(change: Change): string {
   const samples = preview.samples.length ? `, for example: ${preview.samples.map((s) => `'${clean(s, 80)}'`).join(", ")}` : "";
   const lines = [
     `This matches ${count}${samples}.`,
-    `Filter: \`${preview.query}\` → ${describeActions(change.rule.actions)}.`,
+    `Filter: \`${clean(preview.query, 600)}\` → ${describeActions(change.rule.actions)}.`,
     `Rule name (the AI's wording): ${clean(change.rule.name)}`,
     change.processInbox
       ? "It also applies to matching mail already in your inbox."

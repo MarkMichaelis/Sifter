@@ -200,7 +200,15 @@ describe("respondToCommand", () => {
     const asked = await t.run(t.command("Hmm.", { inReplyTo: await t.messageIdOf(sentIdOf(stale)) }));
     expect(asked.kind).toBe("asked");
     expect((await t.run(t.command("yes", { inReplyTo: await t.messageIdOf(sentIdOf(asked)) }))).kind).toBe("previewed");
+    expect(t.mail.sent.at(-1)?.text).toContain("wasn't a preview");
     expect(t.applied).toEqual([]);
+  });
+
+  it("doesn't pass Sifter's own reply to the AI as the email the command is about", async () => {
+    const t = setup([{ intent: "unclear", question: "Which label?" }, createRule]);
+    const asked = await t.run(t.command("Label these.\n\nOn Mon, Acme wrote:\n> x\n"));
+    await t.run(t.command("Receipts", { inReplyTo: await t.messageIdOf(sentIdOf(asked)) }));
+    expect(t.requests[1]?.repliedTo).toBeUndefined();
   });
 
   it("addresses replies to the command address and puts them in the inbox unread, so answering one reaches Sifter", async () => {
@@ -228,5 +236,7 @@ describe("respondToCommand", () => {
     const nameLine = reply.text.split("\n").find((l) => l.startsWith("Rule name"))!;
     expect(nameLine).not.toMatch(/[\u0007\u202e]/);
     expect(nameLine.length).toBeLessThanOrEqual(160);
+    // The filter query is cleaned too, though validation already refuses line breaks in it.
+    expect(reply.text.split("\n").filter((l) => l.startsWith("Filter:"))).toHaveLength(1);
   });
 });
