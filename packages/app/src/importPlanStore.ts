@@ -35,6 +35,8 @@ export interface ImportUndoProgress {
   restoredRules: string[];
   /** Merge items whose group is already removed. */
   groupsRemoved: number[];
+  /** Merge items whose group was changed by a command while an undo that stopped was waiting for its retry, so it was kept, with why. */
+  groupsKept?: Array<{ number: number; reason: string }>;
   /** Filters this undo created, so a retry never takes them for ones that existed before. */
   createdFilterIds: string[];
 }
