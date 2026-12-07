@@ -24,6 +24,12 @@ export const MESSAGES_COLLECTION = "messages";
  * "undo" keeps working.
  */
 export const CHANGES_COLLECTION = "changes";
+/**
+ * The subcollection of an account's document holding what Sifter keeps about
+ * the account itself. It is apart from the account's document, which the
+ * cursor's transactions rewrite whole.
+ */
+export const SETTINGS_COLLECTION = "settings";
 
 const BASE = "https://firestore.googleapis.com/v1";
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -288,6 +294,31 @@ export class FirestoreChangeStore extends FirestoreDocuments implements ChangeSt
 
   private changeDoc(account: string, id: string): string {
     return `${this.accountDoc(account)}/${CHANGES_COLLECTION}/${documentId(id)}`;
+  }
+}
+
+/**
+ * What Sifter keeps about each account in Firestore: the ID of the rules
+ * Sheet it made in the account's Drive (decision 58).
+ */
+export class FirestoreAccountSettingsStore extends FirestoreDocuments {
+  async getSpreadsheetId(account: string): Promise<string | undefined> {
+    const [doc] = await this.batchGet([this.rulesDoc(account)]);
+    return doc?.spreadsheetId?.stringValue;
+  }
+
+  /** Stores the Sheet's ID unless one is stored already; returns whichever is stored. */
+  async setSpreadsheetIdIfAbsent(account: string, spreadsheetId: string): Promise<string> {
+    const name = this.rulesDoc(account);
+    return this.transaction([name], ([doc]) => {
+      const stored = doc?.spreadsheetId?.stringValue;
+      if (stored !== undefined) return { writes: [], result: stored };
+      return { writes: [{ update: { name, fields: { spreadsheetId: { stringValue: spreadsheetId } } } }], result: spreadsheetId };
+    });
+  }
+
+  private rulesDoc(account: string): string {
+    return `${this.accountDoc(account)}/${SETTINGS_COLLECTION}/rules`;
   }
 }
 
