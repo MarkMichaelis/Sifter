@@ -94,11 +94,13 @@ const NEGATION = /\b(no|not|never|without|nothing|none|neither|nor|cannot|except
 const NEW_MAIL = String.raw`(new|future|incoming|upcoming)\s+(mail|e-?mails?|messages?)`;
 const FROM_NOW = String.raw`(from\s+now\s+on|going\s+forwards?|from\s+here\s+on(\s+out)?)`;
 /** Words that negate the phrase after them: "not just new mail", "isnt for new mail only", "rather than just new mail". */
-const NEGATED = String.raw`(not|n't|\b(do|does|did|is|are|was|were|ca|wo|should|would|could|has|have|had)nt|\bnever|\bthan|\bnot\s+(really|simply|merely))\s+`;
+const NEGATED = String.raw`(not|n't|\b(do|does|did|is|are|was|were|ca|wo|should|would|could|has|have|had|must|ai)nt|\bnever|\bthan|\bnot\s+(really|simply|merely))\s+`;
 /** "Only" or "just" that isn't negated. Lookbehinds are checked only at a word start, so they stay fast. */
 const ONLY = String.raw`\b(?<!${NEGATED})(only|just)`;
 /** The end of a clause, so "from now on only archive these" and "just going forward this to you" don't count. A line break counts as an end: reading a wrapped line wrongly leaves the inbox alone, the safe way. */
-const CLAUSE_END = String.raw`(?=\s*([.,;:!?)\n"'–—-]|and\b|please\b|thanks?\b|$))`;
+const END = String.raw`([.,;:!?)\n]|and\b|please\b|thanks?\b|$)`;
+/** A dash or quote counts only before an end, so "from now on only - archive these" still leads into the rule. */
+const CLAUSE_END = String.raw`(?=\s*(["'–—-]+\s*)?${END})`;
 /**
  * Other ways of saying "new mail only". "From now on" and "going forward" count only with "only" or "just" beside them,
  * since on their own they usually say what the rule does ("from now on, archive these"), not that the inbox is left alone.
@@ -107,11 +109,12 @@ const CLAUSE_END = String.raw`(?=\s*([.,;:!?)\n"'–—-]|and\b|please\b|thanks?
  */
 const NEW_MAIL_ONLY = [
   new RegExp(String.raw`\b(?<!${NEGATED}((for|to|on|just)\s+)?)${NEW_MAIL}\s+only\b`),
-  new RegExp(String.raw`${ONLY}\s+((appl(y|ies)|affects?)\s+((it|this|them|that|the\s+\w+)\s+)?)?(for\s+|to\s+|on\s+)?${NEW_MAIL}\b`),
+  new RegExp(String.raw`${ONLY}\s+((appl(y|ies)|affects?)\s+((it|this|them|that|(the|this|that)\s+\w+(\s+\w+)?)\s+)?)?(for\s+|to\s+|on\s+)?(the\s+)?${NEW_MAIL}\b`),
   new RegExp(String.raw`\b(?<!${NEGATED})${FROM_NOW}\s+only\b${CLAUSE_END}`),
   new RegExp(String.raw`${ONLY}\s+${FROM_NOW}\b${CLAUSE_END}`),
 ];
-/** "Not retroactively", read only in a sentence that isn't a question: "is this not retroactive?" asks rather than says. */
+/** "Not retroactively", read only in a sentence that isn't a question ("is this not retroactive?" asks rather than says). A tag question ("not retroactively, ok?") still says it. */
+const QUESTION_START = /^\s*(is|are|was|were|do|does|did|can|could|should|would|will|why|how|what)\b/;
 const NOT_RETROACTIVE = [
   /\b(?<!\bwhy\s+)(not|non-?|never)\s*retro-?active(ly)?\b/,
   /\b(don'?t|do\s+not)\s+(apply|make)\s+(it\s+|this\s+|that\s+|them\s+)?retro-?active(ly)?\b/,
@@ -134,7 +137,10 @@ export function readCommandOptions(commandText: string, options: ReadOptions = {
   const newMailOnly =
     /\b(don'?t|do not|no)\s+(process|touch|apply\s+to)(ing)?\s+(the\s+|my\s+)?(inbox|existing(\s+(mail|messages|emails))?|old\s+(mail|messages|emails))\b/.test(text) ||
     NEW_MAIL_ONLY.some((pattern) => pattern.test(text)) ||
-    (text.match(/[^.!?\n]+[.!?\n]*/g) ?? []).some((sentence) => !sentence.includes("?") && NOT_RETROACTIVE.some((pattern) => pattern.test(sentence)));
+    // A line break is read as a space, since mail is wrapped; a blank line ends a sentence.
+    (text.replace(/\n[^\S\n]*\n/g, ".").match(/[^.!?]+[.!?]*/g) ?? []).some(
+      (sentence) => !(sentence.includes("?") && QUESTION_START.test(sentence)) && NOT_RETROACTIVE.some((pattern) => pattern.test(sentence)),
+    );
   // Only a clause that is nothing but the request counts ("and do the inbox too"), in a sentence with no negation that
   // isn't a question, so "don't include the inbox", "skip the inbox too" and "do the inbox?" never do. Line breaks and
   // ellipses are read as spaces, since mail is wrapped and an ellipsis doesn't end the thought; a blank line ends a
