@@ -1,0 +1,91 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { CONFIG_PATH, ConfigError, loadConfig, ownerFor, parseConfig } from "../src/config.js";
+
+const valid = {
+  projectId: "my-sifter",
+  ai: { provider: "gemini", model: "gemini-model", location: "us-central1" },
+  accounts: [
+    { address: "Me@First.example", aliases: ["me.too@first.example"], spreadsheetId: "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789" },
+    { address: "me@second.example" },
+  ],
+};
+
+function text(value: unknown): string {
+  return JSON.stringify(value);
+}
+
+describe("the settings file", () => {
+  it("is read from a fixed path, so no environment variable chooses it", () => {
+    expect(CONFIG_PATH).toBe("/etc/sifter/config.json");
+  });
+
+  it("reads accounts, aliases, the rules Sheet and the AI, with addresses in lower case", () => {
+    const config = parseConfig(text(valid));
+    expect(config.accounts.map((a) => a.address)).toEqual(["me@first.example", "me@second.example"]);
+    expect(config.accounts[0]?.spreadsheetId).toBe("1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
+    expect(config.ai).toEqual({ provider: "gemini", model: "gemini-model", location: "us-central1" });
+    // The Pub/Sub topic is the one the setup script makes.
+    expect(config.topicName).toBe("projects/my-sifter/topics/sifter-gmail");
+  });
+
+  it("gives each account its owner's addresses: the account and its aliases", () => {
+    const config = parseConfig(text(valid));
+    expect(ownerFor(config, "ME@first.example")?.addresses).toEqual(["me@first.example", "me.too@first.example"]);
+    expect(ownerFor(config, "me@second.example")?.addresses).toEqual(["me@second.example"]);
+    expect(ownerFor(config, "someone@else.example")).toBeUndefined();
+  });
+
+  it("accepts the deployment context for the AI, and no accounts at all", () => {
+    const config = parseConfig(text({ ...valid, accounts: [], context: { notes: "Work mail is at first.example." } }));
+    expect(config.accounts).toEqual([]);
+    expect(config.context?.notes).toBe("Work mail is at first.example.");
+  });
+
+  it.each([
+    ["not JSON", "{"],
+    ["an unknown field (a typo would be ignored)", text({ ...valid, acounts: [] })],
+    ["an unknown AI provider", text({ ...valid, ai: { ...valid.ai, provider: "other" } })],
+    ["an address with +, which would clash with the +sift command address", text({ ...valid, accounts: [{ address: "me+x@first.example" }] })],
+    ["an address that isn't one", text({ ...valid, accounts: [{ address: "first.example" }] })],
+    ["the same account twice", text({ ...valid, accounts: [{ address: "me@first.example" }, { address: "ME@first.example" }] })],
+    ["an alias that repeats its account", text({ ...valid, accounts: [{ address: "me@first.example", aliases: ["Me@first.example"] }] })],
+    ["a spreadsheet ID with a slash (a URL pasted in)", text({ ...valid, accounts: [{ address: "me@first.example", spreadsheetId: "https://docs.google.com/x" }] })],
+    ["a bad project ID", text({ ...valid, projectId: "My Project" })],
+    ["a context over 8 KB", text({ ...valid, context: { commonSenders: Array.from({ length: 200 }, (_, i) => ({ name: `Sender ${i} ${"x".repeat(60)}` })) } })],
+  ])("refuses %s", (_, value) => {
+    expect(() => parseConfig(value)).toThrow(ConfigError);
+  });
+
+  it("names where a problem is but never echoes the file's values, which hold addresses", () => {
+    const secret = "private.person@hidden.example";
+    let message = "";
+    try {
+      parseConfig(text({ ...valid, accounts: [{ address: secret, aliases: [42] }] }));
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain("accounts.0.aliases.0");
+    expect(message).not.toContain("hidden.example");
+    try {
+      parseConfig(`{"projectId": "${secret}`);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).not.toContain("hidden.example");
+  });
+
+  it("is optional: with no file, Sifter manages no accounts; any other read failure is an error", async () => {
+    const missing = Object.assign(new Error("no such file"), { code: "ENOENT" });
+    await expect(loadConfig(async () => { throw missing; })).resolves.toBeUndefined();
+    await expect(loadConfig(async () => { throw Object.assign(new Error("denied"), { code: "EACCES" }); })).rejects.toThrow("denied");
+    await expect(loadConfig(async (path) => (path === CONFIG_PATH ? text(valid) : ""))).resolves.toMatchObject({ projectId: "my-sifter" });
+  });
+
+  it("accepts the example in the hosting guide once its placeholders are filled in", () => {
+    const example = readFileSync(new URL("../../../docs/sifter-config.example.json", import.meta.url), "utf8")
+      .replace("<a Gemini model ID on Vertex AI>", "gemini-model")
+      .replace("<the rules Sheet's ID, once Sifter has made it>", "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
+    expect(parseConfig(example).accounts).toHaveLength(2);
+  });
+});
