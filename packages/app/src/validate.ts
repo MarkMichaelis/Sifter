@@ -127,8 +127,13 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
   }
   const narrowedByContent = hasContentTerm(criteria, own);
 
-  const ownAddress = from.some((f) => isAddress(f) && owners.has(canonicalAddress(f)));
-  const ownDomain = from.some((f) => !isAddress(f) && ownerDomains.has(f.replace(/^@/, "").toLowerCase()));
+  const sifter = enforcementFor(criteria) === "sifter";
+  // Sifter checks a header and the From together, so your own address in From narrowed by
+  // a sender header naming someone else is the group-and-original-sender rule (spec: mail that appears to be from you).
+  const namesOther = (v: string) => (isAddress(v) ? !owners.has(canonicalAddress(v)) : !ownerDomains.has(v.replace(/^@/, "").toLowerCase()));
+  const narrowedBySender = sifter && !!senderHeader && namesOther(senderHeader.value);
+  const ownAddress = !narrowedBySender && from.some((f) => isAddress(f) && owners.has(canonicalAddress(f)));
+  const ownDomain = !narrowedBySender && from.some((f) => !isAddress(f) && ownerDomains.has(f.replace(/^@/, "").toLowerCase()));
   // An OR alternative made only of pieces of your own address would match all of your own mail.
   const vacuousAlternative = !!criteria.hasWords && alternatives(criteria.hasWords).some((alt) => !hasPositiveWord(alt, own));
   if ((ownAddress || ownDomain) && (!narrowedByContent || vacuousAlternative)) {
@@ -155,15 +160,20 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
     const original = canonicalAddress(evidence.address);
     const via = canonicalAddress(evidence.via.address);
     const namesOriginal = from.some((f) => isAddress(f) && canonicalAddress(f) === original);
+    // From is a list of alternatives, so it narrows only when it is the group alone and Sifter checks the header with it.
+    const fromIsGroup = sifter && !!criteria.from?.length && criteria.from.every((a) => isAddress(a) && canonicalAddress(a) === via);
     const narrowedByGroup =
-      !!criteria.listId || [...(criteria.to ?? []), ...(criteria.deliveredTo ?? [])].some((a) => canonicalAddress(a) === via);
+      fromIsGroup || !!criteria.listId || [...(criteria.to ?? []), ...(criteria.deliveredTo ?? [])].some((a) => canonicalAddress(a) === via);
     if (namesOriginal && !narrowedByGroup) {
       throw new PlanError(
         `This message came through the group ${evidence.via.address}, so a rule can't match its original sender alone; use the newsletter's list ID or the group address with its name.`,
       );
     }
   }
-  if (enforcementFor(criteria) === "sifter") {
+  if (sifter) {
+    // Sifter acts only on inbox mail, so it can never rescue a message from spam.
+    if (rule.actions.neverSpam) throw new PlanError("A rule that matches a header is checked by Sifter on inbox mail, so it can't keep mail out of spam.");
+    if (rule.group) throw new PlanError("A rule that matches a header is checked by Sifter itself, so it can't join a group, whose senders become Gmail filters. Send it without the group.");
     // Sifter checks these rules from headers alone, and finds their mail with a Gmail search on the rest.
     const unchecked = Object.keys(criteria).filter((k) => criteria[k as keyof typeof criteria] !== undefined && !SIFTER_CRITERIA.has(k as keyof typeof criteria));
     if (unchecked.length) {

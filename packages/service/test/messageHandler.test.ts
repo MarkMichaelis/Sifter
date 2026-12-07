@@ -21,7 +21,16 @@ describe("handling one new message", () => {
     );
     await expect(handle("user@example.com", "m1", aborted.signal)).rejects.toThrow();
     expect(calls).toEqual([]);
-    const failing = createMessageHandler(async () => {}, async () => { throw new Error("Gmail is down"); });
+    const failing = createMessageHandler(async () => {}, async () => { throw Object.assign(new Error("Gmail is down"), { status: 503 }); });
     await expect(failing("user@example.com", "m1", new AbortController().signal)).rejects.toThrow("Gmail is down");
   });
+
+  it("logs a lasting failure of Sifter's rules and goes on, so later mail isn't held up, but retries a passing one", async () => {
+    const lasting = createMessageHandler(async () => {}, async () => { throw new Error("Row 4 of the Rules sheet isn't a valid rule."); });
+    await expect(lasting("user@example.com", "m1", new AbortController().signal)).resolves.toBeUndefined();
+    const busy = Object.assign(new Error("Gmail busy"), { status: 429 });
+    const passing = createMessageHandler(async () => {}, async () => { throw busy; });
+    await expect(passing("user@example.com", "m1", new AbortController().signal)).rejects.toThrow("Gmail busy");
+  });
 });
+

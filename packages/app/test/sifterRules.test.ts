@@ -70,4 +70,38 @@ describe("rules Sifter enforces itself", () => {
     expect(revised.enforcement).toBe("gmail");
     expect(revised.filters).toHaveLength(1);
   });
+
+  it("plans the group address together with the original sender, with the message that came through the group as evidence", async () => {
+    const t = setup();
+    const evidence = t.mail.addMessage({
+      headers: {
+        From: "'Shop News' via Family <family@example.org>",
+        To: "family@example.org",
+        "X-Original-From": "Shop News <news@shop.example>",
+        Subject: "Sale",
+      },
+      labelIds: ["INBOX"],
+    });
+    const change = await t.app.planRule({ ...ctx, ownerAddresses: [...ctx.ownerAddresses, "family@example.org"] }, rule, { changeId: "c1", messageId: evidence, processInbox: false });
+    expect(change.enforcement).toBe("sifter");
+    // Matching the forgeable original sender alone is still refused.
+    await expect(
+      t.app.planRule(ctx, { ...rule, criteria: { from: ["news@shop.example"] } }, { changeId: "c2", messageId: evidence, processInbox: false }),
+    ).rejects.toThrow(PlanError);
+  });
+
+  it("refuses never-spam and a group for a rule Sifter checks itself", async () => {
+    const t = setup();
+    await expect(t.app.planRule(ctx, { ...rule, actions: { neverSpam: true } }, { changeId: "c1", processInbox: false })).rejects.toThrow(/spam/);
+    await expect(t.app.planRule(ctx, { ...rule, group: "Auto-archive" }, { changeId: "c2", processInbox: false })).rejects.toThrow(/group/);
+  });
+
+  it("says when the preview's count stopped at the newest messages it checked", async () => {
+    const t = setup();
+    for (let i = 0; i < 201; i++) t.viaGroup("news@shop.example", `Sale ${i}`);
+    const change = await t.app.planRule(ctx, rule, { changeId: "c1", processInbox: false });
+    expect(change.preview.total).toBe(200);
+    expect(change.preview.checkedNewest).toBe(200);
+  });
 });
+
