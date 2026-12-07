@@ -163,6 +163,28 @@ describe("undoing an applied import plan", () => {
     expect(log).toHaveLength(4);
   });
 
+  it("keeps a group a command changed while a stopped undo waited for its retry, and finishes the rest", async () => {
+    const t = setup();
+    const { dup } = await planned(t);
+    await t.app.applyImport(ctx, "imp-1");
+    const group = (await t.rules.getGroup(ctx.account, GROUP))!;
+    const remove = t.mail.deleteFilter;
+    t.mail.deleteFilter = async () => {
+      throw new Error("Gmail unavailable");
+    };
+    await expect(t.app.undoImport(ctx, "imp-1")).rejects.toThrow(/Gmail unavailable/);
+    expect((await t.plans.get(ctx.account, "imp-1"))?.status).toBe("undoing");
+    await expect(t.app.applyImport(ctx, "imp-1")).rejects.toThrow(/being undone/);
+    t.mail.deleteFilter = remove;
+    const joined = { kind: "address" as const, value: "z@nine.example" };
+    await t.rules.putGroup(ctx.account, { ...group, members: [...group.members, joined] });
+    const result = await t.app.undoImport(ctx, "imp-1");
+    expect(result).toMatchObject({ status: "undone", undo: { groupsRemoved: [], groupsKept: [{ number: 2, reason: expect.stringMatching(/changed/) }] } });
+    expect((await t.rules.getGroup(ctx.account, GROUP))?.members).toContainEqual(joined);
+    expect(t.mail.filters.has(group.filterIds[0]!)).toBe(true);
+    expect(await t.rules.getRule(ctx.account, `import-${dup}`)).toBeDefined();
+  });
+
   it("refuses when a removed rule's ID is in use again", async () => {
     const t = setup();
     const { dup, before } = await planned(t);
