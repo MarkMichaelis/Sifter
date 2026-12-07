@@ -393,6 +393,32 @@ describe("GmailProvider.applyActions and trash", () => {
 });
 
 describe("GmailProvider filters", () => {
+  it("lists every existing filter with label names, forwarding included", async () => {
+    const { provider } = harness([
+      labels,
+      at("GET", "/settings/filters", () =>
+        json({
+          filter: [
+            { id: "f1", criteria: { from: "a@b.example" }, action: { addLabelIds: ["Label_1", "STARRED"], removeLabelIds: ["INBOX"] } },
+            { id: "f2", criteria: { query: "invoice" }, action: { forward: "someone@else.example" } },
+            { id: "f3", criteria: { to: "me@x.example" }, action: { addLabelIds: ["Label_gone"] } },
+          ],
+        }),
+      ),
+    ]);
+    expect(await provider.listFilters()).toEqual([
+      { id: "f1", criteria: { from: "a@b.example" }, addLabels: ["Receipts", "STARRED"], removeLabels: ["INBOX"] },
+      { id: "f2", criteria: { query: "invoice" }, addLabels: [], removeLabels: [], forward: "someone@else.example" },
+      // A label that no longer exists keeps its ID, so nothing is silently lost.
+      { id: "f3", criteria: { to: "me@x.example" }, addLabels: ["Label_gone"], removeLabels: [] },
+    ]);
+  });
+
+  it("lists no filters when Gmail has none", async () => {
+    const { provider } = harness([labels, at("GET", "/settings/filters", () => json({}))]);
+    expect(await provider.listFilters()).toEqual([]);
+  });
+
   it("creates a filter compiled by core, with labels resolved and no forwarding", async () => {
     const { provider, requests } = harness([
       labels,

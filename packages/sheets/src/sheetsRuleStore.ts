@@ -34,7 +34,7 @@ export class SheetsApiError extends Error {
   }
 }
 
-interface ClientOptions {
+export interface ClientOptions {
   tokens: TokenSource;
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
@@ -291,17 +291,19 @@ function parseRow<T>(tab: Tab, row: number, values: string[], parse: (r: string[
   }
 }
 
-interface CallRequest {
+export interface CallRequest {
   method?: "GET" | "POST" | "PUT";
   url: string;
   query?: Record<string, string>;
   body?: unknown;
+  /** A body sent as it is, with its own content type, instead of JSON. */
+  raw?: { contentType: string; body: string };
   /** Whether a failure that may have taken effect can be retried; false for appends and creates. */
   retryUnsure?: boolean;
 }
 
-/** Sheets REST calls with plain fetch, delegated per account, retrying rate limits and server errors. */
-class SheetsClient {
+/** Google REST calls (Sheets, and Drive for backups) with plain fetch, delegated per account, retrying rate limits and server errors. */
+export class SheetsClient {
   private readonly fetch: typeof fetch;
   private readonly sleep: (ms: number) => Promise<void>;
 
@@ -348,8 +350,11 @@ class SheetsClient {
       try {
         res = await this.fetch(url, {
           method: request.method ?? "GET",
-          headers: { authorization: `Bearer ${token}`, ...(request.body === undefined ? {} : { "content-type": "application/json" }) },
-          body: request.body === undefined ? undefined : JSON.stringify(request.body),
+          headers: {
+            authorization: `Bearer ${token}`,
+            ...(request.raw ? { "content-type": request.raw.contentType } : request.body === undefined ? {} : { "content-type": "application/json" }),
+          },
+          body: request.raw ? request.raw.body : request.body === undefined ? undefined : JSON.stringify(request.body),
           signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         });
       } catch (error) {

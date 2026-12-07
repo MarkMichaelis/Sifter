@@ -1,4 +1,4 @@
-import { Actions, Criteria, firstHeader, headersFromList, parseAddress, parseListId } from "@sifter/core";
+import { Actions, Criteria, firstHeader, headersFromList, parseAddress, parseListId, toGmailFilterAction, toGmailFilterCriteria, type ExistingFilter } from "@sifter/core";
 import { assertFilterLabels, buildMime, GmailApiError, htmlToText } from "./gmailProvider.js";
 import {
   HistoryExpiredError,
@@ -21,6 +21,8 @@ interface StoredMessage extends MailMessage {
  */
 export class FakeMailProvider implements MailProvider {
   readonly filters = new Map<string, { criteria: Criteria; actions: Actions }>();
+  /** Filters made outside Sifter, in Gmail's own form (forwarding included), as listFilters returns them. */
+  readonly existingFilters = new Map<string, ExistingFilter>();
   readonly sent: OutgoingMessage[] = [];
   private readonly messages = new Map<string, StoredMessage>();
   private readonly labelIds = new Map<string, string>();
@@ -177,6 +179,22 @@ export class FakeMailProvider implements MailProvider {
 
   async deleteFilter(id: string): Promise<void> {
     this.filters.delete(id);
+    this.existingFilters.delete(id);
+  }
+
+  /** Adds a filter made outside Sifter; returns its ID. */
+  addExistingFilter(filter: Omit<ExistingFilter, "id">): string {
+    const id = `filter-${this.nextId++}`;
+    this.existingFilters.set(id, { id, ...filter });
+    return id;
+  }
+
+  async listFilters(): Promise<ExistingFilter[]> {
+    const made = [...this.filters].map(([id, f]): ExistingFilter => {
+      const action = toGmailFilterAction(f.actions, (name) => name);
+      return { id, criteria: toGmailFilterCriteria(f.criteria), addLabels: action.addLabelIds ?? [], removeLabels: action.removeLabelIds ?? [] };
+    });
+    return [...made, ...this.existingFilters.values()].sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
   }
 
   async send(message: OutgoingMessage): Promise<{ id: string; threadId: string }> {

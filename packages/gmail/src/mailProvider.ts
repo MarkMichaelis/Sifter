@@ -1,4 +1,4 @@
-import type { Actions, Criteria } from "@sifter/core";
+import type { Actions, Criteria, ExistingFilter } from "@sifter/core";
 
 /**
  * The mailbox operations Sifter needs, independent of the mail service. One
@@ -56,6 +56,9 @@ export interface MailProvider {
    * one added label per filter.
    */
   createFilter(criteria: Criteria, actions: Actions): Promise<{ id: string; existed: boolean }>;
+
+  /** Every filter in the mailbox, as Gmail holds it, forwarding included (for backup and import only). */
+  listFilters(): Promise<ExistingFilter[]>;
 
   /** Deletes a filter; deleting one that no longer exists succeeds. */
   deleteFilter(id: string): Promise<void>;

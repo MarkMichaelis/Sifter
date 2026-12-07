@@ -6,3 +6,4 @@ export * from "./gmailQuery.js";
 export * from "./groupSplitting.js";
 export * from "./commandText.js";
 export * from "./sifterMatch.js";
+export * from "./filterBackup.js";
