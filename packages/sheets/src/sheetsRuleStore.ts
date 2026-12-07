@@ -463,8 +463,9 @@ function valuesUrl(spreadsheetId: string, range: string): string {
  */
 function rateLimitWait(attempt: number, retryAfter: string | null): number {
   const seconds = retryAfter !== null && /^\d+$/.test(retryAfter.trim()) ? Number(retryAfter) : undefined;
-  const ms = seconds !== undefined ? seconds * 1000 : 5_000 * 2 ** (attempt - 1) + Math.floor(Math.random() * 1_000);
-  return Math.min(ms, MAX_RATE_LIMIT_WAIT_MS);
+  const ms = seconds !== undefined ? seconds * 1000 : 5_000 * 2 ** (attempt - 1);
+  // At least a second, so a "Retry-After: 0" doesn't spend every attempt at once; jitter spreads retries out.
+  return Math.min(Math.max(ms, 1_000), MAX_RATE_LIMIT_WAIT_MS) + Math.floor(Math.random() * 1_000);
 }
 
 function backoff(attempt: number): number {

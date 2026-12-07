@@ -4,11 +4,11 @@ import { createApp, InMemoryChangeStore, InMemoryRuleStore, PlanError, type Call
 
 const ctx: CallerContext = { account: "user@example.com", ownerAddresses: ["user@example.com"], channel: "email" };
 
-function setup() {
+function setup(options: { maxGroupMembersLength?: number } = {}) {
   const mail = new FakeMailProvider("user@example.com");
   mail.addMessage({ headers: { From: "news@shop.example", To: "user@example.com", Subject: "Sale" }, labelIds: ["INBOX"] });
   const changes = new InMemoryChangeStore();
-  const rules = new InMemoryRuleStore();
+  const rules = new InMemoryRuleStore(options);
   const app = createApp({ mail, changes, rules, now: () => Date.UTC(2026, 11, 1) });
   const add = async (id: string, from: string[]) => {
     await app.planRule(ctx, { name: `Archive ${from.join(" ")}`, criteria: { from }, actions: { skipInbox: true }, group: "Auto-archive" }, { changeId: id, processInbox: false });
@@ -106,3 +106,42 @@ describe("removing a sender from a group", () => {
     expect((await t.rules.getRule(ctx.account, "c1"))?.criteria).toEqual({ from: ["news@shop.example"] });
   });
 });
+
+describe("undoing a change that would make a group too big for the rule spreadsheet", () => {
+  // Two senders fit; a third doesn't.
+  const LIMIT = 100;
+
+  it("refuses to put a removed sender back once the group has filled up, leaving the removal applied", async () => {
+    const t = setup({ maxGroupMembersLength: LIMIT });
+    await t.add("c1", ["a@one.example"]);
+    await t.add("c2", ["b@two.example"]);
+    await t.app.planRemoveMember(ctx, "Auto-archive", { kind: "address", value: "b@two.example" }, { changeId: "r1" });
+    await t.app.apply(ctx, "r1", 1);
+    await t.add("c3", ["c@three.example"]);
+    const before = t.filters();
+    await expect(t.app.undo(ctx, "r1")).rejects.toThrow(/second group/);
+    expect((await t.changes.get(ctx.account, "r1"))?.status).toBe("applied");
+    expect(t.filters()).toEqual(before);
+    expect(await t.members()).toEqual(["a@one.example", "c@three.example"]);
+  });
+
+  it("refuses to bring back a deleted group entry once the group has filled up, leaving the delete applied", async () => {
+    const t = setup({ maxGroupMembersLength: LIMIT });
+    await t.add("c1", ["a@one.example"]);
+    await t.add("c2", ["b@two.example"]);
+    await t.app.planDelete(ctx, "c2", { changeId: "d1" });
+    await t.app.apply(ctx, "d1", 1);
+    await t.add("c3", ["c@three.example"]);
+    const before = t.filters();
+    await expect(t.app.undo(ctx, "d1")).rejects.toThrow(/second group/);
+    expect((await t.changes.get(ctx.account, "d1"))?.status).toBe("applied");
+    expect(t.filters()).toEqual(before);
+  });
+
+  it("the test store refuses a group past its limit, as the spreadsheet would, so no unchecked path goes unnoticed", async () => {
+    const rules = new InMemoryRuleStore({ maxGroupMembersLength: 10 });
+    const group = { name: "G", actions: { skipInbox: true }, members: [{ kind: "address" as const, value: "a@one.example" }], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] };
+    await expect(rules.putGroup(ctx.account, group)).rejects.toThrow(/too long/);
+  });
+});
+

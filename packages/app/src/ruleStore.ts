@@ -1,4 +1,4 @@
-import type { Actions, Criteria, ExistingFilter, Group, Rule } from "@sifter/core";
+import { groupMembersLength, type Actions, type Criteria, type ExistingFilter, type Group, type Rule } from "@sifter/core";
 
 /** A rule as Sifter keeps it: the rule plus the Gmail filters it produced. */
 export interface StoredRule extends Rule {
@@ -123,6 +123,10 @@ export class InMemoryRuleStore implements RuleStore {
   }
 
   async putGroup(account: string, group: StoredGroup): Promise<void> {
+    // Refused as the rule spreadsheet would, so a path that skipped the planning check fails its tests.
+    if (this.maxGroupMembersLength !== undefined && groupMembersLength(group.members) > this.maxGroupMembersLength) {
+      throw new Error(`The group "${group.name}" is too long for the rule store.`);
+    }
     this.groups.set(key(account, group.name.toLowerCase()), structuredClone(group));
   }
 }
