@@ -80,7 +80,7 @@ const INCLUDE_INBOX = new RegExp(`^(please |also )*(process|do|include|apply (it
 const INBOX_TOO = new RegExp(`^(please |also )*${INBOX_OBJECT} (too|as well)( please)?$`);
 const INBOX_WORDS = /\b(inbox|existing (mail|messages|emails)|old (mail|messages|emails))\b/g;
 /** Any of these in a sentence means it isn't asking for the inbox. */
-const NEGATION = /\b(no|not|never|without|nothing|none|neither|nor|cannot|except|excluding|avoid|unless|rather|instead|stop|dont|cant|wont|doesnt|didnt|shouldnt|wouldnt)\b|n't\b/;
+const NEGATION = /\b(no|not|never|without|nothing|none|neither|nor|cannot|except|excluding|avoid|unless|rather|instead|stop|dont|cant|wont|doesnt|didnt|shouldnt|wouldnt|couldnt|isnt|arent|wasnt|werent|hasnt|havent|hadnt|mustnt|aint)\b|n't\b/;
 
 // "Apply now" is deliberately absent: it is a common marketing call to action.
 const STANDALONE_APPLY = /^(please\s+|yes,?\s+)?(confirm(ed)?|apply)(\s+(it|this|that|them))?$/;
@@ -95,23 +95,24 @@ const STANDALONE_APPLY = /^(please\s+|yes,?\s+)?(confirm(ed)?|apply)(\s+(it|this
  * is ambiguous with actions such as "skip the inbox".
  */
 export function readCommandOptions(commandText: string, options: ReadOptions = {}): CommandOptions {
-  const text = commandText.toLowerCase().replace(/[‘’ʼ´`]/g, "'");
+  const text = commandText.toLowerCase().replace(/[‘’ʼ´`′＇ʹ]/g, "'");
   const newMailOnly =
     /\b(don'?t|do not|no)\s+(process|touch|apply\s+to)(ing)?\s+(the\s+|my\s+)?(inbox|existing(\s+(mail|messages|emails))?|old\s+(mail|messages|emails))\b/.test(text) ||
     /\bnew\s+(mail|messages|emails)\s+only\b/.test(text) ||
     /\bonly\s+(for\s+|to\s+)?new\s+(mail|messages|emails)\b/.test(text);
   // Only a clause that is nothing but the request counts ("and do the inbox too"), in a sentence with no negation that
   // isn't a question, so "don't include the inbox", "skip the inbox too" and "do the inbox?" never do. Line breaks and
-  // ellipses are read as spaces, since mail is wrapped and an ellipsis doesn't end the thought.
-  const sentencesForInbox = (text.replace(/\.{2,}|…/g, " ").replace(/\s+/g, " ").match(/[^.!?;]+[.!?;]*/g) ?? [])
-    .map((sentence) => sentence.trim())
+  // ellipses are read as spaces, since mail is wrapped and an ellipsis doesn't end the thought; a blank line ends a
+  // clause with its own verb (a sign-off often follows it), but not a sentence, so a negation before it still counts.
+  const sentencesForInbox = (text.replace(/\.{2,}|…/g, " ").replace(/\n[^\S\n]*\n\s*/g, " ¶ ").replace(/\s+/g, " ").match(/[^.!?;]+[.!?;]*/g) ?? [])
+    .map((sentence) => sentence.replace(/^[\s¶]+|[\s¶]+$/g, ""))
     // A sentence that speaks of the inbox twice ("leave the inbox and existing mail too") is about something else as well.
     .filter((sentence) => !sentence.endsWith("?") && !NEGATION.test(sentence) && (sentence.match(INBOX_WORDS) ?? []).length === 1)
-    .map((sentence) => sentence.replace(/[.!;]+$/, "").trim());
+    .map((sentence) => sentence.replace(/[.!;\s¶]+$/, ""));
   const includeInbox =
     !newMailOnly &&
     sentencesForInbox.some(
-      (sentence) => INBOX_TOO.test(sentence) || sentence.split(/[,:()\u2013\u2014]+|\s-\s|\band\b/).some((clause) => INCLUDE_INBOX.test(clause.trim())),
+      (sentence) => INBOX_TOO.test(sentence) || sentence.split(/[,:()\u2013\u2014¶]+|\s-\s|\band\b/).some((clause) => INCLUDE_INBOX.test(clause.trim())),
     );
   const sentences = text
     .split(/[\n.!?;]+/)

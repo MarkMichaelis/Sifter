@@ -102,7 +102,10 @@ describe("finding 9: confirm and apply", () => {
   });
 
   it("recognizes asking for the inbox too, which a later answer uses to undo an earlier new mail only (#81)", () => {
-    for (const text of ["Receipts, and do the inbox too", "Process the inbox", "include existing mail", "apply it to my inbox as well", "Inbox too.", "Receipts and please do the inbox too", "do the inbox too please", "Receipts - do the inbox too", "Receipts — do the inbox too", "Receipts.\n\nDo the inbox too", "important: do the inbox too"]) {
+    for (const text of ["Receipts, and do the inbox too", "Process the inbox", "include existing mail", "apply it to my inbox as well", "Inbox too.", "Receipts and please do the inbox too", "do the inbox too please", "Receipts - do the inbox too", "Receipts — do the inbox too", "Receipts.\n\nDo the inbox too", "important: do the inbox too",
+      // Round 4: a sign-off after a blank line.
+      "Do the inbox too\n\nSent from my iPhone", "Receipts, and do the inbox too\n\nThanks,\nBob", "Process the inbox\n\nGet Outlook for iOS",
+      "Do the inbox too\n\nBob", "Receipts\n\nDo the inbox too", "Receipts\n\nAnd do the inbox too\n\nCheers"]) {
       expect(readCommandOptions(text), text).toMatchObject({ includeInbox: true, newMailOnly: false });
     }
     for (const text of [
@@ -121,7 +124,7 @@ describe("finding 9: confirm and apply", () => {
       "keep them out of spam and the inbox too", "take them out of Promotions and the inbox as well", "Keep these out of my Updates tab, and the inbox too",
       "mark read, skip spam and my inbox as well", "skip the trash and the inbox too", "leave everything alone: the inbox too", "skip (the inbox too)",
       "do not\n\ninclude the inbox", "Never\n\nprocess the inbox", "skip\n\nthe inbox too", "I wouldn't... process the inbox", "skip… the inbox too",
-      "you cannot, process the inbox", "don`t, do the inbox too", "donʼt, do the inbox too", "except: process the inbox",
+      "you cannot, process the inbox", "don`t, do the inbox too", "donʼt, do the inbox too", "except: process the inbox", "skip spam and\n\nthe inbox too", "keep them out of\n\nthe inbox too", "don′t, do the inbox too", "it isnt, do the inbox too",
     ]) {
       expect(readCommandOptions(text).includeInbox, text).toBe(false);
     }
