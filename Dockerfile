@@ -5,13 +5,15 @@ COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/core/package.json packages/core/
 COPY packages/gmail/package.json packages/gmail/
 COPY packages/ai/package.json packages/ai/
+COPY packages/app/package.json packages/app/
 COPY packages/service/package.json packages/service/
 RUN npm ci
 COPY packages/core packages/core
 COPY packages/gmail packages/gmail
 COPY packages/ai packages/ai
+COPY packages/app packages/app
 COPY packages/service packages/service
-RUN npx tsc -b packages/core packages/gmail packages/ai packages/service && npm prune --omit=dev
+RUN npx tsc -b packages/core packages/gmail packages/ai packages/app packages/service && npm prune --omit=dev
 
 FROM node:22-slim
 ENV NODE_ENV=production
@@ -24,6 +26,8 @@ COPY --from=build /app/packages/gmail/package.json packages/gmail/
 COPY --from=build /app/packages/gmail/dist packages/gmail/dist
 COPY --from=build /app/packages/ai/package.json packages/ai/
 COPY --from=build /app/packages/ai/dist packages/ai/dist
+COPY --from=build /app/packages/app/package.json packages/app/
+COPY --from=build /app/packages/app/dist packages/app/dist
 COPY --from=build /app/packages/service/package.json packages/service/
 COPY --from=build /app/packages/service/dist packages/service/dist
 USER node
