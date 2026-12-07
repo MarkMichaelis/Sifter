@@ -10,6 +10,7 @@ import { buildPreview, getIfExists } from "./preview.js";
 import { ChangeNotPendingError, PlanError, type CallerContext, type Change, type RuleInput } from "./types.js";
 import { validateRuleInput } from "./validate.js";
 import { applyImportPlan } from "./importApply.js";
+import { undoImportPlan } from "./importUndo.js";
 
 /** Imported rules are named for the filter they took over. */
 const IMPORT_PREFIX = "import-";
@@ -322,6 +323,12 @@ export function createApp(deps: AppDependencies) {
     applyImport(ctx: CallerContext, planId: string, numbers?: readonly number[]): Promise<ImportPlan> {
       if (!deps.importPlans) throw new Error("No import plan store is configured, so a plan can't be applied.");
       return applyImportPlan({ mail: deps.mail, rules: deps.rules, plans: deps.importPlans, now }, ctx, planId, numbers);
+    },
+
+    /** Undoes an applied import plan as a whole; see undoImportPlan. */
+    undoImport(ctx: CallerContext, planId: string): Promise<ImportPlan> {
+      if (!deps.importPlans) throw new Error("No import plan store is configured, so a plan can't be undone.");
+      return undoImportPlan({ mail: deps.mail, rules: deps.rules, plans: deps.importPlans, now }, ctx, planId);
     },
 
     /** Applies a change at the version the caller saw; see applyChange. */

@@ -30,6 +30,7 @@ export async function applyImportPlan(deps: ImportApplyDependencies, ctx: Caller
   let plan = await deps.plans.get(ctx.account, planId);
   if (!plan) throw new PlanError(`There is no import plan ${planId}.`);
   if (plan.status === "applied") return plan;
+  if (plan.status === "undoing" || plan.status === "undone") throw new PlanError(`That import plan ${plan.status === "undone" ? "has been undone" : "is being undone"}; ask for a new plan to import again.`);
   if (plan.status === "pending") {
     if (plan.expiresAt <= deps.now()) throw new PlanError("That plan has expired; ask for a new one.");
     const newest = await deps.plans.getPending(ctx.account, deps.now());
@@ -152,7 +153,7 @@ async function staleReason(deps: ImportApplyDependencies, ctx: CallerContext, pl
   return undefined;
 }
 
-async function save(deps: ImportApplyDependencies, plan: ImportPlan, changes: Partial<Pick<ImportPlan, "status">> & { progress?: ImportProgress }): Promise<ImportPlan> {
+export async function save(deps: Pick<ImportApplyDependencies, "plans">, plan: ImportPlan, changes: Partial<Pick<ImportPlan, "status" | "progress" | "undo">>): Promise<ImportPlan> {
   const next: ImportPlan = { ...plan, ...changes, version: plan.version + 1 };
   await deps.plans.replace(next, plan.version);
   return next;

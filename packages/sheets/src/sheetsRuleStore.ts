@@ -160,6 +160,14 @@ export class SheetsRuleStore implements RuleStore {
     ]);
   }
 
+  /** Clears the group's row, as deleteRule does. */
+  async deleteGroup(account: string, name: string): Promise<void> {
+    const found = await this.find(account, "Groups", (key) => key.toLowerCase() === name.toLowerCase());
+    if (!found) return;
+    const blank = SHEET_TABS.Groups.map(() => "");
+    await this.client.update(account, this.spreadsheet(account), `Groups!A${found.row}:${column(blank.length)}${found.row}`, blank);
+  }
+
   async logChange(account: string, entry: LogEntry): Promise<void> {
     const rows = await this.rows(account, "Log");
     if (rows.some((r) => r[0] === entry.changeId && r[1] === entry.action)) return;
