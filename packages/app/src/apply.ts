@@ -96,6 +96,9 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
       await save({ ...change, progress: { ...change.progress!, leaseUntil: 0 } }).catch(() => undefined);
       throw error;
     }
+    // Roll back only a change this attempt still holds: one that lost its lease belongs to the attempt that took over.
+    const current = await deps.changes.get(ctx.account, change.id).catch(() => undefined);
+    if (!current || !mine(current) || current.progress?.commitStarted) throw error;
     const left: string[] = [];
     for (const id of ownIds) await deps.mail.deleteFilter(id).catch(() => left.push(id));
     const { progress: _held, ...rest } = change;
