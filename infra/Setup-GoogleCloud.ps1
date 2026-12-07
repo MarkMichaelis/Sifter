@@ -9,7 +9,7 @@
 
     Run it twice:
       1. Before the first deploy: enables APIs and creates the service accounts,
-         the Artifact Registry repository, the Pub/Sub topic, and keyless
+         the Firestore database, the Artifact Registry repository, the Pub/Sub topic, and keyless
          GitHub Actions access (Workload Identity Federation). It prints the
          GitHub repository variables to set.
       2. After the first deploy, with -AfterDeploy: connects Pub/Sub and Cloud
@@ -76,7 +76,7 @@ if (-not $AfterDeploy) {
     Invoke-Gcloud services enable run.googleapis.com artifactregistry.googleapis.com pubsub.googleapis.com `
         cloudscheduler.googleapis.com iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com `
         gmail.googleapis.com sheets.googleapis.com drive.googleapis.com aiplatform.googleapis.com `
-        secretmanager.googleapis.com | Out-Null
+        secretmanager.googleapis.com firestore.googleapis.com | Out-Null
 
     Write-Host 'Creating service accounts...'
     foreach ($sa in @(
@@ -94,6 +94,20 @@ if (-not $AfterDeploy) {
         --member "serviceAccount:$runtimeSa" --role roles/iam.serviceAccountTokenCreator | Out-Null
     Invoke-Gcloud projects add-iam-policy-binding $ProjectId `
         --member "serviceAccount:$runtimeSa" --role roles/aiplatform.user --condition None | Out-Null
+
+    Write-Host 'Creating the Firestore database for processing state...'
+    # Native mode, in the service's region. The history cursors and message
+    # claims live here, shared by every instance (packages/service/src/firestoreStore.ts).
+    if (-not (Test-Gcloud firestore databases describe --database '(default)')) {
+        Invoke-Gcloud firestore databases create --database '(default)' --location $Region --type firestore-native | Out-Null
+    }
+    Invoke-Gcloud projects add-iam-policy-binding $ProjectId `
+        --member "serviceAccount:$runtimeSa" --role roles/datastore.user --condition None | Out-Null
+    # Firestore deletes a message record once its expireAt time passes (30 days after it was handled).
+    $ttlFields = Invoke-Gcloud firestore fields ttls list --format 'value(name)'
+    if ($ttlFields -notmatch 'collectionGroups/messages/fields/expireAt') {
+        Invoke-Gcloud firestore fields ttls update expireAt --collection-group messages --enable-ttl --async | Out-Null
+    }
 
     Write-Host 'Creating the Artifact Registry repository...'
     if (-not (Test-Gcloud artifacts repositories describe $registry --location $Region)) {

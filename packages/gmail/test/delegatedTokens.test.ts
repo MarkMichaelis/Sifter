@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DelegatedTokenSource } from "../src/index.js";
+import { DelegatedTokenSource, RuntimeTokenSource } from "../src/index.js";
 
 const SA = "sifter-runtime@project.iam.gserviceaccount.com";
 const METADATA = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default";
@@ -100,5 +100,37 @@ describe("DelegatedTokenSource", () => {
     expect(error.message).toMatch(/delegation/i);
     expect(error.message).toContain("401");
     expect(error.message).not.toContain("signed(");
+  });
+});
+
+describe("RuntimeTokenSource", () => {
+  it("returns the runtime account's own token from the metadata server, cached until shortly before it expires", async () => {
+    let now = 1_700_000_000_000;
+    let issued = 0;
+    const urls: string[] = [];
+    const source = new RuntimeTokenSource({
+      now: () => now,
+      fetch: async (input, init) => {
+        urls.push(String(input));
+        expect(new Headers(init?.headers).get("metadata-flavor")).toBe("Google");
+        return Response.json({ access_token: `runtime-${++issued}`, expires_in: 3600 });
+      },
+    });
+    expect(await source.getToken()).toBe("runtime-1");
+    now += 3_500_000;
+    expect(await source.getToken()).toBe("runtime-1");
+    now += 60_000;
+    expect(await source.getToken()).toBe("runtime-2");
+    expect(urls).toEqual([`${METADATA}/token`, `${METADATA}/token`]);
+  });
+
+  it("tries again after the metadata server fails", async () => {
+    let fail = true;
+    const source = new RuntimeTokenSource({
+      fetch: async () => (fail ? new Response("", { status: 500 }) : Response.json({ access_token: "ok", expires_in: 3600 })),
+    });
+    await expect(source.getToken()).rejects.toThrow(/500/);
+    fail = false;
+    expect(await source.getToken()).toBe("ok");
   });
 });
