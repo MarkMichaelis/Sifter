@@ -651,7 +651,8 @@ export function renderApplied(change: Change): string {
 
 /** The consolidation plan email (spec: Importing and consolidating existing filters, step 4). Rule names are someone's wording, so they are quoted and flattened. */
 export function renderConsolidationPlan(plan: ImportPlan): string {
-  const name = (id: string) => `"${clean(plan.ruleNames[id] ?? id, 100)}"`;
+  // Imported names hold Gmail searches with their own quotes; single quotes inside keep each name one quoted unit.
+  const name = (id: string) => `"${clean(plan.ruleNames[id] ?? id, 130).replace(/"/g, "'")}"`;
   const names = (ids: readonly string[]) => (ids.length <= 1 ? ids.map(name).join("") : `${ids.slice(0, -1).map(name).join(", ")} and ${name(ids.at(-1)!)}`);
   const proposed = plan.plan.items.filter((i) => i.approvable);
   const conflicts = plan.plan.items.filter((i) => !i.approvable);
@@ -670,7 +671,7 @@ export function renderConsolidationPlan(plan: ImportPlan): string {
             ? `Remove ${names(item.remove)}: the same as ${names(item.related)}, which stays.`
             : item.kind === "covered"
               ? `Remove ${names(item.remove)}: ${names(item.related)} already does all it does, for all its mail.`
-              : `Merge ${names(item.remove)} into a new group "${clean(item.group!.name, 100)}" (${describeActions(item.group!.actions)}) with ${item.group!.members.length} senders: ${clean(item.group!.members.map((m) => (m.kind === "domain" ? `@${m.value}` : m.value)).join(", "), 1000)}.`;
+              : `Merge ${names(item.remove)} into a new group "${clean(item.group!.name, 100)}" (${describeActions(item.group!.actions)}) with ${item.group!.members.length} senders: ${clean(item.group!.members.map((m) => m.value).join(", "), 1000)}.`;
       lines.push(`${item.number}. ${text}`);
     }
   }
@@ -680,11 +681,13 @@ export function renderConsolidationPlan(plan: ImportPlan): string {
   }
   if (plan.unmanaged.length) {
     lines.push("", "Left exactly as they are, because Sifter can't manage them:");
-    for (const u of plan.unmanaged) lines.push(`- ${clean(u.reason, 300)}`);
+    for (const u of plan.unmanaged.slice(0, 20)) lines.push(`- ${clean(u.reason, 300)}`);
+    if (plan.unmanaged.length > 20) lines.push(`- and ${plan.unmanaged.length - 20} more.`);
   }
   if (proposed.length) {
-    const expires = new Date(plan.expiresAt).toISOString().slice(0, 10);
-    lines.push("", `Reply "yes" to apply every proposed change, or "yes" and the numbers, such as "yes 1 3", to apply only those. This plan expires on ${expires}; after that, ask for a new one.`);
+    const expires = new Date(plan.expiresAt).toISOString().slice(0, 16).replace("T", " ");
+    const example = proposed.slice(0, 2).map((i) => i.number).join(" ");
+    lines.push("", `Reply "yes" to apply every proposed change, or "yes" and the numbers, such as "yes ${example}", to apply only those. This plan expires ${expires} UTC; after that, ask for a new one.`);
   }
   return lines.join("\n");
 }

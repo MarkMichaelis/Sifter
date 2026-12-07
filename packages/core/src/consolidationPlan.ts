@@ -48,13 +48,23 @@ export interface ConsolidationPlan {
  * out of it, since a group matches a domain as `@domain`, which is narrower,
  * and a merge left with fewer than two rules is dropped.
  */
-export function buildConsolidationPlan(rules: readonly PlanRule[], findings: readonly AnalysisFinding[], groupNames: readonly string[]): ConsolidationPlan {
+export function buildConsolidationPlan(
+  rules: readonly PlanRule[],
+  findings: readonly AnalysisFinding[],
+  groupNames: readonly string[],
+  /** The account's other Gmail filters (unmanaged, Sifter's own), which the plan leaves alone but counts. */
+  otherFilters = 0,
+): ConsolidationPlan {
   const byId = new Map(rules.map((r) => [r.id, r]));
   const taken = new Set(groupNames.map((n) => n.toLowerCase()));
   const items: Omit<ConsolidationItem, "number">[] = [];
   const order: Record<AnalysisFinding["kind"], number> = { unused: 0, duplicate: 1, covered: 2, merge: 3, conflict: 4 };
 
+  const known = (ids: readonly string[]) => ids.every((id) => byId.has(id));
   for (const finding of [...findings].sort((a, b) => order[a.kind] - order[b.kind])) {
+    // A finding about a rule that has gone since analysis is dropped rather than guessed at.
+    const ids = finding.kind === "unused" ? [finding.ruleId] : finding.kind === "duplicate" ? [finding.keep, ...finding.remove] : finding.kind === "covered" ? [finding.remove, finding.by] : finding.kind === "conflict" ? finding.ruleIds : [];
+    if (!known(ids)) continue;
     switch (finding.kind) {
       case "unused":
         items.push({ kind: "unused", remove: [finding.ruleId], related: [], approvable: true });
@@ -69,27 +79,51 @@ export function buildConsolidationPlan(rules: readonly PlanRule[], findings: rea
         items.push({ kind: "conflict", remove: [], related: [...finding.ruleIds], approvable: false, reason: finding.reason });
         break;
       case "merge": {
-        const merged = finding.ruleIds.filter((id) => (byId.get(id)?.criteria.from ?? []).every((s) => s.includes("@")));
+        const merged = finding.ruleIds.filter((id) => {
+          const from = byId.get(id)?.criteria.from;
+          return from?.length && from.every((s) => groupSender(s) !== undefined);
+        });
         if (merged.length < 2) break;
         const senders = [...new Set(merged.flatMap((id) => byId.get(id)!.criteria.from!.map((s) => s.toLowerCase())))].sort();
-        const members: GroupMember[] = senders.map((s) => (s.startsWith("@") ? { kind: "domain", value: s.slice(1) } : { kind: "address", value: s }));
+        const members = senders.map((s) => groupSender(s)!);
         const name = uniqueName(`Imported: ${summarize(finding.actions)}`, taken);
+        const group: PlannedGroup = { name, actions: finding.actions, members };
+        const count = groupFilterCount(group);
+        // A merge must leave fewer filters, and a sender too long for one filter can't go in a group.
+        if (count === undefined || count >= new Set(merged.flatMap((id) => byId.get(id)!.filterIds)).size) break;
         taken.add(name.toLowerCase());
-        items.push({ kind: "merge", remove: merged, related: [], approvable: true, group: { name, actions: finding.actions, members } });
+        items.push({ kind: "merge", remove: merged, related: [], approvable: true, group });
         break;
       }
     }
   }
 
-  const before = new Set(rules.flatMap((r) => r.filterIds)).size;
+  const before = new Set(rules.flatMap((r) => r.filterIds)).size + otherFilters;
   const removed = new Set(items.flatMap((i) => i.remove.flatMap((id) => byId.get(id)?.filterIds ?? [])));
-  const added = items.reduce((sum, i) => sum + (i.group ? groupFilterCount(i.group) : 0), 0);
+  const added = items.reduce((sum, i) => sum + (i.group ? groupFilterCount(i.group)! : 0), 0);
   return { before, after: before - removed.size + added, items: items.map((item, i) => ({ number: i + 1, ...item })) };
 }
 
-/** Gmail filters a group needs: one per criteria chunk and label, as a filter adds one label. */
-function groupFilterCount(group: PlannedGroup): number {
-  return splitGroup(group).length * Math.max(1, group.actions.addLabels?.length ?? 0);
+/** Gmail filters a group needs: one per criteria chunk and label, as a filter adds one label; undefined when a sender is too long for any filter. */
+function groupFilterCount(group: PlannedGroup): number | undefined {
+  try {
+    return splitGroup(group).length * Math.max(1, group.actions.addLabels?.length ?? 0);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A sender as a group member, in the form groups store it (`@domain` for a
+ * whole domain); undefined for anything a group would match differently: a
+ * bare word (a group matches a domain as `@domain`, which is narrower) or a
+ * token that isn't one address or one `@domain`.
+ */
+function groupSender(sender: string): GroupMember | undefined {
+  const s = sender.toLowerCase();
+  if (/^@[^@\s]+$/.test(s)) return { kind: "domain", value: s };
+  if (/^[^@\s]+@[^@\s]+$/.test(s)) return { kind: "address", value: s };
+  return undefined;
 }
 
 function summarize(actions: Actions): string {
@@ -101,8 +135,8 @@ function summarize(actions: Actions): string {
   if (actions.neverSpam) parts.push("never spam");
   if (actions.markNotImportant) parts.push("not important");
   if (actions.trash) parts.push("move to Trash");
-  const text = parts.join(", ");
-  return text.length > 80 ? `${text.slice(0, 79)}…` : text;
+  const text = [...parts.join(", ")];
+  return text.length > 80 ? `${text.slice(0, 79).join("")}…` : text.join("");
 }
 
 function uniqueName(base: string, taken: ReadonlySet<string>): string {
