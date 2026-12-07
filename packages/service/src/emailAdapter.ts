@@ -2,6 +2,7 @@ import {
   firstHeader,
   headersFromList,
   identifySender,
+  readPlanApproval,
   suggestMatch,
   toGmailSearchQuery,
   type Actions,
@@ -30,6 +31,7 @@ import {
   SIFTER_ASKED_HEADER,
   SIFTER_CHANGE_HEADER,
   SIFTER_COMMAND_HEADER,
+  SIFTER_IMPORT_HEADER,
   SIFTER_KIND_HEADER,
   SIFTER_PREVIEW_HEADER,
   sentByOwner,
@@ -69,6 +71,9 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
     await finishAnswered(deps, command, answered);
     return { kind: "already-answered" };
   }
+
+  const importId = command.repliedTo?.isSifterReply ? command.repliedTo.sifterImportId : undefined;
+  if (importId) return answerImportPlan(deps, ctx, command, importId);
 
   const changeId = command.repliedTo?.isSifterReply ? command.repliedTo.sifterChangeId : undefined;
   if (changeId) return answerPreview(deps, ctx, command, changeId);
@@ -343,9 +348,10 @@ async function reply(
   text: string,
   changeId?: string,
   previewVersion?: number,
-  options: { silent?: boolean } = {},
+  options: { silent?: boolean; importId?: string } = {},
 ): Promise<CommandOutcome> {
   const headers: Record<string, string> = { [SIFTER_COMMAND_HEADER]: command.messageId };
+  if (options.importId) headers[SIFTER_IMPORT_HEADER] = options.importId;
   // A question, a request to rephrase or a refusal: answering it walks back to this command (and, about a pending change, revises it).
   if (kind === "asked" || kind === "rephrase" || kind === "refused") headers[SIFTER_ASKED_HEADER] = command.messageId;
   if (changeId) headers[SIFTER_CHANGE_HEADER] = changeId;
@@ -795,6 +801,54 @@ export function renderApplied(change: Change): string {
   ];
   if (change.processInbox) lines.push(`${result?.processed ?? 0} message${result?.processed === 1 ? "" : "s"} in your inbox updated.`);
   lines.push('Reply "undo" to reverse it.');
+  return lines.join("\n");
+}
+
+/** How to answer the consolidation plan email. */
+const PLAN_HOW =
+  'Reply "yes" to apply every proposed change, or "yes" and the numbers, such as "yes 1 3", to apply only those. To reverse an applied plan, reply "undo" to Sifter\'s confirmation of it. Nothing was changed.';
+
+/**
+ * Answers a reply to the consolidation plan email or to Sifter's answer about
+ * it (spec: Importing and consolidating existing filters, step 5): "yes" (and
+ * the numbers) applies, a standalone "undo" undoes. The words are read
+ * exactly, never by the AI, and anything else is told how to answer, so
+ * nothing is applied on a guess.
+ */
+async function answerImportPlan(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, planId: string): Promise<CommandOutcome> {
+  const text = command.text.trim();
+  const answer = (kind: Exclude<CommandOutcome["kind"], "already-answered">, body: string) => reply(deps, command, kind, body, undefined, undefined, { importId: planId });
+  try {
+    if (UNDO.test(text)) return answer("undone", renderImportUndone(await deps.app.undoImport(ctx, planId)));
+    const approval = readPlanApproval(text);
+    if (!approval) return answer("not-available", PLAN_HOW);
+    const plan = await deps.app.applyImport(ctx, planId, "numbers" in approval ? approval.numbers : undefined);
+    return answer("applied", renderImportApplied(plan));
+  } catch (error) {
+    if (error instanceof PlanError) return answer("refused", clean(error.message, 300));
+    if (isPermanent(error)) return answer("failed", "Sifter couldn't finish this because Gmail or the rule spreadsheet refused a request. What was done so far is kept; reply again to finish it.");
+    throw error;
+  }
+}
+
+/** Sifter's answer to an applied import plan. */
+export function renderImportApplied(plan: ImportPlan): string {
+  const progress = plan.progress!;
+  const name = (id: string) => `"${clean(plan.ruleNames[id] ?? id, 130).replace(/"/g, "'")}"`;
+  const lines = ["Sifter applied the import plan, item by item:", ""];
+  for (const number of progress.selected) {
+    const skipped = progress.skipped.find((s) => s.number === number);
+    if (skipped) lines.push(`${number}. Skipped: ${clean(skipped.reason, 200)}${skipped.ruleId ? ` (${name(skipped.ruleId)})` : ""}`);
+    else lines.push(`${number}. Applied.`);
+  }
+  lines.push("", 'Reply "undo" to reverse the whole import.');
+  return lines.join("\n");
+}
+
+/** Sifter's answer to an undone import plan. */
+export function renderImportUndone(plan: ImportPlan): string {
+  const lines = ["The import plan is undone: the rules it removed are back, and the groups it made are gone."];
+  for (const kept of plan.undo?.groupsKept ?? []) lines.push(`${kept.number}. Kept: ${clean(kept.reason, 200)}`);
   return lines.join("\n");
 }
 
