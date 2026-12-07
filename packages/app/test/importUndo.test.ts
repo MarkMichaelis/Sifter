@@ -180,6 +180,8 @@ describe("undoing an applied import plan", () => {
     await t.rules.putGroup(ctx.account, { ...group, members: [...group.members, joined] });
     const result = await t.app.undoImport(ctx, "imp-1");
     expect(result).toMatchObject({ status: "undone", undo: { groupsRemoved: [], groupsKept: [{ number: 2, reason: expect.stringMatching(/changed/) }] } });
+    // A recorded reason never quotes a name, so it can't outgrow the stored plan.
+    for (const item of result.plan.items) if (item.group) expect(result.undo!.groupsKept![0]!.reason).not.toContain(item.group.name);
     expect((await t.rules.getGroup(ctx.account, GROUP))?.members).toContainEqual(joined);
     expect(t.mail.filters.has(group.filterIds[0]!)).toBe(true);
     expect(await t.rules.getRule(ctx.account, `import-${dup}`)).toBeDefined();

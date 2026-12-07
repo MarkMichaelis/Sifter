@@ -75,7 +75,8 @@ export async function undoImportPlan(deps: ImportApplyDependencies, ctx: CallerC
     // Checked again here: a command may have changed the group between an attempt that stopped and this one.
     const changed = group && groupChanged(group, planned, await deps.rules.listRules(ctx.account));
     if (changed) {
-      await update({ groupsKept: [...(plan.undo!.groupsKept ?? []), { number, reason: changed }] });
+      // The recorded reason quotes no name (the item number says which group), so it stays short.
+      await update({ groupsKept: [...(plan.undo!.groupsKept ?? []), { number, reason: "Its group has changed since the import was applied." }] });
       continue;
     }
     const deleted: string[] = [];

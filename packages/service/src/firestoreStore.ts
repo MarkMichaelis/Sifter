@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { ChangeConflictError, type Change, type ChangeStore } from "@sifter/app";
+import { ChangeConflictError, type Change, type ChangeStore, type ImportPlan, type ImportPlanStore } from "@sifter/app";
 import type { ClaimResult, ProcessingStateStore } from "./notifications.js";
 import { isHistoryId } from "./server.js";
 
@@ -30,6 +30,11 @@ export const CHANGES_COLLECTION = "changes";
  * cursor's transactions rewrite whole.
  */
 export const SETTINGS_COLLECTION = "settings";
+/**
+ * The subcollection of an account's document holding its import plans
+ * (spec: Importing and consolidating existing filters), kept like changes.
+ */
+export const IMPORT_PLANS_COLLECTION = "importPlans";
 
 const BASE = "https://firestore.googleapis.com/v1";
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -256,44 +261,123 @@ export class FirestoreProcessingStateStore extends FirestoreDocuments implements
   }
 }
 
+/** A record kept as one JSON document: a change or an import plan. */
+interface Versioned {
+  id: string;
+  account: string;
+  version: number;
+  status: string;
+  expiresAt: number;
+}
+
+/**
+ * Records kept one JSON document each under their account (only Sifter reads
+ * them), with an `expireAt` time for the TTL policy while pending. `replace`
+ * checks the version (and a guard) and writes in one transaction, so two
+ * writers can't both win, and a retry after a commit whose answer was lost
+ * finds its own write and counts it as done.
+ */
+/**
+ * Firestore refuses a document over 1 MiB (1,048,576 bytes, its name and
+ * field names included), and a refused commit is not retried, so a record is
+ * measured before it is sent.
+ */
+export const MAX_RECORD_BYTES = 1_000_000;
+/**
+ * A new record must leave room for what is written to it later: applying an
+ * import plan records every item it finished or skipped (with why), every
+ * rule it removed and every filter it made, and undoing it records more.
+ * A record that outgrew the limit midway would be stuck where it stopped.
+ * Reasons never quote names, so this is bounded by the item and filter
+ * counts: about 180 KB at Gmail's 1,000 filters (500 merges applied, then undone with every group kept).
+ */
+export const MAX_NEW_RECORD_BYTES = 750_000;
+
+/** A record too large to store; it is refused before anything is written. */
+export class RecordTooLargeError extends Error {
+  constructor(readonly id: string, readonly bytes: number, readonly limit: number) {
+    super(`The record ${id} is ${bytes} bytes as JSON, more than the ${limit} bytes Sifter can store.`);
+    this.name = "RecordTooLargeError";
+  }
+}
+
+abstract class FirestoreJsonStore<T extends Versioned> extends FirestoreDocuments {
+  protected abstract readonly collection: string;
+
+  async get(account: string, id: string): Promise<T | undefined> {
+    const [doc] = await this.batchGet([this.recordDoc(account, id)]);
+    return readJson<T>(doc);
+  }
+
+  async createIfAbsent(record: T): Promise<T> {
+    const name = this.recordDoc(record.account, record.id);
+    const fields = jsonFields(record, MAX_NEW_RECORD_BYTES);
+    return this.transaction([name], ([doc]) => {
+      const stored = readJson<T>(doc);
+      if (stored) return { writes: [], result: stored };
+      return { writes: [{ update: { name, fields } }], result: structuredClone(record) };
+    });
+  }
+
+  async replace(record: T, expectedVersion: number, guard?: (stored: T) => boolean): Promise<void> {
+    const name = this.recordDoc(record.account, record.id);
+    const fields = jsonFields(record, MAX_RECORD_BYTES);
+    const json = fields.json!.stringValue;
+    const ok = await this.transaction([name], ([doc], afterUncertainCommit) => {
+      if (afterUncertainCommit && doc?.json?.stringValue === json) return { writes: [], result: true };
+      const stored = readJson<T>(doc);
+      if (!stored || stored.version !== expectedVersion || (guard && !guard(stored))) return { writes: [], result: false };
+      return { writes: [{ update: { name, fields } }], result: true };
+    });
+    if (!ok) throw new ChangeConflictError(record.id);
+  }
+
+  protected recordDoc(account: string, id: string): string {
+    return `${this.accountDoc(account)}/${this.collection}/${documentId(id)}`;
+  }
+}
+
 /**
  * The changes awaiting or past confirmation (spec: Preview and confirm), in
- * Firestore so every instance sees the same change and it survives restarts.
- * Each change is one document under its account, holding the change as JSON
- * (only Sifter reads it) and, while it is pending, an `expireAt` time for the
- * TTL policy. `replace` checks the version and guard and writes in one
- * transaction, so two writers can't both win.
+ * Firestore so every instance sees the same change and it survives restarts
+ * (decision 56).
  */
-export class FirestoreChangeStore extends FirestoreDocuments implements ChangeStore {
-  async get(account: string, id: string): Promise<Change | undefined> {
-    const [doc] = await this.batchGet([this.changeDoc(account, id)]);
-    return readChange(doc);
-  }
+export class FirestoreChangeStore extends FirestoreJsonStore<Change> implements ChangeStore {
+  protected readonly collection = CHANGES_COLLECTION;
+}
 
-  async createIfAbsent(change: Change): Promise<Change> {
-    const name = this.changeDoc(change.account, change.id);
-    return this.transaction([name], ([doc]) => {
-      const stored = readChange(doc);
+/**
+ * Import plans (spec: Importing and consolidating existing filters), kept as
+ * changes are. The newest pending plan is found through a pointer document,
+ * written in the same transaction as the plan, so no query or index is needed
+ * (decision 61).
+ */
+export class FirestoreImportPlanStore extends FirestoreJsonStore<ImportPlan> implements ImportPlanStore {
+  protected readonly collection = IMPORT_PLANS_COLLECTION;
+
+  override async createIfAbsent(plan: ImportPlan): Promise<ImportPlan> {
+    const name = this.recordDoc(plan.account, plan.id);
+    const pointer = this.pointerDoc(plan.account);
+    const fields = jsonFields(plan, MAX_NEW_RECORD_BYTES);
+    return this.transaction([name, pointer], ([doc]) => {
+      const stored = readJson<ImportPlan>(doc);
       if (stored) return { writes: [], result: stored };
-      return { writes: [{ update: { name, fields: changeFields(change) } }], result: structuredClone(change) };
+      const writes: Write[] = [{ update: { name, fields } }];
+      if (plan.status === "pending") writes.push({ update: { name: pointer, fields: { pendingId: { stringValue: plan.id } } } });
+      return { writes, result: structuredClone(plan) };
     });
   }
 
-  async replace(change: Change, expectedVersion: number, guard?: (stored: Change) => boolean): Promise<void> {
-    const name = this.changeDoc(change.account, change.id);
-    const json = JSON.stringify(change);
-    const ok = await this.transaction([name], ([doc], afterUncertainCommit) => {
-      // A retry after a commit whose answer was lost finds its own write: that is success, not a conflict.
-      if (afterUncertainCommit && doc?.json?.stringValue === json) return { writes: [], result: true };
-      const stored = readChange(doc);
-      if (!stored || stored.version !== expectedVersion || (guard && !guard(stored))) return { writes: [], result: false };
-      return { writes: [{ update: { name, fields: changeFields(change) } }], result: true };
-    });
-    if (!ok) throw new ChangeConflictError(change.id);
+  async getPending(account: string, now: number): Promise<ImportPlan | undefined> {
+    const [pointer] = await this.batchGet([this.pointerDoc(account)]);
+    const id = pointer?.pendingId?.stringValue;
+    if (id === undefined) return undefined;
+    const plan = await this.get(account, id);
+    return plan && plan.status === "pending" && plan.expiresAt > now ? plan : undefined;
   }
 
-  private changeDoc(account: string, id: string): string {
-    return `${this.accountDoc(account)}/${CHANGES_COLLECTION}/${documentId(id)}`;
+  private pointerDoc(account: string): string {
+    return `${this.accountDoc(account)}/${SETTINGS_COLLECTION}/importPlan`;
   }
 }
 
@@ -322,22 +406,25 @@ export class FirestoreAccountSettingsStore extends FirestoreDocuments {
   }
 }
 
-function changeFields(change: Change): Fields {
-  const fields: Fields = { json: { stringValue: JSON.stringify(change) } };
-  // A pending change no one confirms is forgotten well after it expires; a
+function jsonFields(record: Versioned, limit: number): Fields {
+  const json = JSON.stringify(record);
+  const bytes = Buffer.byteLength(json, "utf8");
+  if (bytes > limit) throw new RecordTooLargeError(record.id, bytes, limit);
+  const fields: Fields = { json: { stringValue: json } };
+  // A pending record no one answers is forgotten well after it expires; a
   // settled one stays, because "undo" reads it.
-  if (change.status === "pending") {
-    fields.expireAt = { timestampValue: new Date(change.expiresAt + PROCESSED_RETENTION_MS).toISOString() };
+  if (record.status === "pending") {
+    fields.expireAt = { timestampValue: new Date(record.expiresAt + PROCESSED_RETENTION_MS).toISOString() };
   }
   return fields;
 }
 
-function readChange(doc: Fields | undefined): Change | undefined {
+function readJson<T>(doc: Fields | undefined): T | undefined {
   if (doc === undefined) return undefined;
   const json = doc.json?.stringValue;
   // A document that is there but unreadable is never taken as absent, which could overwrite it.
-  if (json === undefined) throw new Error("A stored change has no json field.");
-  return JSON.parse(json) as Change;
+  if (json === undefined) throw new Error("A stored record has no json field.");
+  return JSON.parse(json) as T;
 }
 
 function holds(doc: Fields | undefined, token: string): boolean {

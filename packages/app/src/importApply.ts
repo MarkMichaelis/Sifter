@@ -60,12 +60,12 @@ export async function applyImportPlan(deps: ImportApplyDependencies, ctx: Caller
     const item = plan.plan.items.find((i) => i.number === number)!;
     const why = await staleReason(deps, ctx, plan, number, inGmail);
     if (why) {
-      await update({ skipped: [...plan.progress!.skipped, { number, reason: why }] });
+      await update({ skipped: [...plan.progress!.skipped, { number, ...why }] });
       continue;
     }
     if (item.group && !plan.progress!.groupsCreated.includes(number) && plan.progress!.groupStarted !== number && !groupFits(deps.rules, item.group.members)) {
       // Checked before any filter is made (a merge already started goes on), so the group's record can always be saved.
-      await update({ skipped: [...plan.progress!.skipped, { number, reason: `The group "${item.group.name}" has too many senders for one group in the rule spreadsheet.` }] });
+      await update({ skipped: [...plan.progress!.skipped, { number, reason: "Its group has too many senders for one group in the rule spreadsheet." }] });
       continue;
     }
     if (item.group && !plan.progress!.groupsCreated.includes(number)) {
@@ -115,8 +115,13 @@ export async function applyImportPlan(deps: ImportApplyDependencies, ctx: Caller
   return save(deps, plan, { status: "applied" });
 }
 
-/** Why an item can no longer be applied as planned, or undefined when it still can. */
-async function staleReason(deps: ImportApplyDependencies, ctx: CallerContext, plan: ImportPlan, number: number, inGmail: ReadonlySet<string>): Promise<string | undefined> {
+/**
+ * Why an item can no longer be applied as planned, or undefined when it still
+ * can. A reason never quotes a name (the item number and `ruleId` say what it
+ * is about, and the plan holds the names), so recording every item skipped
+ * adds a bounded amount to the stored plan whatever the names are.
+ */
+async function staleReason(deps: ImportApplyDependencies, ctx: CallerContext, plan: ImportPlan, number: number, inGmail: ReadonlySet<string>): Promise<SkipReason | undefined> {
   const item = plan.plan.items.find((i) => i.number === number)!;
   const progress = plan.progress!;
   // Rules this item already removed are its own work; a kept or broader rule must always still be there.
@@ -136,9 +141,9 @@ async function staleReason(deps: ImportApplyDependencies, ctx: CallerContext, pl
       JSON.stringify(now.criteria) === JSON.stringify(then.criteria) &&
       JSON.stringify(now.actions) === JSON.stringify(then.actions) &&
       JSON.stringify(now.filterIds) === JSON.stringify(then.filterIds);
-    if (!same) return `"${plan.ruleNames[ruleId] ?? ruleId}" has changed or gone since the plan was made.`;
+    if (!same) return { reason: "A rule it names has changed or gone since the plan was made.", ruleId };
     // Some of an in-flight rule's filters may already be deleted.
-    if (!inFlight && !then.filterIds.every((id) => inGmail.has(id))) return `A Gmail filter of "${plan.ruleNames[ruleId] ?? ruleId}" has changed or gone since the plan was made.`;
+    if (!inFlight && !then.filterIds.every((id) => inGmail.has(id))) return { reason: "A Gmail filter of a rule it names has changed or gone since the plan was made.", ruleId };
   }
   if (item.group && !progress.groupsCreated.includes(number)) {
     const found = await deps.rules.getGroup(ctx.account, item.group.name);
@@ -148,10 +153,12 @@ async function staleReason(deps: ImportApplyDependencies, ctx: CallerContext, pl
       progress.groupStarted === number &&
       sameActions(found.actions, item.group.actions) &&
       found.members.every((m) => item.group!.members.some((p) => sameMember(p, m)));
-    if (found && !own) return `A group named "${item.group.name}" now exists.`;
+    if (found && !own) return { reason: "A group with its group's name now exists." };
   }
   return undefined;
 }
+
+type SkipReason = { reason: string; ruleId?: string };
 
 export async function save(deps: Pick<ImportApplyDependencies, "plans">, plan: ImportPlan, changes: Partial<Pick<ImportPlan, "status" | "progress" | "undo">>): Promise<ImportPlan> {
   const next: ImportPlan = { ...plan, ...changes, version: plan.version + 1 };
