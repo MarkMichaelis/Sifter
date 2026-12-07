@@ -269,6 +269,51 @@ describe("respondToCommand", () => {
     await t.store.replace({ ...change, status: "applied" } as Change, change.version);
     const late = await t.run(t.command("Use Bills.", { inReplyTo: await t.messageIdOf(sentIdOf(p1)) }));
     expect(late.kind).toBe("not-pending");
+    // It says the rule is in place and how to undo it, and answering "undo" to it reaches the change.
+    expect(t.mail.sent.at(-1)?.text).toMatch(/applied.*undo/i);
+    expect(t.mail.sent.at(-1)?.text).not.toMatch(/send the command again/i);
+    expect(t.mail.sent.at(-1)?.headers).toMatchObject({ "X-Sifter-Change": first });
+    // The race itself: still pending when read, applied by the time the revise is written.
+    const t2 = setup([createRule, revised]);
+    const first2 = t2.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");
+    const q1 = await t2.run(first2);
+    t2.app.revise = async (c, changeId) => {
+      const stored = (await t2.store.get(c.account, changeId))!;
+      await t2.store.replace({ ...stored, status: "applied" } as Change, stored.version);
+      throw new ChangeConflictError(changeId);
+    };
+    expect((await t2.run(t2.command("Use Bills.", { inReplyTo: await t2.messageIdOf(sentIdOf(q1)) }))).kind).toBe("not-pending");
+    expect(t2.mail.sent.at(-1)?.text).toMatch(/applied while your reply was read.*undo/);
+    expect(t2.mail.sent.at(-1)?.headers).toMatchObject({ "X-Sifter-Change": first2 });
+  });
+
+  it("answers a store that refuses for good while deleting, joining a group or listing (#56)", async () => {
+    class SheetsApiError extends Error {
+      override name = "SheetsApiError";
+      constructor(readonly status: number) {
+        super(`Sheets values.get failed (${status}): The caller does not have permission.`);
+      }
+    }
+    const refuse = async () => {
+      throw new SheetsApiError(403);
+    };
+    const member = { kind: "address" as const, value: "billing@acme.example" };
+    for (const [answer, text] of [
+      [{ intent: "delete", target: "Acme billing" }, "Delete the Acme billing rule."],
+      [{ intent: "add_to_group", group: "Auto-archive", member }, "Add billing@acme.example to Auto-archive."],
+      [{ intent: "list" }, "List my rules."],
+      [{ intent: "list", group: "Auto-archive" }, "List Auto-archive."],
+    ] as Array<[Interpretation, string]>) {
+      const t = setup([answer]);
+      t.rules.listRules = refuse;
+      t.rules.listGroups = refuse;
+      t.rules.getGroup = refuse;
+      const id = t.command(text);
+      const outcome = await t.run(id);
+      expect(outcome.kind, text).toBe("failed");
+      expect(t.mail.sent.at(-1)?.text, text).toMatch(/permission/);
+      expect((await t.mail.getMessage(id)).labelIds, text).toContain(t.mail.labelId("_sift/error"));
+    }
   });
 
   it("retries rather than answering when a permanent error comes after recording started, so the change is finished later", async () => {
