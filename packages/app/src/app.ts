@@ -1,12 +1,27 @@
 import { criteriaLength, DEFAULT_MAX_FILTER_CHARS, headersFromList, identifySender, type Actions, type SenderIdentity } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
 import type { ChangeStore } from "./changeStore.js";
-import { buildPreview } from "./preview.js";
+import { buildPreview, getIfExists } from "./preview.js";
 import { ChangeNotPendingError, PlanError, type CallerContext, type Change, type PlannedFilter, type RuleInput } from "./types.js";
 import { validateRuleInput } from "./validate.js";
 
 /** Pending changes expire after 7 days (spec: MCP server and the application API). */
 export const CHANGE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** The headers sender identity reads from an evidence message. */
+const EVIDENCE_HEADERS = [
+  "From",
+  "To",
+  "Sender",
+  "Reply-To",
+  "List-Id",
+  "Delivered-To",
+  "X-Original-To",
+  "X-Original-From",
+  "X-Original-Sender",
+  "Authentication-Results",
+  "Return-Path",
+];
 
 export interface AppDependencies {
   mail: MailProvider;
@@ -29,7 +44,8 @@ export function createApp(deps: AppDependencies) {
 
   async function evidenceFor(ctx: CallerContext, messageId: string | undefined): Promise<SenderIdentity | undefined> {
     if (!messageId) return undefined;
-    const message = await deps.mail.getMessage(messageId);
+    const message = await getIfExists(deps.mail, messageId, EVIDENCE_HEADERS);
+    if (!message) return undefined;
     return identifySender(headersFromList(message.headers), { addresses: ctx.ownerAddresses });
   }
 
@@ -50,6 +66,7 @@ export function createApp(deps: AppDependencies) {
       const { rule, filters, preview } = await plan(ctx, input, await evidenceFor(ctx, options.messageId));
       const created = now();
       return deps.changes.createIfAbsent({
+        ...(options.messageId ? { evidenceMessageId: options.messageId } : {}),
         id: options.changeId,
         account: ctx.account,
         kind: "rule",
@@ -69,10 +86,25 @@ export function createApp(deps: AppDependencies) {
     /** Re-plans a pending change with a revised rule, keeping its ID and options. */
     async revise(ctx: CallerContext, changeId: string, input: unknown, options: { messageId?: string } = {}): Promise<Change> {
       const change = await this.getPending(ctx, changeId);
-      const { rule, filters, preview } = await plan(ctx, input, await evidenceFor(ctx, options.messageId));
-      const revised: Change = { ...change, rule, filters, preview, version: change.version + 1 };
+      const evidenceMessageId = options.messageId ?? change.evidenceMessageId;
+      const { rule, filters, preview } = await plan(ctx, input, await evidenceFor(ctx, evidenceMessageId));
+      const revised: Change = {
+        ...change,
+        ...(evidenceMessageId ? { evidenceMessageId } : {}),
+        rule,
+        filters,
+        preview,
+        version: change.version + 1,
+      };
       await deps.changes.replace(revised, change.version);
       return revised;
+    },
+
+    /** The change in whatever status it is in, or undefined; a pending change past its expiry counts as gone. */
+    async getChange(ctx: CallerContext, changeId: string): Promise<Change | undefined> {
+      const change = await deps.changes.get(ctx.account, changeId);
+      if (!change || (change.status === "pending" && now() > change.expiresAt)) return undefined;
+      return change;
     },
 
     /** The change, if it is still pending and not expired. */

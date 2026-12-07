@@ -157,6 +157,16 @@ export class GmailProvider implements MailProvider {
     if (trash) await this.trash(ids);
   }
 
+  async showInInbox(ids: readonly string[]): Promise<void> {
+    for (let i = 0; i < ids.length; i += BATCH_MODIFY_LIMIT) {
+      await this.call("messages.batchModify", {
+        method: "POST",
+        path: "/messages/batchModify",
+        body: { ids: ids.slice(i, i + BATCH_MODIFY_LIMIT), addLabelIds: ["INBOX", "UNREAD"] },
+      });
+    }
+  }
+
   async trash(ids: readonly string[]): Promise<void> {
     let next = 0;
     let failed = false;

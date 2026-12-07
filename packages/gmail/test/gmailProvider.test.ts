@@ -304,6 +304,12 @@ describe("GmailProvider.applyActions and trash", () => {
     });
   });
 
+  it("puts messages in the inbox as unread", async () => {
+    const { provider, requests } = harness([at("POST", "/messages/batchModify", () => new Response(null, { status: 204 }))]);
+    await provider.showInInbox(["m1"]);
+    expect(requests.map((r) => r.body)).toEqual([{ ids: ["m1"], addLabelIds: ["INBOX", "UNREAD"] }]);
+  });
+
   it("moves messages to Trash with the trash call, not by label", async () => {
     const { provider, requests } = harness([
       labels,

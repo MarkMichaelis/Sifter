@@ -224,6 +224,13 @@ describe("readCommand", () => {
     expect(result.kind === "command" && result.command.options.applyWithoutPreview).toBe(false);
   });
 
+  it("records which command address the command was sent to", async () => {
+    const mail = mailbox();
+    const { command } = replyScenario(mail, { headers: { To: "Someone <someone@example.org>", Cc: "User <USER+Sifter@example.com>" } });
+    const result = await readCommand(mail, OWNER, command);
+    expect(result.kind === "command" && result.command.commandAddress).toBe("user+sifter@example.com");
+  });
+
   it("finds the replied-to message from References when there is no In-Reply-To", async () => {
     const mail = mailbox();
     const { newsletter, command } = replyScenario(mail, {
@@ -236,11 +243,12 @@ describe("readCommand", () => {
   it("marks a replied-to message that is Sifter's own reply", async () => {
     const mail = mailbox();
     const { command } = replyScenario(mail, {
-      originalHeaders: { "X-Sifter-Command": "<cmd-0@mail.example.com>", "X-Sifter-Change": "change-0", From: "user@example.com" },
+      originalHeaders: { "X-Sifter-Command": "<cmd-0@mail.example.com>", "X-Sifter-Change": "change-0", "X-Sifter-Preview": "3", From: "user@example.com" },
       originalLabelIds: ["SENT"],
     });
     const result = await readCommand(mail, OWNER, command);
     expect(result.kind === "command" && result.command.repliedTo?.sifterChangeId).toBe("change-0");
+    expect(result.kind === "command" && result.command.repliedTo?.sifterPreviewVersion).toBe(3);
     expect(result.kind === "command" && result.command.repliedTo?.isSifterReply).toBe(true);
     expect(result.kind === "command" && result.command.repliedTo?.sifterCommandId).toBe("<cmd-0@mail.example.com>");
   });

@@ -10,11 +10,16 @@ import {
 import type { MailProvider } from "@sifter/gmail";
 import { AiOutputError, type AiClient, type RepliedToSummary } from "@sifter/ai";
 import { ChangeNotPendingError, PlanError, type App, type CallerContext, type Change } from "@sifter/app";
-import { SIFTER_CHANGE_HEADER, SIFTER_COMMAND_HEADER, type Command, type OwnerConfig } from "./commandIntake.js";
+import { SIFTER_CHANGE_HEADER, SIFTER_COMMAND_HEADER, SIFTER_PREVIEW_HEADER, type Command, type OwnerConfig } from "./commandIntake.js";
 
-/** Applies a pending change (#26). It owns the change's status from here on. */
+/**
+ * Applies a change (#26), which owns its status from then on. Applying the
+ * version given; a change already applying or applied at that version is only
+ * finished or reported again, never applied twice. A change at another
+ * version is refused.
+ */
 export interface ChangeApplier {
-  apply(ctx: CallerContext, change: Change): Promise<{ summary: string }>;
+  apply(ctx: CallerContext, changeId: string, expectedVersion: number): Promise<{ summary: string }>;
 }
 
 export interface EmailAdapterDeps {
@@ -54,7 +59,7 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
     if (error instanceof AiOutputError) return reply(deps, command, "rephrase", REPHRASE);
     throw error;
   }
-  if (interpretation.intent === "unclear") return reply(deps, command, "asked", interpretation.question);
+  if (interpretation.intent === "unclear") return reply(deps, command, "asked", clean(interpretation.question, 500));
   if (interpretation.intent !== "create" && interpretation.intent !== "revise") {
     return reply(deps, command, "not-available", notAvailable(interpretation.intent));
   }
@@ -71,20 +76,24 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
     throw error;
   }
   if (command.options.applyWithoutPreview) return applyAndConfirm(deps, ctx, command, change);
-  return reply(deps, command, "previewed", renderPreview(change), change.id);
+  return preview(deps, command, change);
 }
 
 async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, changeId: string): Promise<CommandOutcome> {
-  let change: Change;
-  try {
-    change = await deps.app.getPending(ctx, changeId);
-  } catch (error) {
-    if (error instanceof ChangeNotPendingError) {
-      return reply(deps, command, "not-pending", "That preview is no longer pending (it was applied, or it expired after 7 days). Send the command again for a new preview.");
-    }
-    throw error;
+  const change = await deps.app.getChange(ctx, changeId);
+  if (!change || change.status === "undoing" || change.status === "undone") {
+    return reply(deps, command, "not-pending", "That preview is no longer pending (it expired after 7 days, or was undone). Send the command again for a new preview.");
   }
-  if (YES.test(command.text.trim())) return applyAndConfirm(deps, ctx, command, change);
+  if (YES.test(command.text.trim())) {
+    // Applying or applied already: finish or report it, never apply it twice.
+    if (change.status !== "pending") return applyAndConfirm(deps, ctx, command, change);
+    // A yes applies only the version the replied-to preview showed.
+    if (command.repliedTo?.sifterPreviewVersion === change.version) return applyAndConfirm(deps, ctx, command, change);
+    return preview(deps, command, change, "The rule has changed since the message you answered, so nothing was applied. Here is the current preview.");
+  }
+  if (change.status !== "pending") {
+    return reply(deps, command, "not-pending", "That rule was already applied, so it can't be revised here. Send a new command to change it.");
+  }
 
   let interpretation;
   try {
@@ -93,25 +102,31 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
     if (error instanceof AiOutputError) return reply(deps, command, "rephrase", REPHRASE, change.id);
     throw error;
   }
-  if (interpretation.intent === "unclear") return reply(deps, command, "asked", interpretation.question, change.id);
+  if (interpretation.intent === "unclear") return reply(deps, command, "asked", clean(interpretation.question, 500), change.id);
   if (interpretation.intent !== "create" && interpretation.intent !== "revise") {
     return reply(deps, command, "not-available", notAvailable(interpretation.intent), change.id);
   }
   try {
-    const revised = await deps.app.revise(ctx, change.id, interpretation.rule);
-    return reply(deps, command, "previewed", renderPreview(revised), revised.id);
+    return preview(deps, command, await deps.app.revise(ctx, change.id, interpretation.rule));
   } catch (error) {
     if (error instanceof PlanError) return reply(deps, command, "refused", error.message, change.id);
+    if (error instanceof ChangeNotPendingError) {
+      return reply(deps, command, "not-pending", "That preview is no longer pending. Send the command again for a new preview.");
+    }
     throw error;
   }
 }
 
+function preview(deps: EmailAdapterDeps, command: Command, change: Change, note?: string): Promise<CommandOutcome> {
+  const text = note ? `${note}\n\n${renderPreview(change)}` : renderPreview(change);
+  return reply(deps, command, "previewed", text, change.id, change.version);
+}
+
 async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, change: Change): Promise<CommandOutcome> {
-  const { summary } = await deps.apply.apply(ctx, change);
-  const outcome = await reply(deps, command, "applied", summary, change.id);
+  const { summary } = await deps.apply.apply(ctx, change.id, change.version);
   // Applied without a preview: the confirmation goes straight to Trash (spec step 6, decision 5).
-  if (command.options.applyWithoutPreview && "sentId" in outcome) await deps.mail.trash([outcome.sentId]);
-  return outcome;
+  const silent = command.options.applyWithoutPreview && !command.repliedTo?.isSifterReply;
+  return reply(deps, command, "applied", summary, change.id, undefined, { silent });
 }
 
 /** Step 6: the command's thread already holds Sifter's reply to it. */
@@ -120,26 +135,44 @@ async function alreadyAnswered(mail: MailProvider, command: Command): Promise<bo
   return thread.some((m) => firstHeader(headersFromList(m.headers), SIFTER_COMMAND_HEADER)?.trim() === command.messageId);
 }
 
-/** Sends Sifter's reply in the command's thread; always the last thing done for a command. */
+/**
+ * Sends Sifter's reply in the command's thread; always the last thing done
+ * for a command. It goes to the command address, because Gmail addresses a
+ * reply to your own message to that message's To, so answering it reaches
+ * Sifter. The command-address filter archives it as read, so it is put back
+ * in the inbox unread, except a silent confirmation, which goes to Trash.
+ */
 async function reply(
   deps: EmailAdapterDeps,
   command: Command,
   kind: Exclude<CommandOutcome["kind"], "already-answered">,
   text: string,
   changeId?: string,
+  previewVersion?: number,
+  options: { silent?: boolean } = {},
 ): Promise<CommandOutcome> {
   const headers: Record<string, string> = { [SIFTER_COMMAND_HEADER]: command.messageId };
   if (changeId) headers[SIFTER_CHANGE_HEADER] = changeId;
-  const subject = /^\s*re:/i.test(command.subject) ? command.subject : `Re: ${command.subject || "Sifter"}`;
+  if (previewVersion !== undefined) headers[SIFTER_PREVIEW_HEADER] = String(previewVersion);
+  const base = clean(command.subject, 190) || "Sifter";
+  const subject = /^re:/i.test(base) ? base : `Re: ${base}`;
   const sent = await deps.mail.send({
-    to: [deps.owner.addresses[0] ?? deps.mail.account],
+    to: [command.commandAddress],
     subject,
     text,
     threadId: command.threadId,
     ...(command.rfcMessageId ? { inReplyTo: command.rfcMessageId, references: [...command.references, command.rfcMessageId] } : {}),
     headers,
   });
+  if (options.silent) await deps.mail.trash([sent.id]);
+  else await deps.mail.showInInbox([sent.id]);
   return { kind, sentId: sent.id };
+}
+
+/** One line of untrusted or AI-written text: control and line-break characters become spaces, and it is cut to `max`. */
+export function clean(text: string, max = 120): string {
+  const flat = text.replace(/[\p{Cc}\p{Zl}\p{Zp}\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]+/gu, " ").replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
 /** The replied-to message's headers, summarised for the AI as untrusted data. */
@@ -170,13 +203,13 @@ function notAvailable(intent: string): string {
 export function renderPreview(change: Change): string {
   const { preview } = change;
   const count = `${preview.total} message${preview.total === 1 ? "" : "s"}`;
-  const samples = preview.samples.length ? `, for example: ${preview.samples.map((s) => `'${s}'`).join(", ")}` : "";
+  const samples = preview.samples.length ? `, for example: ${preview.samples.map((s) => `'${clean(s, 80)}'`).join(", ")}` : "";
   const lines = [
     `This matches ${count}${samples}.`,
     `Filter: \`${preview.query}\` → ${describeActions(change.rule.actions)}.`,
-    `Rule name (the AI's wording): ${change.rule.name}`,
+    `Rule name (the AI's wording): ${clean(change.rule.name)}`,
     change.processInbox
-      ? "It also applies to matching mail already in your mailbox."
+      ? "It also applies to matching mail already in your inbox."
       : "It applies to new mail only.",
     "",
     "Reply \"yes\" to apply, or reply with what to change.",
@@ -195,7 +228,7 @@ export function renderPreview(change: Change): string {
         ...preview.columns.map((c) => row.values[c] ?? ""),
         ...(preview.rows.some((r) => r.snippet) ? [row.snippet ?? ""] : []),
       ];
-      lines.push(cells.map((c) => c.replace(/[\r\n|]+/g, " ")).join(" | "));
+      lines.push(cells.map((c) => clean(c).replace(/\|/g, "/")).join(" | "));
     }
   }
   return lines.join("\n");
@@ -203,7 +236,7 @@ export function renderPreview(change: Change): string {
 
 function describeActions(actions: Actions): string {
   const parts: string[] = [];
-  for (const label of actions.addLabels ?? []) parts.push(`label ${label}`);
+  for (const label of actions.addLabels ?? []) parts.push(`label ${clean(label, 80)}`);
   if (actions.skipInbox) parts.push("skip inbox");
   if (actions.markRead) parts.push("mark read");
   if (actions.star) parts.push("star");

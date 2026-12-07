@@ -154,6 +154,13 @@ export class FakeMailProvider implements MailProvider {
     }
   }
 
+  async showInInbox(ids: readonly string[]): Promise<void> {
+    for (const id of ids) {
+      const m = this.require(id);
+      m.labelIds = [...m.labelIds.filter((l) => l !== "INBOX" && l !== "UNREAD"), "INBOX", "UNREAD"];
+    }
+  }
+
   async createFilter(criteria: Criteria, actions: Actions): Promise<string> {
     const filter = { criteria: Criteria.parse(criteria), actions: Actions.parse(actions) };
     assertFilterLabels(filter.actions);
