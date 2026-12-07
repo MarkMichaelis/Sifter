@@ -10,7 +10,7 @@ import { ChangeNotPendingError, PlanError, type CallerContext, type Change, type
 import { validateRuleInput } from "./validate.js";
 
 /** The headers matchesHeaders reads, besides a rule's own header. */
-const SIFTER_HEADERS = ["From", "To", "Cc", "Delivered-To", "X-Original-To", "List-Id"];
+const SIFTER_HEADERS = ["From", "To", "Cc", "Delivered-To", "List-Id"];
 
 /** Pending changes expire after 7 days (spec: MCP server and the application API). */
 export const CHANGE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -153,10 +153,9 @@ export function createApp(deps: AppDependencies) {
       // While anything failed the message stays in the inbox, so a retry runs every matching rule again.
       if (failures.length === 1) throw failures[0];
       if (failures.length > 1) throw new AggregateError(failures, `${failures.length} of Sifter's rules failed on message ${messageId}.`);
-      // Then, in one step, out of the inbox for every rule that asks.
-      const skipInbox = matching.some((r) => r.actions.skipInbox);
-      const trash = matching.some((r) => r.actions.trash);
-      if (skipInbox || trash) await deps.mail.applyActions([messageId], { ...(skipInbox ? { skipInbox: true } : {}), ...(trash ? { trash: true } : {}) } as Actions);
+      // Then out of the inbox in one call: Trash when any rule asks (it leaves the inbox too), else archive.
+      if (matching.some((r) => r.actions.trash)) await deps.mail.applyActions([messageId], { trash: true } as Actions);
+      else if (matching.some((r) => r.actions.skipInbox)) await deps.mail.applyActions([messageId], { skipInbox: true } as Actions);
       return matching.map((r) => r.id);
     },
 

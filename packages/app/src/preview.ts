@@ -54,7 +54,7 @@ export async function sifterMatches(
 ): Promise<{ messages: MailMessage[]; scanned: number }> {
   const { header, ...rest } = criteria;
   const { ids } = await mail.search(rest as Criteria, { max: options.max, ...(options.inboxOnly ? { inboxOnly: true } : {}) });
-  const names = [...(options.headers ?? PREVIEW_HEADERS), "From", "To", "Cc", "Delivered-To", "X-Original-To", "List-Id", ...(header ? [header.name] : [])];
+  const names = [...(options.headers ?? PREVIEW_HEADERS), "From", "To", "Cc", "Delivered-To", "List-Id", ...(header ? [header.name] : [])];
   const read = await Promise.all(ids.map((id) => getIfExists(mail, id, [...new Set(names)])));
   const messages = read.filter((m): m is MailMessage => m !== undefined && matchesHeaders(criteria, headersFromList(m.headers)));
   return { messages, scanned: ids.length };
