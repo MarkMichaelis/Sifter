@@ -532,6 +532,31 @@ describe("respondToCommand", () => {
     expect((await t.rules.getGroup(ctx.account, "Auto-archive"))?.members).toEqual([domain]);
   });
 
+  it("doesn't count a group named only inside an address, a wrapped longer name, or alongside another group", async () => {
+    const news = { kind: "address" as const, value: "news@shop.example" };
+    const t = setup([
+      { intent: "remove_from_group", group: "News", member: news },
+      { intent: "remove_from_group", group: "Archive", member: news },
+      { intent: "remove_from_group", group: "Archive", member: news },
+      { intent: "remove_from_group", group: "Auto archive", member: news },
+      { intent: "remove_from_group", group: "Archive", member: { kind: "domain", value: "@shop.example" } },
+    ]);
+    const group = (name: string, members = [news]) => ({ name, actions: { skipInbox: true }, members, filterIds: [], adoptedFilterIds: [], staleFilterIds: [] });
+    for (const name of ["News", "Auto archive"]) await t.rules.putGroup(ctx.account, group(name));
+    await t.rules.putGroup(ctx.account, group("Archive", [news, { kind: "domain", value: "@shop.example" }]));
+    const fresh = (text: string) => t.command(text, { headers: { "In-Reply-To": "", Subject: "Sifter" } });
+
+    expect((await t.run(fresh("Remove news@shop.example. Confirm."))).kind).toBe("previewed");
+    expect((await t.run(fresh("Remove news@shop.example from Auto\narchive. Confirm."))).kind).toBe("previewed");
+    expect((await t.run(fresh("Remove news@shop.example from Auto archive and Archive. Confirm."))).kind).toBe("previewed");
+    // A group named inside the sender's address doesn't stop an exact command.
+    expect((await t.run(fresh("Remove news@shop.example from Auto archive. Confirm."))).kind).toBe("applied");
+    // A domain that is only the local part of an address isn't named.
+    expect((await t.run(fresh("Remove shop.example@mail.example from Archive. Confirm."))).kind).toBe("previewed");
+    expect((await t.rules.getGroup(ctx.account, "News"))?.members).toEqual([news]);
+    expect((await t.rules.getGroup(ctx.account, "Archive"))?.members).toHaveLength(2);
+  });
+
   it("answers anything but yes to a removal preview without asking the AI", async () => {
     const member = { kind: "address" as const, value: "billing@acme.example" };
     const t = setup([{ intent: "remove_from_group", group: "Auto-archive", member }]);
