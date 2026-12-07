@@ -299,20 +299,24 @@ async function ownWordsOnly(
   // also reply to Mail-Reply-To, Mail-Followup-To or List-Post. The raw value
   // is scanned too, so a form the parser can't read ("Group: a@b;", a quoted
   // local part, a trailing dot) can't hide the command address.
-  const pointsAtCommand = [...full.headers, ...original.headers]
+  const values = [...new Set([...full.headers, ...original.headers].map((h) => h.value))];
+  // A header too long to check cheaply could hide anything: show the preview.
+  if (values.some((v) => v.length > MAX_CHECKED_HEADER_CHARS)) return false;
+  const pointsAtCommand = values
     // A mailto: URL may percent-encode the address (user%2Bsift%40...), and a
     // display name or address may be an RFC 2047 encoded-word, so decoded forms are checked too.
-    .flatMap((h) => {
-      const decoded = [h.value, percentDecoded(h.value), asciiDecoded(h.value)];
-      return [...decoded, ...decoded.map(encodedWordsDecoded)];
+    .flatMap((value) => {
+      const decoded = [value, percentDecoded(value), asciiDecoded(value)];
+      return [...decoded, ...decoded.map(encodedWordsDecoded), ...decoded.map(looseEncodedWords)];
     })
     .some(
       (value) =>
         parseAddressList(value).some((a) => isCommandAddress(a.address, owner)) ||
         rawAddresses(value.replace(/mailto:/gi, " ")).some((a) => isCommandAddress(a, owner) || /\+sift(er)?@/.test(a)) ||
-        // Failing closed: whatever a client might drop (spaces and folding, comments, quotes,
-        // invisible and control characters, compatibility forms), "+sift@" anywhere counts.
-        /\+sift(er)?@/.test(squashed(value)),
+        // Failing closed: whatever a client might drop or read differently (spaces and folding,
+        // comments, quotes, escapes, invisible, combining and control characters, compatibility
+        // forms, stray bytes), "+sift@" anywhere among the letters and digits counts.
+        squashedForms(value).some((form) => /\+sift(er)?@/.test(form)),
     );
   if (pointsAtCommand) return false;
   const renderings = [...(full.texts ?? [full.text ?? ""]), firstHeader(originalHeaders, "Subject") ?? ""];
@@ -354,14 +358,31 @@ function encodedWordsDecoded(value: string): string {
   }
 }
 
-/** A header value folded to compatibility forms, with comments, quotes, backslashes, whitespace, invisible and control characters removed. */
-function squashed(value: string): string {
-  return value
-    .normalize("NFKC")
-    .replace(INVISIBLE, "")
-    .replace(/\([^)]*\)/g, "")
-    .replace(/[\s"\\\p{Cc}]/gu, "")
-    .toLowerCase();
+/** Longer header values (a long References chain is the usual one) aren't checked: the preview is shown. */
+const MAX_CHECKED_HEADER_CHARS = 16_000;
+
+/**
+ * A header value reduced to the letters, digits, "+" and "@" a client might
+ * still read as an address: folded to compatibility forms and lower case,
+ * with %XX escapes dropped; once with comments and their text kept, and once
+ * with quoted-pairs and (innermost) comments removed.
+ */
+function squashedForms(value: string): string[] {
+  const folded = value.normalize("NFKC").toLowerCase().replace(/%[0-9a-f]{2}/g, "");
+  const keep = (text: string) => text.replace(/[^a-z0-9+@]/g, "");
+  let uncommented = folded.replace(/\\./g, "");
+  // Linear per pass; a few passes remove nested comments.
+  for (let i = 0; i < 3; i++) uncommented = uncommented.replace(/\([^()]*\)/g, "");
+  return [keep(folded), keep(uncommented)];
+}
+
+/** Encoded-words decoded byte for byte (latin1), whatever charset they name, for charsets the real decoder doesn't know. */
+function looseEncodedWords(value: string): string {
+  return value.replace(/=\?[^?]*\?([bq])\?([^?]*)\?=/gi, (_m, encoding: string, data: string) =>
+    encoding.toLowerCase() === "b"
+      ? Buffer.from(data, "base64").toString("latin1")
+      : data.replace(/_/g, " ").replace(/=([0-9a-f]{2})/gi, (_e, hex: string) => String.fromCharCode(parseInt(hex, 16))),
+  );
 }
 
 /** Decodes %XX escapes, leaving any run that isn't valid UTF-8 as it is. */
@@ -377,8 +398,12 @@ function percentDecoded(value: string): string {
 
 /** Anything shaped like an address in a raw header value, with quotes, escapes and comments removed. */
 function rawAddresses(value: string): string[] {
-  const cleaned = value.toLowerCase().replace(/\([^)]*\)/g, " ").replace(/["\\]/g, "");
-  return (cleaned.match(/[^\s<>,;:()\[\]]+@[^\s<>,;:()\[\]]+/g) ?? []).map((a) => a.replace(/\.+$/, ""));
+  const cleaned = value.toLowerCase().replace(/\([^()]*\)/g, " ").replace(/["\\]/g, "");
+  // Split rather than matched, so a long value takes linear time.
+  return cleaned
+    .split(/[\s<>,;:()[\]]+/)
+    .filter((t) => /.@./.test(t))
+    .map((a) => a.replace(/\.+$/, ""));
 }
 
 /**
