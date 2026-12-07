@@ -63,6 +63,7 @@ const ROUTING_HEADERS = [
   "Message-ID",
   "In-Reply-To",
   "References",
+  "Content-Type",
   SIFTER_COMMAND_HEADER,
 ] as const;
 
@@ -108,7 +109,16 @@ export interface Command {
 
 export type IntakeResult =
   | { kind: "command"; command: Command }
-  | { kind: "ignored"; reason: "not-a-command" | "not-sent-by-owner" | "sifter-reply" | "draft" | "gone" };
+  | { kind: "ignored"; reason: "not-a-command" | "not-sent-by-owner" | "sifter-reply" | "draft" | "gone" | "receipt" }
+  /** Sent from this mailbox to a +sift or +sifter address on an address the configuration doesn't list. */
+  | { kind: "ignored"; reason: "unlisted-alias"; address: string };
+
+/** For an address with a +sift or +sifter tag, the address without it (lower case); otherwise undefined. */
+function untagged(address: string): string | undefined {
+  const lower = address.trim().toLowerCase();
+  const match = /^([^@+]+)\+(sift|sifter)(@.+)$/.exec(lower);
+  return match ? `${match[1]}${match[3]}` : undefined;
+}
 
 /** Whether an address is one of the owner's addresses with a +sift or +sifter tag. */
 export function isCommandAddress(address: string, owner: OwnerConfig): boolean {
@@ -144,10 +154,17 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
     allHeaders(headers, name).flatMap((value) => parseAddressList(value).map((a) => a.address)),
   );
   const commandAddress = recipients.find((r) => isCommandAddress(r, owner));
-  if (!commandAddress) return { kind: "ignored", reason: "not-a-command" };
+  if (!commandAddress) {
+    // Most likely an alias of the owner's that isn't configured yet: worth telling them, though it isn't acted on.
+    const alias = meta.labelIds.includes("SENT") ? recipients.map(untagged).find((a) => a !== undefined) : undefined;
+    return alias ? { kind: "ignored", reason: "unlisted-alias", address: alias } : { kind: "ignored", reason: "not-a-command" };
+  }
   if (firstHeader(headers, SIFTER_COMMAND_HEADER) !== undefined) return { kind: "ignored", reason: "sifter-reply" };
 
   if (!sentByOwner(meta, owner)) return { kind: "ignored", reason: "not-sent-by-owner" };
+  // A read receipt (a disposition notification) answering one of Sifter's replies is never a command.
+  const contentType = firstHeader(headers, "Content-Type") ?? "";
+  if (/multipart\/report/i.test(contentType) && /disposition-notification/i.test(contentType)) return { kind: "ignored", reason: "receipt" };
 
   let full: MailMessage;
   try {
@@ -276,11 +293,14 @@ async function ownWordsOnly(
   // also reply to Mail-Reply-To, Mail-Followup-To or List-Post. The raw value
   // is scanned too, so a form the parser can't read ("Group: a@b;", a quoted
   // local part, a trailing dot) can't hide the command address.
-  const pointsAtCommand = [...full.headers, ...original.headers].some(
-    ({ value }) =>
-      parseAddressList(value).some((a) => isCommandAddress(a.address, owner)) ||
-      rawAddresses(value.replace(/mailto:/gi, " ")).some((a) => isCommandAddress(a, owner) || /\+sift(er)?@/.test(a)),
-  );
+  const pointsAtCommand = [...full.headers, ...original.headers]
+    // A mailto: URL may percent-encode the address (user%2Bsift%40...), so the decoded form is checked too.
+    .flatMap((h) => [h, { ...h, value: percentDecoded(h.value) }])
+    .some(
+      ({ value }) =>
+        parseAddressList(value).some((a) => isCommandAddress(a.address, owner)) ||
+        rawAddresses(value.replace(/mailto:/gi, " ")).some((a) => isCommandAddress(a, owner) || /\+sift(er)?@/.test(a)),
+    );
   if (pointsAtCommand) return false;
   const renderings = [...(full.texts ?? [full.text ?? ""]), firstHeader(originalHeaders, "Subject") ?? ""];
   // The sender also controls its address headers, whose display names a
@@ -302,6 +322,17 @@ async function ownWordsOnly(
     .split("\n")
     .map(normalise)
     .some((line) => line.length > 0 && (originalText.includes(line) || addresses.some((a) => line.includes(a))));
+}
+
+/** Decodes %XX escapes, leaving any that aren't valid UTF-8 as they are. */
+function percentDecoded(value: string): string {
+  return value.replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run;
+    }
+  });
 }
 
 /** Anything shaped like an address in a raw header value, with quotes, escapes and comments removed. */
@@ -363,9 +394,23 @@ export interface CommandHandlerOptions {
 export function createCommandHandler(
   options: CommandHandlerOptions,
 ): (account: string, messageId: string, signal: AbortSignal) => Promise<void> {
+  // Logged once per instance, so a busy alias doesn't fill the log.
+  const loggedAliases = new Set<string>();
   return async (account, messageId, signal) => {
     const result = await readCommand(options.providerFor(account), options.ownerFor(account), messageId);
     if (result.kind === "ignored") {
+      if (result.reason === "unlisted-alias") {
+        const key = `${account}\u0000${result.address}`;
+        if (!loggedAliases.has(key)) {
+          loggedAliases.add(key);
+          log("WARNING", "Ignored a command sent to an alias that isn't in the account's configured addresses; add it to use it.", {
+            account,
+            alias: result.address,
+            messageId,
+          });
+        }
+        return;
+      }
       if (result.reason === "not-sent-by-owner") {
         log("WARNING", "Ignored a message to the command address that the owner didn't send.", { account, messageId });
       }

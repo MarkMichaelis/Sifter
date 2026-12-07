@@ -462,6 +462,33 @@ describe("readCommand", () => {
     }
   });
 
+  it("always previews when List-Post names the command address percent-encoded", async () => {
+    for (const post of ["<mailto:user%2Bsift@example.com>", "<mailto:user%2bsifter%40example.com>"]) {
+      const mail = mailbox();
+      const { command } = replyScenario(mail, {
+        originalHeaders: { "List-Post": post },
+        text: "Confirmed.\n\nOn Mon, 1 Dec 2026 at 09:00, Acme News <news@acme.example> wrote:\n> Big sale!\n",
+      });
+      const result = await readCommand(mail, OWNER, command);
+      expect(result.kind === "command" && result.command.options.applyWithoutPreview, post).toBe(false);
+    }
+  });
+
+  it("checks the thread's copy of the original's headers when the full fetch returns none", async () => {
+    const mail = mailbox();
+    const { newsletter, command } = replyScenario(mail, {
+      originalHeaders: { "Reply-To": "user+sift@example.com" },
+      text: "Confirmed.\n\nOn Mon, 1 Dec 2026 at 09:00, Acme News <news@acme.example> wrote:\n> Big sale!\n",
+    });
+    const get = mail.getMessage.bind(mail);
+    mail.getMessage = async (id, options) => {
+      const message = await get(id, options);
+      return id === newsletter && options?.body ? { ...message, headers: [] } : message;
+    };
+    const result = await readCommand(mail, OWNER, command);
+    expect(result.kind === "command" && result.command.options.applyWithoutPreview).toBe(false);
+  });
+
   it("finds the sender's address in a kept line even when the From header doesn't parse", async () => {
     const mail = mailbox();
     const { command } = replyScenario(mail, {
@@ -495,6 +522,34 @@ describe("readCommand", () => {
     };
     const result = await readCommand(mail2, OWNER, scenario.command);
     expect(result.kind === "command" && result.command.options.applyWithoutPreview).toBe(false);
+  });
+
+  it("ignores a read receipt sent to the command address", async () => {
+    const mail = mailbox();
+    const receipt = mail.addMessage({
+      labelIds: ["SENT"],
+      headers: {
+        From: "user@example.com",
+        To: "user+sift@example.com",
+        Subject: "Read: Sifter preview",
+        "Content-Type": 'multipart/report; report-type="disposition-notification"; boundary="b"',
+      },
+      text: "Your message was read. Confirm.",
+    });
+    expect(await readCommand(mail, OWNER, receipt)).toEqual({ kind: "ignored", reason: "receipt" });
+  });
+
+  it("reports a command sent from, and to, an alias the configuration doesn't list", async () => {
+    const mail = mailbox();
+    const message = mail.addMessage({
+      labelIds: ["SENT"],
+      headers: { From: "other@example.org", To: "other+sift@example.org", Subject: "x" },
+      text: "Archive mail like this.",
+    });
+    expect(await readCommand(mail, OWNER, message)).toEqual({ kind: "ignored", reason: "unlisted-alias", address: "other@example.org" });
+    // Someone else's +sift address, received rather than sent, is just not a command.
+    const received = mail.addMessage({ labelIds: ["INBOX"], headers: { From: "x@example.org", To: "x+sift@example.org" }, text: "hi" });
+    expect(await readCommand(mail, OWNER, received)).toEqual({ kind: "ignored", reason: "not-a-command" });
   });
 
   it("finds the command address in Bcc", async () => {
@@ -567,4 +622,18 @@ describe("createCommandHandler", () => {
       expect.objectContaining({ severity: "WARNING", messageId: forged }),
     ]);
   });
+
+  it("logs a command to an unlisted alias once, naming the alias so it can be added", async () => {
+    const mail = mailbox();
+    const ids = [1, 2].map(() =>
+      mail.addMessage({ labelIds: ["SENT"], headers: { From: "other@example.org", To: "other+sift@example.org", Subject: "x" }, text: "Archive this." }),
+    );
+    const handler = createCommandHandler({ providerFor: () => mail, ownerFor: () => OWNER, onCommand: async () => undefined });
+    const lines: string[] = [];
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation((line) => (lines.push(String(line)), true));
+    for (const id of ids) await handler("user@example.com", id, new AbortController().signal);
+    stdout.mockRestore();
+    expect(lines.map((l) => JSON.parse(l))).toEqual([expect.objectContaining({ severity: "WARNING", alias: "other@example.org" })]);
+  });
 });
+
