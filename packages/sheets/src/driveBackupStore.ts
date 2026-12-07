@@ -39,6 +39,7 @@ export class DriveBackupStore implements BackupStore {
       raw: { contentType: `multipart/related; boundary=${boundary}`, body },
       retryUnsure: false,
     });
+    if (typeof created.id !== "string" || !created.id) throw new Error("Drive saved the backup but answered without a file ID.");
     return created.id;
   }
 }
