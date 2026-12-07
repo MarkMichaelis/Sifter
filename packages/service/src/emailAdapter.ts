@@ -93,7 +93,7 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
       processInbox: !command.options.newMailOnly,
     });
   } catch (error) {
-    if (error instanceof PlanError) return reply(deps, command, "refused", error.message);
+    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300));
     throw error;
   }
   if (command.options.applyWithoutPreview) return applyAndConfirm(deps, ctx, command, change);
@@ -143,13 +143,16 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
   if (interpretation.intent === "unclear") return reply(deps, command, "asked", clean(interpretation.question, 500), change.id);
   if (interpretation.intent === "undo") return reply(deps, command, "not-available", UNDO_HOW, change.id);
   if (interpretation.intent === "list") return list(deps, ctx, command, interpretation.group, interpretation.target, change.id);
+  if (interpretation.intent === "delete") {
+    return reply(deps, command, "not-available", "Send a delete as a new email, not as a reply to a preview. Nothing was changed.", change.id);
+  }
   if (interpretation.intent !== "create" && interpretation.intent !== "revise") {
     return reply(deps, command, "not-available", notAvailable(interpretation.intent), change.id);
   }
   try {
     return preview(deps, command, await deps.app.revise(ctx, change.id, interpretation.rule));
   } catch (error) {
-    if (error instanceof PlanError) return reply(deps, command, "refused", error.message, change.id);
+    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300), change.id);
     if (error instanceof ChangeNotPendingError) {
       return reply(deps, command, "not-pending", "That preview is no longer pending. Send the command again for a new preview.");
     }
@@ -168,7 +171,7 @@ async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comma
     applied = await deps.app.apply(ctx, change.id, change.version);
   } catch (error) {
     // Errors meant for the person are answered, so a retry doesn't fail the same way forever.
-    if (error instanceof PlanError) return reply(deps, command, "refused", error.message, change.id);
+    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300), change.id);
     if (error instanceof ChangeNotPendingError || error instanceof ChangeConflictError) {
       return reply(deps, command, "not-pending", "That change can't be applied any more (it expired or changed). Send the command again for a new preview.", change.id);
     }
@@ -177,7 +180,7 @@ async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comma
       // The command stays where it is, labelled, and the reply says why (spec: When something goes wrong).
       await deps.mail.applyActions([command.messageId], { addLabels: [ERROR_LABEL] });
       const reason = clean(error instanceof Error ? error.message : String(error), 300);
-      return reply(deps, command, "failed", `Sifter couldn't apply this rule, so it isn't in place: ${reason}`, change.id);
+      return reply(deps, command, "failed", `Sifter couldn't apply this change, so it isn't in place: ${reason}`, change.id);
     }
     throw error;
   }
@@ -198,6 +201,7 @@ async function undoAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comman
     undone = await deps.app.undo(ctx, changeId);
   } catch (error) {
     if (error instanceof ChangeNotAppliedError) return reply(deps, command, "not-pending", never);
+    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300), changeId);
     if (isPermanent(error)) {
       // Left undoing; another "undo" finishes it once the cause is fixed (spec: When something goes wrong).
       await deps.mail.applyActions([command.messageId], { addLabels: [ERROR_LABEL] });
@@ -359,18 +363,21 @@ async function planDelete(deps: EmailAdapterDeps, ctx: CallerContext, command: C
   const matches = exact.length ? exact : await deps.app.listRules(ctx, target);
   if (!matches.length) return reply(deps, command, "refused", `No rule matches "${clean(target, 80)}", so nothing was deleted. Send "list my rules" to see them.`);
   if (matches.length > 1) {
-    const names = matches.slice(0, 10).map((r) => `"${clean(r.name)}"`).join(", ");
+    const names = matches.slice(0, 10).map((r) => `"${clean(r.name)}" (\`${clean(toGmailSearchQuery(r.criteria), 200)}\`)`).join(", ");
     const more = matches.length > 10 ? `, and ${matches.length - 10} more` : "";
-    return reply(deps, command, "asked", `${matches.length} rules match "${clean(target, 80)}": ${names}${more}. Send the command again with the full name of the one to delete.`);
+    const how = exact.length > 1 ? "a word only the one you mean has, such as its sender" : "the full name of the one to delete";
+    return reply(deps, command, "asked", `${matches.length} rules match "${clean(target, 80)}": ${names}${more}. Nothing was deleted. Send the command again with ${how}.`);
   }
   let change: Change;
   try {
     change = await deps.app.planDelete(ctx, matches[0]!.id, { changeId: command.messageId });
   } catch (error) {
-    if (error instanceof PlanError) return reply(deps, command, "refused", error.message);
+    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300));
     throw error;
   }
-  if (command.options.applyWithoutPreview) return applyAndConfirm(deps, ctx, command, change);
+  // Confirm skips the preview only when your own words name the rule exactly; the AI's words alone never delete unseen.
+  const named = exact.length === 1 && command.text.toLowerCase().includes(exact[0]!.name.trim().toLowerCase());
+  if (command.options.applyWithoutPreview && named) return applyAndConfirm(deps, ctx, command, change);
   return preview(deps, command, change);
 }
 
