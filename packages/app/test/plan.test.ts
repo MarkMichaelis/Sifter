@@ -436,6 +436,55 @@ describe("planRule", () => {
   });
 });
 
+describe("rule validation without false refusals", () => {
+  const groupCtx: CallerContext = { ...ctx, ownerAddresses: ["user@example.com", "family@example.com"] };
+  const rule = (criteria: object, c: CallerContext = ctx) => () => validateRuleInput({ name: "R", criteria, actions: { skipInbox: true } }, c);
+
+  it("doesn't take a dotted version or campaign number in a header for a sender domain", () => {
+    for (const header of [{ name: "X-Mailer", value: "6.9.1" }, { name: "X-Campaign", value: "news-1.2" }]) {
+      expect(rule({ from: ["billing@acme.example"], header })(), header.value).toBeTruthy();
+    }
+    expect(rule({ header: { name: "X-Env-Sender", value: "@acme.example" } })).toThrow(/DKIM/);
+  });
+
+  it("holds a header value that only looks like a sender once brackets, a wildcard or a trailing dot are taken off to the sender rules", () => {
+    for (const value of ["*@acme.example", "acme.example.", "user@example.com.", "*.acme.example"]) {
+      expect(rule({ from: ["billing@acme.example"], header: { name: "X-Env-Sender", value } }), value).toThrow(PlanError);
+    }
+    expect(rule({ from: ["billing@acme.example"], header: { name: "X-Env-Sender", value: "<acme.example>" } })).toThrow(/DKIM/);
+  });
+
+  it("reads only an uppercase OR or a | as an alternative, and keeps bracketed alternatives inside their brackets", () => {
+    for (const hasWords of ["Family or Friends", "Handyman (tips OR family)", "(acme OR family) news", '"acme OR family"']) {
+      expect(rule({ from: ["family@example.com"], hasWords }, groupCtx)(), hasWords).toBeTruthy();
+    }
+    for (const hasWords of ["acme OR family", "(acme OR family)", "acme | family", "news OR (acme OR family)", "(news (acme OR family)) OR family", "acme OR family)"]) {
+      expect(rule({ from: ["family@example.com"], hasWords }, groupCtx), hasWords).toThrow(PlanError);
+    }
+  });
+
+  it("doesn't hold the words to your own address's pieces when a list ID, subject or newsletter header already narrows the rule", () => {
+    for (const narrowing of [{ listId: ["news.acme.example"] }, { subjectWords: "Weekly digest" }]) {
+      expect(rule({ from: ["family@example.com"], hasWords: "acme OR family", ...narrowing }, groupCtx)(), JSON.stringify(narrowing)).toBeTruthy();
+    }
+    expect(rule({ from: ["family@example.com"], hasWords: "acme OR family", subjectWords: "family" }, groupCtx)).toThrow(PlanError);
+  });
+
+  it("treats a recipient header naming your group as a recipient, as To does, not as a sender", () => {
+    expect(rule({ from: ["billing@acme.example"], header: { name: "X-Original-To", value: "family@example.com" } }, groupCtx)()).toBeTruthy();
+    expect(rule({ from: ["billing@acme.example"], to: ["family@example.com"] }, groupCtx)()).toBeTruthy();
+    expect(rule({ from: ["billing@acme.example"], header: { name: "X-Original-To", value: "*@example.com" } }, groupCtx)).toThrow(PlanError);
+    // Alone, a header still needs a sender, recipient or list for Sifter to find the mail to check.
+    expect(rule({ header: { name: "X-Original-To", value: "family@example.com" } }, groupCtx)).toThrow(/needs a sender/);
+  });
+
+  it("refuses whole public suffixes and sending platforms shared by many senders", () => {
+    for (const domain of ["@me.uk", "@uk.com", "@github.io", "@rsgsv.net", "@mailchimpapp.net", "@hubspotemail.net", "@bounce.rsgsv.net"]) {
+      expect(rule({ from: [domain] }), domain).toThrow(/shared by many/);
+    }
+  });
+});
+
 describe("revise", () => {
   it("re-plans a pending change under the same ID with a new version", async () => {
     const { app } = setup();

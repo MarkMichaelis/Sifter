@@ -25,10 +25,31 @@ const SENDER_HEADERS = new Set([
   "mail-reply-to",
   "mail-followup-to",
 ]);
+/** Headers that name a recipient: a bare address in one is a recipient, as in To, not a sender. */
+const RECIPIENT_HEADERS = new Set([
+  "to",
+  "cc",
+  "bcc",
+  "delivered-to",
+  "x-delivered-to",
+  "x-original-to",
+  "x-forwarded-to",
+  "envelope-to",
+  "x-envelope-to",
+  "apparently-to",
+  "resent-to",
+  "resent-cc",
+]);
 /** Headers a group sets to the message's original sender. */
 const ORIGINAL_SENDER_HEADERS = new Set(["x-original-from", "x-original-sender", "sender"]);
 /** Second-level labels under a country code that are public suffixes (co.uk, com.au and the like). */
-const PUBLIC_SECOND_LEVEL = new Set(["co", "com", "org", "net", "ac", "gov", "edu", "ne", "or", "go", "gv", "mil", "ltd", "plc"]);
+const PUBLIC_SECOND_LEVEL = new Set(["co", "com", "org", "net", "ac", "gov", "edu", "ne", "or", "go", "gv", "mil", "ltd", "plc", "me", "sch", "nhs", "nom", "police", "mod"]);
+/** Other public suffixes, where anyone can have a name of their own (from the Public Suffix List). */
+const PUBLIC_SUFFIXES = new Set([
+  "uk.com", "us.com", "eu.com", "gb.net", "uk.net", "jpn.com", "za.com",
+  "github.io", "gitlab.io", "herokuapp.com", "netlify.app", "vercel.app", "pages.dev", "web.app",
+  "firebaseapp.com", "appspot.com", "blogspot.com", "azurewebsites.net", "cloudfront.net", "amazonaws.com",
+]);
 /**
  * Only a header a newsletter sets for itself counts as content: List-ID
  * (other List- headers are the same on everything a group sends), and X- headers other than those mail systems add on the way.
@@ -36,7 +57,8 @@ const PUBLIC_SECOND_LEVEL = new Set(["co", "com", "org", "net", "ac", "gov", "ed
 const CONTENT_HEADER = /^(?:list-id$|x-(?!received|google-|gm-|original-|forwarded-|ms-|spam|ham|mailer-daemon))/i;
 
 const ADDRESS = /^[A-Za-z0-9.!#$%&'+/=?^_`|~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
-const DOMAIN = /^@?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+/** A domain ends in a top-level label of letters (or an internationalised one), so a version number such as 6.9.1 isn't one. */
+const DOMAIN = /^@?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:[A-Za-z]{2,}|xn--[A-Za-z0-9-]+)$/;
 const LIST_ID = /^[A-Za-z0-9_~+-]+(?:\.[A-Za-z0-9_~+-]+)*$/;
 
 /**
@@ -116,14 +138,18 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
     }
   }
 
-  // A header holding a bare address or domain names a sender, whatever it is called (List-ID aside).
+  // A header holding a bare address or domain names a sender, whatever it is called (List-ID and recipient headers aside).
   // Read as Sifter matches it: a value in angle brackets is the address inside.
   const header = criteria.header && { name: criteria.header.name, value: criteria.header.value.replace(/^<(.*)>$/, "$1") };
+  const headerName = header?.name.toLowerCase();
+  // Brackets, a wildcard or a trailing dot don't stop a value from naming an address; it is then held to the rules as written.
+  const looksLikeAddress = !!header && (ADDRESS.test(senderShape(header.value)) || DOMAIN.test(senderShape(header.value)));
+  const recipientHeader = header && RECIPIENT_HEADERS.has(headerName!) && looksLikeAddress ? header : undefined;
+  if (recipientHeader && !ADDRESS.test(recipientHeader.value) && !DOMAIN.test(recipientHeader.value)) {
+    throw new PlanError(`"${recipientHeader.value}" isn't a plain address or domain.`);
+  }
   const senderHeader =
-    header &&
-    (SENDER_HEADERS.has(header.name.toLowerCase()) || (header.name.toLowerCase() !== "list-id" && (ADDRESS.test(header.value) || DOMAIN.test(header.value))))
-      ? header
-      : undefined;
+    header && !recipientHeader && (SENDER_HEADERS.has(headerName!) || (headerName !== "list-id" && looksLikeAddress)) ? header : undefined;
   const from = [...(criteria.from ?? []), ...(senderHeader ? [senderHeader.value] : [])];
   for (const entry of from) {
     if (!ADDRESS.test(entry) && !DOMAIN.test(entry)) throw new PlanError(`"${entry}" isn't a plain sender address or domain.`);
@@ -144,9 +170,7 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
   const narrowedBySender = sifter && fromIsVia && originalHeader && namesEvidenceOriginal && namesOther(senderHeader!.value);
   const ownAddress = !narrowedBySender && from.some((f) => isAddress(f) && owners.has(canonicalAddress(f)));
   const ownDomain = !narrowedBySender && from.some((f) => !isAddress(f) && ownerDomains.has(f.replace(/^@/, "").toLowerCase()));
-  // An OR alternative made only of pieces of your own address would match all of your own mail.
-  const vacuousAlternative = !!criteria.hasWords && alternatives(criteria.hasWords).some((alt) => !hasPositiveWord(alt, own));
-  if ((ownAddress || ownDomain) && (!narrowedByContent || vacuousAlternative)) {
+  if ((ownAddress || ownDomain) && !narrowedByContent) {
     throw new PlanError(
       "A rule can't match on your own address alone, since that would catch your own mail. Add the newsletter's name or list ID.",
     );
@@ -229,7 +253,12 @@ interface Owned {
 
 function isPublicSuffix(domain: string): boolean {
   const labels = domain.split(".");
-  return labels.length === 2 && labels[1]!.length === 2 && PUBLIC_SECOND_LEVEL.has(labels[0]!);
+  return PUBLIC_SUFFIXES.has(domain) || (labels.length === 2 && labels[1]!.length === 2 && PUBLIC_SECOND_LEVEL.has(labels[0]!));
+}
+
+/** A header value with brackets, a leading wildcard and a trailing dot taken off, to tell whether it names an address. */
+function senderShape(value: string): string {
+  return value.trim().replace(/^<+|>+$/g, "").replace(/^\*\.?/, "").replace(/\.$/, "");
 }
 
 /** A group's own List-ID (group@domain -> group.domain), a leading part of one, or one under an owner domain. */
@@ -245,10 +274,17 @@ function isOwnListId(id: string, own: Owned): boolean {
   );
 }
 
+/**
+ * Whether the rule has a term that narrows it past your own address: a list
+ * ID, subject words, a newsletter header, or words with a real word in every
+ * OR alternative (an alternative made only of pieces of your own address
+ * would match all of your own mail, since Gmail matches bare words against
+ * address headers too).
+ */
 function hasContentTerm(criteria: Criteria, own: Owned): boolean {
   const header = criteria.header;
   const contentHeader = !!header && CONTENT_HEADER.test(header.name) && hasPositiveWord(header.value, own);
-  return !!(criteria.listId || hasPositiveWord(criteria.subjectWords, own) || hasPositiveWord(criteria.hasWords, own) || contentHeader);
+  return !!(criteria.listId || hasPositiveWord(criteria.subjectWords, own) || contentHeader || (criteria.hasWords && everyAlternativeHasWord(criteria.hasWords, own)));
 }
 
 /**
@@ -266,15 +302,41 @@ function withoutOwn(text: string, own: Owned): string {
   return result;
 }
 
-/** The OR alternatives of search text, split outside quoted phrases (conservatively, ignoring brackets). */
-function alternatives(text: string): string[] {
-  const parts: string[] = [""];
-  for (const piece of text.match(/"[^"]*"|[^"]+/g) ?? []) {
-    const split = piece.startsWith('"') ? [piece] : piece.split(/\bOR\b|\|/i);
-    parts[parts.length - 1] = `${parts[parts.length - 1] ?? ""}${split[0] ?? ""}`;
-    parts.push(...split.slice(1));
+/**
+ * Whether every way Gmail could read search text needs a real word: OR
+ * (uppercase only, as Gmail reads it) and | separate alternatives, and
+ * brackets group, so `Handyman (tips OR family)` always needs "Handyman".
+ * Quoted phrases are one term. Text Gmail might read some other way (an
+ * unmatched bracket or quote, or braces, which the schema refuses anyway)
+ * counts as not.
+ */
+function everyAlternativeHasWord(text: string, own: Owned): boolean {
+  if ((text.match(/"/g) ?? []).length % 2 || /[{}]/.test(text)) return false;
+  const tokens = text.match(/"[^"]*"|[()|]|[^"()|\s]+/g) ?? [];
+  let at = 0;
+  // Alternatives joined by OR or |, up to `close`: true when each needs a word.
+  const expression = (close: string | undefined): boolean => {
+    let all = true;
+    let any = false;
+    for (;;) {
+      const t = tokens[at++];
+      if (t === close) return all && any;
+      if (t === undefined || t === ")") throw new SyntaxError("unbalanced");
+      if (t === "OR" || t === "|") {
+        all &&= any;
+        any = false;
+      } else if (t === "(") {
+        any = expression(")") || any;
+      } else {
+        any = hasPositiveWord(t, own) || any;
+      }
+    }
+  };
+  try {
+    return expression(undefined);
+  } catch {
+    return false;
   }
-  return parts;
 }
 
 /** Whether search text holds a real word to match, not only punctuation, OR, AND or your own address. Negation is refused earlier. */
