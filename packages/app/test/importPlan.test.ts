@@ -33,7 +33,7 @@ describe("planning the takeover of existing filters", () => {
       version: 1,
       backupFileIds: ["file-1", "file-2"],
       unmanaged: [{ filterId: fwd, reason: "It forwards mail, which Sifter never changes." }],
-      plan: { before: 2, after: 1, items: [{ number: 1, kind: "duplicate", remove: [`import-${dup}`], related: [`import-${keep}`], approvable: true }] },
+      plan: { before: 3, after: 2, items: [{ number: 1, kind: "duplicate", remove: [`import-${dup}`], related: [`import-${keep}`], approvable: true }] },
       ruleNames: { [`import-${keep}`]: "Imported filter: from:(a@one.example)", [`import-${dup}`]: "Imported filter: from:(a@one.example)" },
       expiresAt: t.now() + 7 * DAY,
     });
@@ -51,6 +51,25 @@ describe("planning the takeover of existing filters", () => {
     const fresh = await t.app.planImport(ctx, { changeId: "imp-2" });
     expect(fresh.id).toBe("imp-2");
     expect(t.saved).toHaveLength(4);
+  });
+
+  it("returns the plan a change ID already has, whatever its state, without another backup", async () => {
+    const t = setup();
+    t.mail.addExistingFilter({ criteria: { from: "a@one.example" }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
+    const first = await t.app.planImport(ctx, { changeId: "imp-1" });
+    t.advance(8 * DAY);
+    expect(await t.app.planImport(ctx, { changeId: "imp-1" })).toEqual(first);
+    expect(t.saved).toHaveLength(2);
+  });
+
+  it("merges through to a group whose domain members are stored as groups store them", async () => {
+    const t = setup();
+    t.mail.addExistingFilter({ criteria: { from: "@one.example" }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
+    t.mail.addExistingFilter({ criteria: { from: "b@two.example" }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
+    t.mail.addMessage({ headers: { From: "x@one.example" }, internalDate: t.now() - DAY });
+    t.mail.addMessage({ headers: { From: "b@two.example" }, internalDate: t.now() - DAY });
+    const { plan } = await t.app.planImport(ctx, { changeId: "imp-1" });
+    expect(plan).toMatchObject({ before: 2, after: 1, items: [{ kind: "merge", group: { members: [{ kind: "domain", value: "@one.example" }, { kind: "address", value: "b@two.example" }] } }] });
   });
 
   it("refuses without a place to keep plans", async () => {

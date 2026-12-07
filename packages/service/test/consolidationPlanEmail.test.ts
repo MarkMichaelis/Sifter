@@ -24,12 +24,12 @@ const plan: ImportPlan = {
         remove: ["r6", "r7"],
         related: [],
         approvable: true,
-        group: { name: "Imported: skip inbox", actions: { skipInbox: true }, members: [{ kind: "address", value: "a@one.example" }, { kind: "domain", value: "two.example" }] },
+        group: { name: "Imported: skip inbox", actions: { skipInbox: true }, members: [{ kind: "address", value: "a@one.example" }, { kind: "domain", value: "@two.example" }] },
       },
       { number: 5, kind: "conflict", remove: [], related: ["r8", "r9"], approvable: false, reason: "r8 moves to Trash mail that r9 keeps." },
     ],
   },
-  ruleNames: { r1: "Old", r2: "Dup", r3: "Keep", r4: "Narrow", r5: "Broad", r6: "Six", r7: "Seven", r8: "Bin\nit", r9: "Kept" },
+  ruleNames: { r1: "Old", r2: "Dup", r3: "Keep", r4: 'Narrow "x" which stays', r5: "Broad", r6: "Six", r7: "Seven", r8: "Bin\nit", r9: "Kept" },
 };
 
 describe("the consolidation plan email", () => {
@@ -43,7 +43,7 @@ describe("the consolidation plan email", () => {
         "Proposed changes:",
         '1. Remove "Old": no mail found for it in the last year.',
         '2. Remove "Dup": the same as "Keep", which stays.',
-        '3. Remove "Narrow": "Broad" already does all it does, for all its mail.',
+        '3. Remove "Narrow \'x\' which stays": "Broad" already does all it does, for all its mail.',
         '4. Merge "Six" and "Seven" into a new group "Imported: skip inbox" (skip inbox) with 2 senders: a@one.example, @two.example.',
         "",
         "For you to decide (approving the plan doesn't change these; send a command to change or delete one):",
@@ -52,9 +52,15 @@ describe("the consolidation plan email", () => {
         "Left exactly as they are, because Sifter can't manage them:",
         "- It forwards mail, which Sifter never changes.",
         "",
-        'Reply "yes" to apply every proposed change, or "yes" and the numbers, such as "yes 1 3", to apply only those. This plan expires on 2026-12-14; after that, ask for a new one.',
+        'Reply "yes" to apply every proposed change, or "yes" and the numbers, such as "yes 1 2", to apply only those. This plan expires 2026-12-14 00:00 UTC; after that, ask for a new one.',
       ].join("\n"),
     );
+  });
+
+  it("lists at most 20 filters left alone", () => {
+    const many = renderConsolidationPlan({ ...plan, unmanaged: Array.from({ length: 23 }, (_, i) => ({ filterId: `x${i}`, reason: "It forwards mail, which Sifter never changes." })) });
+    expect(many.split("\n").filter((l) => l.startsWith("- It forwards"))).toHaveLength(20);
+    expect(many).toContain("- and 3 more.");
   });
 
   it("says so when there is nothing to change", () => {

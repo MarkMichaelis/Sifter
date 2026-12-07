@@ -23,10 +23,11 @@ describe("building a consolidation plan", () => {
         { kind: "covered", remove: "narrow", by: "broad" },
       ],
       [],
+      3,
     );
     expect(plan).toEqual({
-      before: 8,
-      after: 4,
+      before: 11,
+      after: 7,
       items: [
         { number: 1, kind: "unused", remove: ["old"], related: [], approvable: true },
         { number: 2, kind: "duplicate", remove: ["dup"], related: ["keep"], approvable: true },
@@ -56,7 +57,7 @@ describe("building a consolidation plan", () => {
           name: "Imported: label News, skip inbox 2",
           actions: { addLabels: ["News"], skipInbox: true },
           members: [
-            { kind: "domain", value: "two.example" },
+            { kind: "domain", value: "@two.example" },
             { kind: "address", value: "a@one.example" },
             { kind: "address", value: "b@three.example" },
           ],
@@ -64,6 +65,26 @@ describe("building a consolidation plan", () => {
       },
     ]);
     expect(plan).toMatchObject({ before: 2, after: 1 });
+  });
+
+  it("drops a merge that wouldn't reduce the filters, or whose senders a group can't hold exactly", () => {
+    const labels = buildConsolidationPlan(
+      [rule("r1", ["f1"], { from: ["a@one.example"] }, { addLabels: ["A", "B", "C"] }), rule("r2", ["f2"], { from: ["b@two.example"] }, { addLabels: ["A", "B", "C"] })],
+      [{ kind: "merge", ruleIds: ["r1", "r2"], actions: { addLabels: ["A", "B", "C"] }, senders: ["a@one.example", "b@two.example"] }],
+      [],
+    );
+    expect(labels.items).toEqual([]);
+    const odd = buildConsolidationPlan(
+      [rule("r1", ["f1"], { from: ["@"] }, { skipInbox: true }), rule("r2", ["f2"], { from: ["@@x.example"] }, { skipInbox: true }), rule("r3", ["f3"], { from: [`${"a".repeat(1300)}@x.example`] }, { skipInbox: true })],
+      [{ kind: "merge", ruleIds: ["r1", "r2", "r3", "gone"], actions: { skipInbox: true }, senders: [] }],
+      [],
+    );
+    expect(odd.items).toEqual([]);
+  });
+
+  it("skips findings about rules it wasn't given", () => {
+    const plan = buildConsolidationPlan([rule("r1", ["f1"], { from: ["a@one.example"] }, { skipInbox: true })], [{ kind: "unused", ruleId: "gone" }, { kind: "duplicate", keep: "r1", remove: ["gone"] }], []);
+    expect(plan.items).toEqual([]);
   });
 
   it("leaves a rule with a bare word out of a merge, since a group would match it differently", () => {

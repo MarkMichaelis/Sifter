@@ -278,18 +278,24 @@ export function createApp(deps: AppDependencies) {
      */
     async planImport(ctx: CallerContext, options: { changeId: string }): Promise<ImportPlan> {
       if (!deps.importPlans) throw new Error("No import plan store is configured, so a plan can't be kept.");
+      // A change ID already used names its plan, whatever its state; the adapter answers from the status.
+      const existing = await deps.importPlans.get(ctx.account, options.changeId);
+      if (existing) return existing;
       const pending = await deps.importPlans.getPending(ctx.account, now());
       if (pending) return pending;
       const backup = await this.backupFilters(ctx);
       await this.importFilters(ctx);
       const { findings } = await this.analyzeImport(ctx);
-      const [rules, groups, unmanaged] = await Promise.all([
+      const [rules, groups, unmanaged, filters] = await Promise.all([
         deps.rules.listRules(ctx.account),
         deps.rules.listGroups(ctx.account),
         deps.rules.listUnmanaged(ctx.account),
+        deps.mail.listFilters(),
       ]);
       const imported = rules.filter((r) => r.id.startsWith(IMPORT_PREFIX) && !r.group);
-      const plan = buildConsolidationPlan(imported, findings, groups.map((g) => g.name));
+      const importedFilters = new Set(imported.flatMap((r) => r.filterIds));
+      const others = filters.filter((f) => !importedFilters.has(f.id)).length;
+      const plan = buildConsolidationPlan(imported, findings, groups.map((g) => g.name), others);
       const named = new Set(plan.items.flatMap((i) => [...i.remove, ...i.related]));
       const created = now();
       return deps.importPlans.createIfAbsent({
