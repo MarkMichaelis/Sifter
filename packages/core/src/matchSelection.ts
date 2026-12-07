@@ -29,6 +29,8 @@ const SHARED_DOMAINS = new Set([
   "proton.me", "protonmail.com", "gmx.com", "gmx.net", "mail.com", "zoho.com", "fastmail.com",
   "substack.com", "beehiiv.com", "ghost.io", "mailchimp.com", "convertkit.com", "kit.com",
   "medium.com", "buttondown.email", "googlegroups.com", "groups.io",
+  // Sending platforms whose bounce and signing domains many senders share.
+  "sendgrid.net", "amazonses.com", "mcsv.net", "mailgun.org", "mandrillapp.com", "sparkpostmail.com",
 ]);
 
 /** True when the domain is shared by many unrelated senders. */
