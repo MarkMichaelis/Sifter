@@ -11,7 +11,9 @@ describe("the command filter", () => {
   });
 
   it("refuses an address with no @ rather than building a filter for the wrong address", () => {
-    expect(() => commandFilter({ addresses: ["not-an-address"] })).toThrow(/not-an-address/);
+    for (const bad of ["not-an-address", "user@", "@example.com", "a@b@example.com"]) {
+      expect(() => commandFilter({ addresses: [bad] })).toThrow(bad);
+    }
   });
 
   it("is created once, however often setup runs", async () => {
