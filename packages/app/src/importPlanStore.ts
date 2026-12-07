@@ -66,7 +66,7 @@ export interface ImportProgress {
   removing?: string;
 }
 
-/** Import plans, per account. Firestore in production (decision 61). */
+/** Import plans, per account. Firestore in production (decision 62). */
 export interface ImportPlanStore {
   get(account: string, id: string): Promise<ImportPlan | undefined>;
   /**

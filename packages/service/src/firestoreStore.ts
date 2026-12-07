@@ -350,7 +350,7 @@ export class FirestoreChangeStore extends FirestoreJsonStore<Change> implements 
  * Import plans (spec: Importing and consolidating existing filters), kept as
  * changes are. The newest pending plan is found through a pointer document,
  * written in the same transaction as the plan, so no query or index is needed
- * (decision 61).
+ * (decision 62).
  */
 export class FirestoreImportPlanStore extends FirestoreJsonStore<ImportPlan> implements ImportPlanStore {
   protected readonly collection = IMPORT_PLANS_COLLECTION;
@@ -384,7 +384,7 @@ export class FirestoreImportPlanStore extends FirestoreJsonStore<ImportPlan> imp
 /**
  * What Sifter keeps about each account in Firestore: the ID of the rules
  * Sheet it made in the account's Drive (decision 58), and whether its first
- * import was offered (decision 62).
+ * import was offered (decision 63).
  */
 export class FirestoreAccountSettingsStore extends FirestoreDocuments {
   async getSpreadsheetId(account: string): Promise<string | undefined> {
@@ -402,7 +402,7 @@ export class FirestoreAccountSettingsStore extends FirestoreDocuments {
     });
   }
 
-  /** Whether Sifter's first import was offered in the account (decision 62). */
+  /** Whether Sifter's first import was offered in the account (decision 63). */
   async wasOffered(account: string): Promise<boolean> {
     const [doc] = await this.batchGet([this.firstImportDoc(account)]);
     return doc?.offeredAt !== undefined;
