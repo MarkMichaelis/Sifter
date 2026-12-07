@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FakeMailProvider, GmailApiError } from "@sifter/gmail";
 import { AiOutputError, type AiClient, type Interpretation, type InterpretRequest } from "@sifter/ai";
-import { createApp, InMemoryChangeStore, InMemoryRuleStore, type CallerContext, type Change } from "@sifter/app";
+import { ChangeConflictError, createApp, InMemoryChangeStore, InMemoryRuleStore, PlanError, type CallerContext, type Change } from "@sifter/app";
 import { readCommand, type OwnerConfig } from "../src/commandIntake.js";
 import { renderApplied, renderPreview, renderRules, respondToCommand, type CommandOutcome } from "../src/emailAdapter.js";
 
@@ -195,6 +195,80 @@ describe("respondToCommand", () => {
     const other = t.command("Label these Receipts. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n");
     await expect(t.run(other)).rejects.toThrow(/Backend error/);
     t.mail.createFilter = createFilter;
+  });
+
+  it("classifies only Gmail and Sheets errors by status, and a 403 by its reason (#56)", async () => {
+    class SheetsApiError extends Error {
+      override name = "SheetsApiError";
+      constructor(readonly status: number) {
+        super(`Sheets values.get failed (${status}).`);
+      }
+    }
+    const confirm = "Label these Receipts. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n";
+    const cases: Array<[unknown, "failed" | "retried"]> = [
+      [new GmailApiError(403, "filters.create", "Insufficient permission"), "failed"],
+      [new GmailApiError(403, "filters.create", "Rate limit exceeded", true), "retried"],
+      [new SheetsApiError(403), "failed"],
+      [new SheetsApiError(404), "failed"],
+      // Anything else with a status is not trusted to fail the same way again.
+      [Object.assign(new Error("Odd"), { status: 400 }), "retried"],
+    ];
+    for (const [error, expected] of cases) {
+      const t = setup([createRule]);
+      t.mail.createFilter = async () => {
+        throw error;
+      };
+      const id = t.command(confirm);
+      if (expected === "failed") expect((await t.run(id)).kind, String(error)).toBe("failed");
+      else await expect(t.run(id), String(error)).rejects.toThrow();
+    }
+  });
+
+  it("answers a permanent failure while planning, as it does while applying, and retries anything else (#56)", async () => {
+    const t = setup([createRule, createRule]);
+    t.mail.search = async () => {
+      throw new GmailApiError(400, "messages.list", "Invalid query");
+    };
+    const id = t.command("Label these Receipts.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n");
+    const outcome = await t.run(id);
+    expect(outcome.kind).toBe("failed");
+    expect(t.mail.sent.at(-1)?.text).toMatch(/couldn't plan this change.*Invalid query/);
+    expect((await t.mail.getMessage(id)).labelIds).toContain(t.mail.labelId("_sift/error"));
+    t.mail.search = async () => {
+      throw new GmailApiError(503, "messages.list", "Backend error");
+    };
+    await expect(t.run(t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n"))).rejects.toThrow(/Backend error/);
+  });
+
+  it("retries a refusal while applying unless the change went back to pending (#56)", async () => {
+    const t = setup([createRule]);
+    const id = t.command("Label these Receipts. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n");
+    t.app.apply = async (c, changeId) => {
+      const change = (await t.store.get(c.account, changeId))!;
+      await t.store.replace({ ...change, status: "applying" } as Change, change.version);
+      throw new PlanError("The group's actions changed.");
+    };
+    await expect(t.run(id)).rejects.toThrow(/actions changed/);
+    expect(t.mail.sent).toHaveLength(0);
+  });
+
+  it("answers from the change's current state when a revise loses a race with apply (#56)", async () => {
+    const revised: Interpretation = { intent: "revise", rule: { ...createRule.rule, actions: { addLabels: ["Bills"] } } } as Interpretation;
+    const t = setup([createRule, revised, revised]);
+    const first = t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");
+    const p1 = await t.run(first);
+    t.app.revise = async () => {
+      throw new ChangeConflictError(first);
+    };
+    // Still pending: the current preview is shown again.
+    const again = await t.run(t.command("Use Bills.", { inReplyTo: await t.messageIdOf(sentIdOf(p1)) }));
+    expect(again.kind).toBe("previewed");
+    expect(t.mail.sent.at(-1)?.text).toMatch(/changed while/);
+    // Taken by an apply: answered as no longer pending, not retried.
+    const change = (await t.store.get(ctx.account, first))!;
+    await t.store.replace({ ...change, status: "applied" } as Change, change.version);
+    const late = await t.run(t.command("Use Bills.", { inReplyTo: await t.messageIdOf(sentIdOf(p1)) }));
+    expect(late.kind).toBe("not-pending");
   });
 
   it("retries rather than answering when a permanent error comes after recording started, so the change is finished later", async () => {

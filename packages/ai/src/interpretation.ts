@@ -80,7 +80,8 @@ function withoutNulls(value: unknown): unknown {
   if (typeof value !== "object" || value === null) return value;
   return Object.fromEntries(
     Object.entries(value)
-      .filter(([, v]) => v !== null && v !== undefined)
+      // A model may send "" for an optional field it means to leave out.
+      .filter(([, v]) => v !== null && v !== undefined && !(typeof v === "string" && !v.trim()))
       .map(([k, v]) => [k, withoutNulls(v)]),
   );
 }
