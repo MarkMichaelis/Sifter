@@ -46,7 +46,7 @@ export interface EmailAdapterDeps {
 
 export type CommandOutcome =
   | { kind: "already-answered" }
-  | { kind: "previewed" | "applied" | "undone" | "listed" | "rephrase" | "refused" | "asked" | "not-available" | "not-pending" | "failed"; sentId: string };
+  | { kind: "previewed" | "applied" | "undone" | "listed" | "rephrase" | "refused" | "asked" | "not-available" | "not-pending" | "too-late" | "failed"; sentId: string };
 
 /** A reply to Sifter's preview that just says yes. */
 const YES = /^(yes|yep|yeah|ok|okay|sure|apply( it)?|confirm(ed)?|go ahead|do it)( please)?[.!]*$/i;
@@ -169,7 +169,7 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
   }
   if (change.status !== "pending") {
     // With the change ID, so "undo" in answer to it reaches the change.
-    return reply(deps, command, "not-pending", 'That rule was already applied, so it can\'t be revised here. Send a new command in a new email to change it, or reply just "undo" to reverse it.', change.id);
+    return reply(deps, command, "too-late", 'That rule was already applied, so it can\'t be revised here. Send a new command in a new email to change it, or reply just "undo" to reverse it.', change.id);
   }
 
   // An answer to Sifter's question about this change is read with the commands that led to it since the preview.
@@ -200,7 +200,7 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
       if (current?.status === "pending") return preview(deps, command, current, "The rule changed while your reply was read, so your reply wasn't used. Here is the current preview; reply again to change it.");
       if (current?.status === "applying" || current?.status === "applied") {
         // Sending the command again would make a second rule, so point to undo instead.
-        return reply(deps, command, "not-pending", 'That rule was applied while your reply was read, so your reply wasn\'t used. Send a new command in a new email to change it, or reply just "undo" to reverse it.', change.id);
+        return reply(deps, command, "too-late", 'That rule was applied while your reply was read, so your reply wasn\'t used. Send a new command in a new email to change it, or reply just "undo" to reverse it.', change.id);
       }
       return reply(deps, command, "not-pending", "That preview is no longer pending. Send the command again for a new preview.");
     }

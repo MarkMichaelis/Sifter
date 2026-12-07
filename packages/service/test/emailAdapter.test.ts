@@ -268,7 +268,7 @@ describe("respondToCommand", () => {
     const change = (await t.store.get(ctx.account, first))!;
     await t.store.replace({ ...change, status: "applied" } as Change, change.version);
     const late = await t.run(t.command("Use Bills.", { inReplyTo: await t.messageIdOf(sentIdOf(p1)) }));
-    expect(late.kind).toBe("not-pending");
+    expect(late.kind).toBe("too-late");
     // It says the rule is in place and how to undo it, and answering "undo" to it reaches the change.
     expect(t.mail.sent.at(-1)?.text).toMatch(/applied.*undo/i);
     expect(t.mail.sent.at(-1)?.text).not.toMatch(/send the command again/i);
@@ -282,7 +282,7 @@ describe("respondToCommand", () => {
       await t2.store.replace({ ...stored, status: "applied" } as Change, stored.version);
       throw new ChangeConflictError(changeId);
     };
-    expect((await t2.run(t2.command("Use Bills.", { inReplyTo: await t2.messageIdOf(sentIdOf(q1)) }))).kind).toBe("not-pending");
+    expect((await t2.run(t2.command("Use Bills.", { inReplyTo: await t2.messageIdOf(sentIdOf(q1)) }))).kind).toBe("too-late");
     expect(t2.mail.sent.at(-1)?.text).toMatch(/applied while your reply was read.*undo/);
     expect(t2.mail.sent.at(-1)?.headers).toMatchObject({ "X-Sifter-Change": first2 });
   });
@@ -300,6 +300,21 @@ describe("respondToCommand", () => {
     // The "yes" is delivered again, so clean-up runs again.
     await t.run(yes);
     for (const id of [late, answer]) expect((await t.mail.getMessage(id)).labelIds).not.toContain("TRASH");
+  });
+
+  it("still trashes a stale \"yes\" and its answer once a later \"yes\" applies the change (#56)", async () => {
+    const t = setup([createRule]);
+    const first = t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");
+    const preview = sentIdOf(await t.run(first));
+    const apply = t.app.apply;
+    t.app.apply = async () => {
+      t.app.apply = apply;
+      throw new ChangeConflictError(first);
+    };
+    const stale = t.command("yes", { inReplyTo: await t.messageIdOf(preview) });
+    const answer = sentIdOf(await t.run(stale));
+    expect((await t.run(t.command("yes", { inReplyTo: await t.messageIdOf(preview) }))).kind).toBe("applied");
+    for (const id of [stale, answer]) expect((await t.mail.getMessage(id)).labelIds).toContain("TRASH");
   });
 
   it("answers a store that refuses for good while deleting, joining a group or listing (#56)", async () => {
