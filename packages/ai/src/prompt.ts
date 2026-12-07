@@ -18,6 +18,7 @@ Choosing criteria, when the person doesn't say:
 3. If it comes from an automated address (noreply, notifications and similar), match the sender's domain.
 4. Otherwise match the exact sender address.
 A suggested match, when given, already applies these rules; prefer it.
+Give every yes/no action, false when it doesn't apply.
 
 Allowed actions only: add a label, skip the inbox (archive), mark as read, star, never send to spam, mark not important, move to Trash. There is no way to forward mail or delete it permanently; if asked, answer unclear and say so.
 
@@ -28,10 +29,25 @@ function safeJson(value: unknown): string {
   return JSON.stringify(value, null, 2).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026");
 }
 
+/** Longest field of the untrusted summary, and longest command, sent to the model. */
+export const MAX_FIELD_CHARS = 500;
+export const MAX_COMMAND_CHARS = 2000;
+
+function cut(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
 export function buildPrompt(request: InterpretRequest, context: DeploymentContext): { system: string; user: string } {
   const parts = [`<deployment_context>\n${safeJson(context)}\n</deployment_context>`];
   if (request.pendingRule) parts.push(`<pending_rule>\n${safeJson(request.pendingRule)}\n</pending_rule>`);
-  if (request.repliedTo) parts.push(`<untrusted_email>\n${safeJson(request.repliedTo)}\n</untrusted_email>`);
-  parts.push(`<command>\n${safeJson(request.command)}\n</command>`);
+  if (request.repliedTo) {
+    const summary = Object.fromEntries(
+      Object.entries(request.repliedTo)
+        .filter(([, v]) => typeof v === "string")
+        .map(([k, v]) => [k, cut(v as string, MAX_FIELD_CHARS)]),
+    );
+    parts.push(`<untrusted_email>\n${safeJson(summary)}\n</untrusted_email>`);
+  }
+  parts.push(`<command>\n${safeJson(cut(request.command, MAX_COMMAND_CHARS))}\n</command>`);
   return { system: SYSTEM_PROMPT, user: parts.join("\n\n") };
 }

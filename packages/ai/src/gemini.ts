@@ -28,7 +28,8 @@ export class GeminiAiClient implements AiClient {
         responseMimeType: "application/json",
         responseJsonSchema: INTERPRETATION_JSON_SCHEMA,
         temperature: 0,
-        maxOutputTokens: 2048,
+        // Room for the model's thinking as well as the answer.
+        maxOutputTokens: 8192,
         ...(options.signal ? { abortSignal: options.signal } : {}),
       },
     });

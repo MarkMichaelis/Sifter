@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { AiOutputError, INTERPRETATION_JSON_SCHEMA, parseInterpretation } from "../src/interpretation.js";
+import { Actions, Criteria, GmailCategory, GroupMember, LinkedContent } from "@sifter/core";
+import { AiOutputError, INTENTS, INTERPRETATION_JSON_SCHEMA, parseInterpretation } from "../src/interpretation.js";
 
 describe("parseInterpretation", () => {
   it("accepts a create with a rule core's schemas allow", () => {
@@ -54,13 +55,53 @@ describe("parseInterpretation", () => {
     for (const value of good) expect(parseInterpretation(value), JSON.stringify(value)).toEqual(value);
   });
 
+  it("ignores nulls inside the rule too", () => {
+    expect(
+      parseInterpretation({
+        intent: "create",
+        rule: { name: "x", criteria: { from: ["a@b.example"], to: null }, actions: { skipInbox: true, star: null } },
+      }),
+    ).toEqual({ intent: "create", rule: { name: "x", criteria: { from: ["a@b.example"] }, actions: { skipInbox: true } } });
+  });
+
   it("parses the model's JSON text, and refuses text that isn't JSON", () => {
     expect(parseInterpretation('{"intent":"undo"}')).toEqual({ intent: "undo" });
     expect(() => parseInterpretation("Sure! Here is the rule: {")).toThrow(AiOutputError);
   });
 });
 
+function optionalCount(schema: any): number {
+  if (!schema || typeof schema !== "object" || !schema.properties) return 0;
+  const required = new Set<string>(schema.required ?? []);
+  return Object.entries(schema.properties).reduce(
+    (n, [key, sub]) => n + (required.has(key) ? 0 : 1) + optionalCount(sub),
+    0,
+  );
+}
+
 describe("INTERPRETATION_JSON_SCHEMA", () => {
+  it("stays within Claude structured output's limit of 24 optional properties", () => {
+    expect(optionalCount(INTERPRETATION_JSON_SCHEMA)).toBeLessThanOrEqual(24);
+  });
+
+  it("matches core's schemas field for field, so the two can't drift apart", () => {
+    const props = (INTERPRETATION_JSON_SCHEMA as any).properties;
+    expect(Object.keys(props.rule.properties.criteria.properties).sort()).toEqual(Object.keys(Criteria.shape).sort());
+    expect(Object.keys(props.rule.properties.actions.properties).sort()).toEqual(Object.keys(Actions.shape).sort());
+    expect(props.rule.properties.criteria.properties.category.enum).toEqual(GmailCategory.options);
+    expect(props.rule.properties.criteria.properties.hasLinked.enum).toEqual(LinkedContent.options);
+    expect(props.member.properties.kind.enum).toEqual(GroupMember.shape.kind.options);
+    expect(props.intent.enum).toEqual([...INTENTS]);
+  });
+
+  it("accepts an answer that gives every action, false where it doesn't apply", () => {
+    const actions = { skipInbox: true, markRead: false, star: false, neverSpam: false, markNotImportant: false, trash: false };
+    expect(parseInterpretation({ intent: "create", rule: { name: "x", criteria: { from: ["a@b.example"] }, actions } })).toEqual({
+      intent: "create",
+      rule: { name: "x", criteria: { from: ["a@b.example"] }, actions },
+    });
+  });
+
   it("offers the model only the actions core allows", () => {
     const actions = (INTERPRETATION_JSON_SCHEMA as any).properties.rule.properties.actions;
     expect(Object.keys(actions.properties).sort()).toEqual(

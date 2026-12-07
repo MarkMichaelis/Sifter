@@ -65,13 +65,22 @@ export function parseInterpretation(raw: unknown): Interpretation {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new AiOutputError("The AI's answer wasn't a JSON object.");
   }
-  // Models often send every field, with null for those an intent doesn't use.
-  const present = Object.fromEntries(Object.entries(value).filter(([, v]) => v !== null && v !== undefined));
-  const result = Interpretation.safeParse(present);
+  // Models often send every field, with null for those that don't apply.
+  const result = Interpretation.safeParse(withoutNulls(value));
   if (!result.success) {
     throw new AiOutputError(`The AI's answer didn't fit the schema: ${z.prettifyError(result.error)}`, { cause: result.error });
   }
   return result.data;
+}
+
+function withoutNulls(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutNulls);
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, v]) => v !== null && v !== undefined)
+      .map(([k, v]) => [k, withoutNulls(v)]),
+  );
 }
 
 const tokenList = { type: "array", items: { type: "string" } } as const;
@@ -123,6 +132,9 @@ export const INTERPRETATION_JSON_SCHEMA = {
         actions: {
           type: "object",
           additionalProperties: false,
+          // Claude's structured output allows at most 24 optional properties in
+          // a schema, so the yes/no actions are required (false when unused).
+          required: ["skipInbox", "markRead", "star", "neverSpam", "markNotImportant", "trash"],
           properties: {
             addLabels: tokenList,
             skipInbox: { type: "boolean" },
