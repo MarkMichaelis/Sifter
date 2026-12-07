@@ -103,10 +103,13 @@ if (-not $AfterDeploy) {
     }
     Invoke-Gcloud projects add-iam-policy-binding $ProjectId `
         --member "serviceAccount:$runtimeSa" --role roles/datastore.user --condition None | Out-Null
-    # Firestore deletes a message record after its expireAt time (30 days after it was handled), usually within a day.
+    # Firestore deletes a record after its expireAt time, usually within a day: a message 30 days after
+    # it was handled, and a pending change 30 days after it expired (applied changes have no expireAt).
     $ttlFields = Invoke-Gcloud firestore fields ttls list --format 'value(name)'
-    if ($ttlFields -notmatch 'collectionGroups/messages/fields/expireAt') {
-        Invoke-Gcloud firestore fields ttls update expireAt --collection-group messages --enable-ttl --async | Out-Null
+    foreach ($group in 'messages', 'changes') {
+        if ($ttlFields -notmatch "collectionGroups/$group/fields/expireAt") {
+            Invoke-Gcloud firestore fields ttls update expireAt --collection-group $group --enable-ttl --async | Out-Null
+        }
     }
 
     Write-Host 'Creating the Artifact Registry repository...'

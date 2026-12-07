@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { ChangeConflictError, type Change, type ChangeStore } from "@sifter/app";
 import type { ClaimResult, ProcessingStateStore } from "./notifications.js";
 import { isHistoryId } from "./server.js";
 
@@ -16,6 +17,13 @@ export const ACCOUNTS_COLLECTION = "sifterAccounts";
  * data may use it.
  */
 export const MESSAGES_COLLECTION = "messages";
+/**
+ * The subcollection of an account's document holding its changes (spec:
+ * Preview and confirm), one document per change. Its TTL policy deletes a
+ * pending change's document after `expireAt`; an applied change has none, so
+ * "undo" keeps working.
+ */
+export const CHANGES_COLLECTION = "changes";
 
 const BASE = "https://firestore.googleapis.com/v1";
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -23,7 +31,7 @@ const REQUEST_TIMEOUT_MS = 30_000;
 const MAX_ATTEMPTS = 5;
 const RETRY_STATUSES = new Set([409, 429, 500, 503]);
 
-export interface FirestoreProcessingStateStoreOptions {
+export interface FirestoreStoreOptions {
   projectId: string;
   /** The database ID. Default "(default)". */
   databaseId?: string;
@@ -52,6 +60,118 @@ type Write = { update: { name: string; fields: Fields } } | { delete: string };
 type Outcome<T> = { writes: Write[]; result: T };
 
 /**
+ * The Firestore REST client the stores share: transactions, reads and the
+ * document name of an account.
+ */
+abstract class FirestoreDocuments {
+  protected readonly database: string;
+  protected readonly fetch: typeof fetch;
+  protected readonly now: () => number;
+  protected readonly sleep: (ms: number) => Promise<void>;
+
+  constructor(private readonly options: FirestoreStoreOptions) {
+    this.database = `projects/${options.projectId}/databases/${options.databaseId ?? "(default)"}`;
+    this.fetch = options.fetch ?? fetch;
+    this.now = options.now ?? Date.now;
+    this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  }
+
+  protected accountDoc(account: string): string {
+    // Gmail addresses are case-insensitive: one mailbox, one cursor.
+    return `${this.database}/documents/${ACCOUNTS_COLLECTION}/${documentId(account.toLowerCase())}`;
+  }
+
+  /**
+   * Reads `names` in a transaction, lets `decide` choose the writes, and
+   * commits them, or rolls back when there are none. A commit that loses a
+   * race (409 ABORTED) runs the whole transaction again on fresh reads.
+   */
+  protected async transaction<T>(names: string[], decide: (docs: (Fields | undefined)[]) => Outcome<T>): Promise<T> {
+    let previous: string | undefined;
+    for (let attempt = 1; ; attempt++) {
+      let transaction: string | undefined;
+      try {
+        // A retry names the transaction it replaces, which Firestore uses to keep it fair under contention.
+        const options = previous === undefined ? {} : { options: { readWrite: { retryTransaction: previous } } };
+        ({ transaction } = await this.call<{ transaction: string }>("beginTransaction", options));
+        const docs = await this.batchGet(names, transaction);
+        const { writes, result } = decide(docs);
+        if (writes.length === 0) {
+          await this.rollback(transaction);
+          return result;
+        }
+        await this.call("commit", { writes, transaction });
+        return result;
+      } catch (error) {
+        // Release the failed attempt's read locks, or they would hold up the retry until they idle out.
+        if (transaction !== undefined) await this.rollback(transaction);
+        if (!(error instanceof FirestoreApiError) || !RETRY_STATUSES.has(error.status) || attempt >= MAX_ATTEMPTS) throw error;
+        previous = transaction ?? previous;
+        await this.sleep(Math.min(100 * 2 ** (attempt - 1), 2_000) * (0.5 + Math.random() / 2));
+      }
+    }
+  }
+
+  /** Best effort: a failed rollback only means the locks expire on their own. */
+  protected async rollback(transaction: string): Promise<void> {
+    await this.call("rollback", { transaction }).catch(() => undefined);
+  }
+
+  /**
+   * Reads documents, in a transaction when given one. Every name must come
+   * back as found or missing: an incomplete answer is an error (retried), never
+   * taken to mean a document is absent, which could overwrite a done mark.
+   */
+  protected async batchGet(names: string[], transaction?: string): Promise<(Fields | undefined)[]> {
+    const responses = await this.call<{ found?: { name: string; fields?: Fields }; missing?: string }[]>("batchGet", {
+      documents: names,
+      ...(transaction === undefined ? {} : { transaction }),
+    });
+    // Responses may come in any order.
+    const found = new Map<string, Fields>();
+    const missing = new Set<string>();
+    for (const r of Array.isArray(responses) ? responses : []) {
+      if (r.found) found.set(r.found.name, r.found.fields ?? {});
+      else if (r.missing) missing.add(r.missing);
+    }
+    if (names.some((n) => !found.has(n) && !missing.has(n))) {
+      throw new FirestoreApiError(503, "batchGet", "the answer didn't cover every document");
+    }
+    return names.map((n) => found.get(n));
+  }
+
+  protected async call<T>(operation: string, body: unknown): Promise<T> {
+    const token = await this.options.getToken();
+    let response: Response;
+    try {
+      response = await this.fetch(`${BASE}/${this.database}/documents:${operation}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch (error) {
+      // A network failure or timeout may or may not have reached Firestore: retried like 503, which every method is safe for.
+      throw new FirestoreApiError(503, operation, error instanceof Error ? error.message : String(error));
+    }
+    if (!response.ok) {
+      // Firestore's error names the status and a message; it holds no document content.
+      // A streamed method (batchGet) reports it as the first element of an array.
+      type ErrorBody = { error?: { status?: string; message?: string } };
+      const detail = await response.json().then(
+        (b: ErrorBody | ErrorBody[]) => {
+          const e = (Array.isArray(b) ? b[0] : b)?.error;
+          return [e?.status, e?.message?.slice(0, 200)].filter(Boolean).join(": ");
+        },
+        () => "",
+      );
+      throw new FirestoreApiError(response.status, operation, detail);
+    }
+    return (await response.json()) as T;
+  }
+}
+
+/**
  * The processing state (spec: Repeated and overlapping notifications) in
  * Firestore, shared by every instance and kept across restarts. Each account
  * has a document holding its history cursor, and each message a document in
@@ -61,18 +181,7 @@ type Outcome<T> = { writes: Write[]; result: T };
  * `expireAt` time for Firestore's TTL policy (set up by
  * infra/Setup-GoogleCloud.ps1).
  */
-export class FirestoreProcessingStateStore implements ProcessingStateStore {
-  private readonly database: string;
-  private readonly fetch: typeof fetch;
-  private readonly now: () => number;
-  private readonly sleep: (ms: number) => Promise<void>;
-
-  constructor(private readonly options: FirestoreProcessingStateStoreOptions) {
-    this.database = `projects/${options.projectId}/databases/${options.databaseId ?? "(default)"}`;
-    this.fetch = options.fetch ?? fetch;
-    this.now = options.now ?? Date.now;
-    this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
-  }
+export class FirestoreProcessingStateStore extends FirestoreDocuments implements ProcessingStateStore {
 
   async getCursor(account: string): Promise<string | undefined> {
     const name = this.accountDoc(account);
@@ -123,108 +232,67 @@ export class FirestoreProcessingStateStore implements ProcessingStateStore {
     });
   }
 
-  async releaseMessage(account: string, messageId: string, token: string): Promise<void> {
-    const name = this.messageDoc(account, messageId);
-    await this.transaction([name], ([doc]) => ({ writes: holds(doc, token) ? [{ delete: name }] : [], result: undefined }));
-  }
-
-  private accountDoc(account: string): string {
-    // Gmail addresses are case-insensitive: one mailbox, one cursor.
-    return `${this.database}/documents/${ACCOUNTS_COLLECTION}/${documentId(account.toLowerCase())}`;
-  }
-
   private messageDoc(account: string, messageId: string): string {
     return `${this.accountDoc(account)}/${MESSAGES_COLLECTION}/${documentId(messageId)}`;
   }
 
-  /**
-   * Reads `names` in a transaction, lets `decide` choose the writes, and
-   * commits them, or rolls back when there are none. A commit that loses a
-   * race (409 ABORTED) runs the whole transaction again on fresh reads.
-   */
-  private async transaction<T>(names: string[], decide: (docs: (Fields | undefined)[]) => Outcome<T>): Promise<T> {
-    let previous: string | undefined;
-    for (let attempt = 1; ; attempt++) {
-      let transaction: string | undefined;
-      try {
-        // A retry names the transaction it replaces, which Firestore uses to keep it fair under contention.
-        const options = previous === undefined ? {} : { options: { readWrite: { retryTransaction: previous } } };
-        ({ transaction } = await this.call<{ transaction: string }>("beginTransaction", options));
-        const docs = await this.batchGet(names, transaction);
-        const { writes, result } = decide(docs);
-        if (writes.length === 0) {
-          await this.rollback(transaction);
-          return result;
-        }
-        await this.call("commit", { writes, transaction });
-        return result;
-      } catch (error) {
-        // Release the failed attempt's read locks, or they would hold up the retry until they idle out.
-        if (transaction !== undefined) await this.rollback(transaction);
-        if (!(error instanceof FirestoreApiError) || !RETRY_STATUSES.has(error.status) || attempt >= MAX_ATTEMPTS) throw error;
-        previous = transaction ?? previous;
-        await this.sleep(Math.min(100 * 2 ** (attempt - 1), 2_000) * (0.5 + Math.random() / 2));
-      }
-    }
+  async releaseMessage(account: string, messageId: string, token: string): Promise<void> {
+    const name = this.messageDoc(account, messageId);
+    await this.transaction([name], ([doc]) => ({ writes: holds(doc, token) ? [{ delete: name }] : [], result: undefined }));
+  }
+}
+
+/**
+ * The changes awaiting or past confirmation (spec: Preview and confirm), in
+ * Firestore so every instance sees the same change and it survives restarts.
+ * Each change is one document under its account, holding the change as JSON
+ * (only Sifter reads it) and, while it is pending, an `expireAt` time for the
+ * TTL policy. `replace` checks the version and guard and writes in one
+ * transaction, so two writers can't both win.
+ */
+export class FirestoreChangeStore extends FirestoreDocuments implements ChangeStore {
+  async get(account: string, id: string): Promise<Change | undefined> {
+    const [doc] = await this.batchGet([this.changeDoc(account, id)]);
+    return readChange(doc);
   }
 
-  /** Best effort: a failed rollback only means the locks expire on their own. */
-  private async rollback(transaction: string): Promise<void> {
-    await this.call("rollback", { transaction }).catch(() => undefined);
-  }
-
-  /**
-   * Reads documents, in a transaction when given one. Every name must come
-   * back as found or missing: an incomplete answer is an error (retried), never
-   * taken to mean a document is absent, which could overwrite a done mark.
-   */
-  private async batchGet(names: string[], transaction?: string): Promise<(Fields | undefined)[]> {
-    const responses = await this.call<{ found?: { name: string; fields?: Fields }; missing?: string }[]>("batchGet", {
-      documents: names,
-      ...(transaction === undefined ? {} : { transaction }),
+  async createIfAbsent(change: Change): Promise<Change> {
+    const name = this.changeDoc(change.account, change.id);
+    return this.transaction([name], ([doc]) => {
+      const stored = readChange(doc);
+      if (stored) return { writes: [], result: stored };
+      return { writes: [{ update: { name, fields: changeFields(change) } }], result: structuredClone(change) };
     });
-    // Responses may come in any order.
-    const found = new Map<string, Fields>();
-    const missing = new Set<string>();
-    for (const r of Array.isArray(responses) ? responses : []) {
-      if (r.found) found.set(r.found.name, r.found.fields ?? {});
-      else if (r.missing) missing.add(r.missing);
-    }
-    if (names.some((n) => !found.has(n) && !missing.has(n))) {
-      throw new FirestoreApiError(503, "batchGet", "the answer didn't cover every document");
-    }
-    return names.map((n) => found.get(n));
   }
 
-  private async call<T>(operation: string, body: unknown): Promise<T> {
-    const token = await this.options.getToken();
-    let response: Response;
-    try {
-      response = await this.fetch(`${BASE}/${this.database}/documents:${operation}`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-    } catch (error) {
-      // A network failure or timeout may or may not have reached Firestore: retried like 503, which every method is safe for.
-      throw new FirestoreApiError(503, operation, error instanceof Error ? error.message : String(error));
-    }
-    if (!response.ok) {
-      // Firestore's error names the status and a message; it holds no document content.
-      // A streamed method (batchGet) reports it as the first element of an array.
-      type ErrorBody = { error?: { status?: string; message?: string } };
-      const detail = await response.json().then(
-        (b: ErrorBody | ErrorBody[]) => {
-          const e = (Array.isArray(b) ? b[0] : b)?.error;
-          return [e?.status, e?.message?.slice(0, 200)].filter(Boolean).join(": ");
-        },
-        () => "",
-      );
-      throw new FirestoreApiError(response.status, operation, detail);
-    }
-    return (await response.json()) as T;
+  async replace(change: Change, expectedVersion: number, guard?: (stored: Change) => boolean): Promise<void> {
+    const name = this.changeDoc(change.account, change.id);
+    const ok = await this.transaction([name], ([doc]) => {
+      const stored = readChange(doc);
+      if (!stored || stored.version !== expectedVersion || (guard && !guard(stored))) return { writes: [], result: false };
+      return { writes: [{ update: { name, fields: changeFields(change) } }], result: true };
+    });
+    if (!ok) throw new ChangeConflictError(change.id);
   }
+
+  private changeDoc(account: string, id: string): string {
+    return `${this.accountDoc(account)}/${CHANGES_COLLECTION}/${documentId(id)}`;
+  }
+}
+
+function changeFields(change: Change): Fields {
+  const fields: Fields = { json: { stringValue: JSON.stringify(change) } };
+  // A pending change no one confirms is forgotten well after it expires; a
+  // settled one stays, because "undo" reads it.
+  if (change.status === "pending") {
+    fields.expireAt = { timestampValue: new Date(change.expiresAt + PROCESSED_RETENTION_MS).toISOString() };
+  }
+  return fields;
+}
+
+function readChange(doc: Fields | undefined): Change | undefined {
+  const json = doc?.json?.stringValue;
+  return json === undefined ? undefined : (JSON.parse(json) as Change);
 }
 
 function holds(doc: Fields | undefined, token: string): boolean {
