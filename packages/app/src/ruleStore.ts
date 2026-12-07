@@ -1,4 +1,4 @@
-import type { Actions, Criteria, Group, Rule } from "@sifter/core";
+import type { Actions, Criteria, ExistingFilter, Group, Rule } from "@sifter/core";
 
 /** A rule as Sifter keeps it: the rule plus the Gmail filters it produced. */
 export interface StoredRule extends Rule {
@@ -31,6 +31,13 @@ export interface LogEntry {
   filterIds: string[];
 }
 
+/** An existing filter Sifter leaves alone, and why (spec: Importing and consolidating existing filters, step 6). */
+export interface UnmanagedFilter {
+  filterId: string;
+  reason: string;
+  filter: ExistingFilter;
+}
+
 /** Rules, groups and the log, per account. A Google Sheet per account in production (`@sifter/sheets`). */
 export interface RuleStore {
   getRule(account: string, id: string): Promise<StoredRule | undefined>;
@@ -47,12 +54,25 @@ export interface RuleStore {
   logChange(account: string, entry: LogEntry): Promise<void>;
   /** The log, oldest first. */
   readLog(account: string): Promise<LogEntry[]>;
+  /** Records a filter Sifter leaves alone; recording the same filter again replaces it. */
+  putUnmanaged(account: string, entry: UnmanagedFilter): Promise<void>;
+  /** Every filter Sifter leaves alone. */
+  listUnmanaged(account: string): Promise<UnmanagedFilter[]>;
 }
 
 export class InMemoryRuleStore implements RuleStore {
   private readonly rules = new Map<string, StoredRule>();
   private readonly groups = new Map<string, StoredGroup>();
   private readonly log = new Map<string, LogEntry[]>();
+  private readonly unmanaged = new Map<string, UnmanagedFilter>();
+
+  async putUnmanaged(account: string, entry: UnmanagedFilter): Promise<void> {
+    this.unmanaged.set(key(account, entry.filterId), structuredClone(entry));
+  }
+
+  async listUnmanaged(account: string): Promise<UnmanagedFilter[]> {
+    return [...this.unmanaged.entries()].filter(([k]) => k.startsWith(key(account, ""))).map(([, u]) => structuredClone(u));
+  }
 
   async logChange(account: string, entry: LogEntry): Promise<void> {
     const entries = this.log.get(account.toLowerCase()) ?? [];

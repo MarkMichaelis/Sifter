@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { Actions, Criteria, Enforcement, GroupMember } from "@sifter/core";
-import type { LogEntry, RuleStore, StoredGroup, StoredRule } from "@sifter/app";
+import type { LogEntry, RuleStore, StoredGroup, StoredRule, UnmanagedFilter } from "@sifter/app";
 import type { TokenSource } from "@sifter/gmail";
 
 const BASE = "https://sheets.googleapis.com/v4/spreadsheets";
@@ -19,6 +19,7 @@ export const SHEET_TABS = {
   Rules: ["ID", "Name", "Enforcement", "Group", "Criteria", "Actions", "Filter IDs", "Adopted filter IDs", "Change ID"],
   Groups: ["Name", "Actions", "Members", "Filter IDs", "Adopted filter IDs", "Stale filter IDs"],
   Log: ["Change ID", "Action", "Time", "Rule ID", "Name", "Group", "Criteria", "Actions", "Filter IDs"],
+  Unmanaged: ["Filter ID", "Reason", "Filter"],
 } as const;
 type Tab = keyof typeof SHEET_TABS;
 
@@ -170,6 +171,14 @@ export class SheetsRuleStore implements RuleStore {
       .map(({ values, row }) => parseRow("Log", row, values, logFromRow));
   }
 
+  async putUnmanaged(account: string, entry: UnmanagedFilter): Promise<void> {
+    await this.upsert(account, "Unmanaged", (key) => key === entry.filterId, [entry.filterId, entry.reason, JSON.stringify(entry.filter)]);
+  }
+
+  async listUnmanaged(account: string): Promise<UnmanagedFilter[]> {
+    return this.parseAll(account, "Unmanaged", unmanagedFromRow);
+  }
+
   private spreadsheet(account: string): string {
     const id = this.options.spreadsheetFor(account);
     if (!id) throw new Error(`There is no rule spreadsheet configured for ${account}.`);
@@ -252,6 +261,27 @@ function groupFromRow(r: string[]): StoredGroup {
     adoptedFilterIds: ids(r[4]),
     staleFilterIds: ids(r[5]),
   });
+}
+
+/** The filter is kept as read, for the person to see; only its shape is checked, as Sifter never acts on it. */
+const UnmanagedRow = z
+  .object({
+    filterId: z.string().min(1),
+    reason: z.string(),
+    filter: z
+      .object({
+        id: z.string().min(1),
+        criteria: z.record(z.string(), z.unknown()),
+        addLabels: z.array(z.object({ id: z.string(), name: z.string().optional() }).strict()),
+        removeLabels: z.array(z.object({ id: z.string(), name: z.string().optional() }).strict()),
+        forward: z.string().optional(),
+      })
+      .strict(),
+  })
+  .strict();
+
+function unmanagedFromRow(r: string[]): UnmanagedFilter {
+  return UnmanagedRow.parse({ filterId: r[0], reason: r[1] ?? "", filter: json(r[2]) }) as UnmanagedFilter;
 }
 
 const LogRow = z

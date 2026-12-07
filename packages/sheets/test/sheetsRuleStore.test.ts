@@ -88,6 +88,16 @@ for (const [kind, make] of [
       expect((await store.getGroup(ACCOUNT, "Auto-archive"))?.members).toEqual([]);
     });
 
+    it("records unmanaged filters by filter ID, replacing one recorded again", async () => {
+      const { store } = await make();
+      const filter = { id: "f7", criteria: { from: "a@b.example" }, addLabels: [], removeLabels: [], forward: "x@y.example" };
+      expect(await store.listUnmanaged(ACCOUNT)).toEqual([]);
+      await store.putUnmanaged(ACCOUNT, { filterId: "f7", reason: "It forwards mail.", filter });
+      await store.putUnmanaged(ACCOUNT, { filterId: "f7", reason: "It forwards mail, still.", filter });
+      expect(await store.listUnmanaged(ACCOUNT)).toEqual([{ filterId: "f7", reason: "It forwards mail, still.", filter }]);
+      expect(await store.listUnmanaged("other@example.com").catch(() => [])).toEqual([]);
+    });
+
     it("logs a change once, however often it is logged", async () => {
       const { store } = await make();
       await store.logChange(ACCOUNT, entry);
