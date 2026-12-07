@@ -60,9 +60,10 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
   } catch (error) {
     if (!(error instanceof ChangeConflictError)) throw error;
     // Another attempt took the same version first: it is being applied, so this is one to retry, not a dead change.
-    const now = await deps.changes.get(ctx.account, changeId);
-    if (now?.version === expectedVersion && now.status === "applied") return now;
-    if (now?.version === expectedVersion && now.status === "applying") throw new ChangeBusyError(changeId);
+    const current = await deps.changes.get(ctx.account, changeId);
+    if (current?.version === expectedVersion && current.status === "applied") return current;
+    if (current?.version === expectedVersion && current.status === "applying") throw new ChangeBusyError(changeId);
+    if (current?.version === expectedVersion && (current.status === "undoing" || current.status === "undone")) throw new ChangeNotPendingError(changeId, `is ${current.status}`);
     throw error;
   }
   const mine = (s: Change) => s.status === "applying" && s.progress?.attemptId === attemptId;
@@ -139,8 +140,13 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
     await markThreadRead(deps.mail, change.evidenceMessageId).catch(() => undefined);
     await enforced.afterCommit();
     // Filters an earlier, rolled-back attempt made that this version doesn't use (it was revised since) would otherwise stay live.
+    // Tried once: a failure leaves it in Gmail, as a hand-made filter would be.
     const kept = new Set(enforced.result.filterIds);
-    for (const id of ownIds) if (!kept.has(id)) await deps.mail.deleteFilter(id).catch(() => undefined);
+    const leftovers = [...ownIds].filter((id) => !kept.has(id));
+    if (leftovers.length) {
+      const inUse = await filterIdsInUse(deps, ctx).catch(() => undefined);
+      for (const id of leftovers) if (inUse && !inUse.has(id)) await deps.mail.deleteFilter(id).catch(() => undefined);
+    }
     return applied;
   } catch (error) {
     if (committing) {
@@ -158,7 +164,12 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
       throw error;
     }
     const left: string[] = [];
-    for (const id of ownIds) await deps.mail.deleteFilter(id).catch(() => left.push(id));
+    // A filter of ours that another rule or group has adopted since (an earlier attempt's leftover) is theirs now.
+    const inUse = ownIds.size ? await filterIdsInUse(deps, ctx).catch(() => undefined) : new Set<string>();
+    for (const id of ownIds) {
+      if (!inUse) left.push(id);
+      else if (!inUse.has(id)) await deps.mail.deleteFilter(id).catch(() => left.push(id));
+    }
     const { progress: _held, ...rest } = change;
     const pending: Change = { ...rest, status: "pending", ...(left.length ? { progress: { createdFilterIds: left } } : {}) };
     await deps.changes.replace(pending, change.version, mine).catch(() => undefined);
@@ -318,6 +329,12 @@ export async function rebuildGroup(
  * it can't delete stay stale for the next rebuild. Only the stale list is
  * updated, on the group as it is now, so a change recorded meanwhile stands.
  */
+/** Every filter a stored rule or group names, as its own or adopted. */
+async function filterIdsInUse(deps: ApplyDependencies, ctx: CallerContext): Promise<Set<string>> {
+  const [rules, groups] = await Promise.all([deps.rules.listRules(ctx.account), deps.rules.listGroups(ctx.account)]);
+  return new Set([...rules, ...groups].flatMap((r) => [...r.filterIds, ...r.adoptedFilterIds]));
+}
+
 async function deleteStaleFilters(deps: ApplyDependencies, ctx: CallerContext, group: StoredGroup): Promise<void> {
   const deleted: string[] = [];
   for (const id of group.staleFilterIds) await deps.mail.deleteFilter(id).then(() => deleted.push(id), () => undefined);

@@ -412,6 +412,63 @@ describe("apply when something fails part way", () => {
     await expect(t.app.apply(ctx, "cmd-1", 1)).rejects.toThrow(ChangeBusyError);
   });
 
+  it("keeps a leftover filter that another rule has adopted meanwhile", async () => {
+    const t = setup();
+    const labelled = { ...receipts, actions: { addLabels: ["Receipts"] } };
+    await t.app.planRule(ctx, labelled, { changeId: "cmd-1", processInbox: true });
+    const applyActions = t.mail.applyActions.bind(t.mail);
+    const deleteFilter = t.mail.deleteFilter.bind(t.mail);
+    t.mail.applyActions = async () => {
+      throw new Error("rate limited");
+    };
+    t.mail.deleteFilter = async () => {
+      throw new Error("rate limited");
+    };
+    await expect(t.app.apply(ctx, "cmd-1", 1)).rejects.toThrow(/rate limited/);
+    const [leftover] = [...t.mail.filters.keys()];
+    t.mail.applyActions = applyActions;
+    t.mail.deleteFilter = deleteFilter;
+    // A second command asks for the identical filter, and adopts the leftover.
+    await t.app.planRule(ctx, labelled, { changeId: "cmd-2", processInbox: false });
+    expect((await t.app.apply(ctx, "cmd-2", 1)).result?.adoptedFilterIds).toEqual([leftover]);
+    await t.app.revise(ctx, "cmd-1", { ...receipts, actions: { addLabels: ["Bills"] } });
+    await t.app.apply(ctx, "cmd-1", 2);
+    expect(t.mail.filters.has(leftover!)).toBe(true);
+  });
+
+  it("returns the change when the attempt that won the race to take it has already applied it", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: false });
+    const replace = t.changes.replace.bind(t.changes);
+    let raced = false;
+    t.changes.replace = async (change, version, guard) => {
+      if (!raced) {
+        raced = true;
+        const stored = (await t.changes.get(ctx.account, "cmd-1"))!;
+        await replace({ ...stored, status: "applied", result: { filterIds: [], adoptedFilterIds: [], processed: 0 } }, 1);
+      }
+      return replace(change, version, guard);
+    };
+    expect((await t.app.apply(ctx, "cmd-1", 1)).status).toBe("applied");
+  });
+
+  it("still refuses when the change was revised just before this attempt could take it", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: false });
+    const replace = t.changes.replace.bind(t.changes);
+    let raced = false;
+    t.changes.replace = async (change, version, guard) => {
+      if (!raced) {
+        raced = true;
+        const stored = (await t.changes.get(ctx.account, "cmd-1"))!;
+        await replace({ ...stored, version: 2 }, 1);
+      }
+      return replace(change, version, guard);
+    };
+    await expect(t.app.apply(ctx, "cmd-1", 1)).rejects.toThrow(ChangeConflictError);
+    expect(t.mail.filters.size).toBe(0);
+  });
+
   it("doesn't undo an apply because marking the original thread read failed", async () => {
     const t = setup();
     await t.app.planRule(ctx, receipts, { changeId: "cmd-1", messageId: t.inbox, processInbox: false });
