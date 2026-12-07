@@ -1,8 +1,8 @@
 import { firstHeader, headersFromList, type Actions, type Criteria } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
-import { COMMAND_TAGS, SIFTER_CHANGE_HEADER, SIFTER_COMMAND_HEADER, sentByOwner, type OwnerConfig } from "./commandIntake.js";
+import { COMMAND_TAGS, SIFTER_CHANGE_HEADER, SIFTER_COMMAND_HEADER, SIFTER_KIND_HEADER, sentByOwner, type OwnerConfig } from "./commandIntake.js";
 
-/** The label the command filter puts on command mail; the push watch covers it, since commands skip the inbox. */
+/** The label the command filter puts on command mail; the push watch must cover it, since commands skip the inbox (#32). */
 export const COMMAND_LABEL = "_sift/commands";
 /** The label on a command that failed for good, left where it is with Sifter's reply giving the reason. */
 export const ERROR_LABEL = "_sift/error";
@@ -12,6 +12,7 @@ export function commandFilter(owner: OwnerConfig): { criteria: Criteria; actions
   const to = owner.addresses.flatMap((address) => {
     const lower = address.trim().toLowerCase();
     const at = lower.lastIndexOf("@");
+    if (at <= 0) throw new Error(`Not an email address: ${address}`);
     return COMMAND_TAGS.map((tag) => `${lower.slice(0, at)}+${tag}${lower.slice(at)}`);
   });
   return { criteria: { to }, actions: { addLabels: [COMMAND_LABEL], skipInbox: true, markRead: true } };
@@ -41,6 +42,3 @@ export async function cleanUpAfterApply(mail: MailProvider, owner: OwnerConfig, 
   ].filter((id) => !thread.find((m) => m.id === id)?.labelIds.includes("TRASH"));
   if (ids.length) await mail.trash(ids);
 }
-
-/** On every Sifter reply: what kind of answer it is, so a repeat knows what followed it. */
-export const SIFTER_KIND_HEADER = "X-Sifter-Kind";
