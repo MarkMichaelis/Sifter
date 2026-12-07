@@ -1157,6 +1157,32 @@ describe("respondToCommand", () => {
     expect(t.applied).toEqual([]);
   });
 
+  it("previews a confirmed removal when the groups can't be read for a lasting reason, and retries otherwise (#56)", async () => {
+    class SheetsApiError extends Error {
+      override name = "SheetsApiError";
+      constructor(readonly status: number) {
+        super(`Sheets values.get failed (${status}).`);
+      }
+    }
+    const member = { kind: "address" as const, value: "billing@acme.example" };
+    const leave = { intent: "remove_from_group", group: "Auto-archive", member } as Interpretation;
+    for (const [error, expected] of [[new SheetsApiError(403), "previewed"], [new SheetsApiError(503), "retried"]] as const) {
+      const t = setup([leave]);
+      await t.rules.putGroup(ctx.account, { name: "Auto-archive", actions: { skipInbox: true }, members: [member], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] });
+      t.app.listGroups = async () => {
+        throw error;
+      };
+      const id = t.command("Take billing@acme.example out of Auto-archive. Confirm.", { headers: { "In-Reply-To": "", Subject: "Sifter" } });
+      if (expected === "previewed") {
+        expect((await t.run(id)).kind).toBe("previewed");
+        expect(t.mail.sent.at(-1)?.text).toMatch(/couldn't read your groups/);
+        expect(t.applied).toEqual([]);
+      } else {
+        await expect(t.run(id)).rejects.toThrow(/503/);
+      }
+    }
+  });
+
   it("reads an answer to a question about a pending change with the revise command and the question, and still revises", async () => {
     const revised: Interpretation = { intent: "revise", rule: { ...createRule.rule, actions: { addLabels: ["Bills"] } } } as Interpretation;
     const t = setup([createRule, { intent: "unclear", question: "Which label instead?" }, revised]);
