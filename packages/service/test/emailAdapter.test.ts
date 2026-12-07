@@ -489,6 +489,33 @@ describe("respondToCommand", () => {
     expect((await t.rules.getGroup(ctx.account, "Auto-archive"))?.members).toEqual([member]);
   });
 
+  it("takes a sender out at once on confirm only when your own words name the sender and the group", async () => {
+    const member = { kind: "address" as const, value: "billing@acme.example" };
+    const other = { kind: "address" as const, value: "deals@shop.example" };
+    const t = setup([
+      { intent: "remove_from_group", group: "Auto-archive", member: other },
+      { intent: "remove_from_group", group: "Auto-archive", member },
+    ]);
+    await t.rules.putGroup(ctx.account, { name: "Auto-archive", actions: { skipInbox: true }, members: [member, other], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] });
+    const fresh = (text: string) => t.command(text, { headers: { "In-Reply-To": "", Subject: "Sifter" } });
+
+    expect((await t.run(fresh("Take this one out of Auto-archive. Confirm."))).kind).toBe("previewed");
+    expect(t.mail.sent.at(-1)?.text).toMatch(/didn't name the sender and the group/);
+    expect((await t.rules.getGroup(ctx.account, "Auto-archive"))?.members).toHaveLength(2);
+
+    expect((await t.run(fresh("Take billing@acme.example out of Auto-archive. Confirm."))).kind).toBe("applied");
+    expect((await t.rules.getGroup(ctx.account, "Auto-archive"))?.members).toEqual([other]);
+  });
+
+  it("answers anything but yes to a removal preview without asking the AI", async () => {
+    const member = { kind: "address" as const, value: "billing@acme.example" };
+    const t = setup([{ intent: "remove_from_group", group: "Auto-archive", member }]);
+    await t.rules.putGroup(ctx.account, { name: "Auto-archive", actions: { skipInbox: true }, members: [member], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] });
+    const preview = sentIdOf(await t.run(t.command("Take billing@acme.example out of Auto-archive.")));
+    expect((await t.run(t.command("and the other one too", { inReplyTo: await t.messageIdOf(preview) }))).kind).toBe("not-available");
+    expect(t.mail.sent.at(-1)?.text).toMatch(/Reply "yes" to take billing@acme\.example out of "Auto-archive"/);
+  });
+
   it("explains how to start a group when a sender is added to one that doesn't exist", async () => {
     const t = setup([{ intent: "add_to_group", group: "Newsletters", member: { kind: "address", value: "a@b.example" } }]);
     expect((await t.run(t.command("Add a@b.example to Newsletters."))).kind).toBe("refused");

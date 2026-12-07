@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { APPLY_LEASE_MS, applyChange, enforce, sameActions, type ApplyDependencies } from "./apply.js";
 import { removalEntry, removeRule } from "./remove.js";
-import { restoreMember } from "./members.js";
+import { restoreMember, stillAsRemoved } from "./members.js";
 import { ChangeBusyError, ChangeNotAppliedError, PlanError, type CallerContext, type Change, type PlannedFilter } from "./types.js";
 
 /**
@@ -28,6 +28,9 @@ export async function undoChange(deps: ApplyDependencies, ctx: CallerContext, ch
     if (group && !sameActions(group.actions, stored.rule.actions)) {
       throw new PlanError(`The group "${group.name}" does something else now than when the rule was deleted, so it can't be brought back as it was. Send a new command to create it.`);
     }
+  }
+  if (stored.kind === "remove_member" && stored.status === "applied" && !(await stillAsRemoved(deps, ctx, stored.member!, stored.result?.affectedRules ?? []))) {
+    throw new PlanError(`A rule that named ${stored.member!.value} has changed since it was taken out of "${stored.rule.group}", so it can't be put back as it was. Send a new command to add it to the group again.`);
   }
   const taken = stored;
 

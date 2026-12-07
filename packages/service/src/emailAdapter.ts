@@ -134,6 +134,11 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
     // A delete is only confirmed or left; anything to change goes in a new command.
     return reply(deps, command, "not-available", 'Reply "yes" to delete the rule, or send a new command for anything else. Nothing was changed.', change.id);
   }
+  if (change.kind === "remove_member" && change.status === "pending") {
+    // So is a removal.
+    const what = `${clean(change.member!.value, 120)} out of "${clean(change.rule.group!, 80)}"`;
+    return reply(deps, command, "not-available", `Reply "yes" to take ${what}, or send a new command for anything else. Nothing was changed.`, change.id);
+  }
   if (change.status !== "pending") {
     return reply(deps, command, "not-pending", 'That rule was already applied, so it can\'t be revised here. Send a new command to change it, or reply just "undo" to reverse it.');
   }
@@ -412,8 +417,20 @@ async function planJoin(deps: EmailAdapterDeps, ctx: CallerContext, command: Com
 }
 
 /** Taking a sender out of a group. */
-function planLeave(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, groupName: string, member: GroupMember): Promise<CommandOutcome> {
-  return planAndAnswer(deps, ctx, command, () => deps.app.planRemoveMember(ctx, groupName, member, { changeId: command.messageId }));
+async function planLeave(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, groupName: string, member: GroupMember): Promise<CommandOutcome> {
+  let change: Change;
+  try {
+    change = await deps.app.planRemoveMember(ctx, groupName, member, { changeId: command.messageId });
+  } catch (error) {
+    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300));
+    throw error;
+  }
+  if (!command.options.applyWithoutPreview) return preview(deps, command, change);
+  // A removal can delete rules, so, as for a delete, confirm skips the preview only when
+  // your own words name the sender and the group (decision 36).
+  const sender = change.member!.value.replace(/^@/, "");
+  if (namesInText(command.text, sender) && namesInText(command.text, change.rule.group!)) return applyAndConfirm(deps, ctx, command, change);
+  return preview(deps, command, change, "Your command didn't name the sender and the group exactly, so nothing was changed yet. Here is the preview.");
 }
 
 /** Plans a change and previews it, or applies it at once on a standalone confirm; a refusal is answered. */
