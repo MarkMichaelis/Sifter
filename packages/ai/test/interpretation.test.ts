@@ -3,6 +3,11 @@ import { Actions, Criteria, GmailCategory, GroupMember, LinkedContent } from "@s
 import { AiOutputError, INTENTS, INTERPRETATION_JSON_SCHEMA, parseInterpretation } from "../src/interpretation.js";
 
 describe("parseInterpretation", () => {
+  it("drops empty strings the model sends for optional fields, so a plain list or undo still reads (#56)", () => {
+    expect(parseInterpretation({ intent: "list", target: "", group: "" })).toEqual({ intent: "list" });
+    expect(parseInterpretation({ intent: "undo", target: "  " }).intent).toBe("undo");
+  });
+
   it("accepts a create with a rule core's schemas allow", () => {
     const result = parseInterpretation({
       intent: "create",

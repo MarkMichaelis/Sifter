@@ -127,7 +127,7 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
     });
   } catch (error) {
     if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300));
-    throw error;
+    return failedToPlan(deps, command, error);
   }
   if (planned.options.applyWithoutPreview) return applyAndConfirm(deps, ctx, command, change);
   return preview(deps, command, change);
@@ -193,10 +193,15 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
     return preview(deps, command, await deps.app.revise(ctx, change.id, interpretation.rule));
   } catch (error) {
     if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300), change.id);
-    if (error instanceof ChangeNotPendingError) {
+    if (error instanceof ChangeConflictError) {
+      // An apply (or another revise) took the change meanwhile: answer from where it is now.
+      const current = await deps.app.getChange(ctx, change.id);
+      if (current?.status === "pending") return preview(deps, command, current, "The rule changed while your reply was read, so your reply wasn't used. Here is the current preview; reply again to change it.");
+    }
+    if (error instanceof ChangeNotPendingError || error instanceof ChangeConflictError) {
       return reply(deps, command, "not-pending", "That preview is no longer pending. Send the command again for a new preview.");
     }
-    throw error;
+    return failedToPlan(deps, command, error, change.id);
   }
 }
 
@@ -210,8 +215,12 @@ async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comma
   try {
     applied = await deps.app.apply(ctx, change.id, change.version);
   } catch (error) {
-    // Errors meant for the person are answered, so a retry doesn't fail the same way forever.
-    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300), change.id);
+    // Errors meant for the person are answered, so a retry doesn't fail the same way forever; a change left
+    // applying must be finished by a retry (decision 26), so a refusal is not answered while it is.
+    if (error instanceof PlanError) {
+      if ((await deps.app.getChange(ctx, change.id))?.status === "applying") throw error;
+      return reply(deps, command, "refused", clean(error.message, 300), change.id);
+    }
     if (error instanceof ChangeNotPendingError || error instanceof ChangeConflictError) {
       return reply(deps, command, "not-pending", "That change can't be applied any more (it expired or changed). Send the command again for a new preview.", change.id);
     }
@@ -280,10 +289,28 @@ function isSilent(command: Command): boolean {
   return command.options.applyWithoutPreview && !command.repliedTo?.isSifterReply;
 }
 
-/** A failure that will fail the same way again, so it is recorded rather than retried. */
+/**
+ * A Gmail or Sheets failure that will fail the same way again, so it is answered rather than retried. Anything else,
+ * even with a status, is retried. A 403 is a lasting refusal (a Sheet not shared, a missing scope) unless Gmail says
+ * it is a rate limit; Sheets rate limits are 429.
+ */
 function isPermanent(error: unknown): boolean {
-  const status = (error as { status?: unknown })?.status;
-  return typeof status === "number" && [400, 404, 413, 422].includes(status);
+  const lasting = [400, 403, 404, 413, 422];
+  if (error instanceof GmailApiError) return lasting.includes(error.status) && !error.rateLimited;
+  // Checked by name, since the service doesn't depend on the Sheets package.
+  if (error instanceof Error && error.name === "SheetsApiError") {
+    const status = (error as { status?: unknown }).status;
+    return typeof status === "number" && lasting.includes(status);
+  }
+  return false;
+}
+
+/** Answers a lasting failure while planning, as applying does; anything else is thrown for a retry. */
+async function failedToPlan(deps: EmailAdapterDeps, command: Command, error: unknown, changeId?: string): Promise<CommandOutcome> {
+  if (!isPermanent(error)) throw error;
+  await deps.mail.applyActions([command.messageId], { addLabels: [ERROR_LABEL] });
+  const reason = clean(error instanceof Error ? error.message : String(error), 300);
+  return reply(deps, command, "failed", `Sifter couldn't plan this change, so nothing was changed: ${reason}`, changeId);
 }
 
 /**
@@ -466,7 +493,7 @@ async function planDelete(deps: EmailAdapterDeps, ctx: CallerContext, command: C
     change = await deps.app.planDelete(ctx, matches[0]!.id, { changeId: command.messageId });
   } catch (error) {
     if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300));
-    throw error;
+    return failedToPlan(deps, command, error);
   }
   // Confirm skips the preview only when your own words name this rule, as whole words, and no other rule (decision 34).
   if (!command.options.applyWithoutPreview) return preview(deps, command, change);
@@ -500,7 +527,7 @@ async function planLeave(deps: EmailAdapterDeps, ctx: CallerContext, command: Co
     change = await deps.app.planRemoveMember(ctx, groupName, member, { changeId: command.messageId });
   } catch (error) {
     if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300));
-    throw error;
+    return failedToPlan(deps, command, error);
   }
   if (!command.options.applyWithoutPreview) return preview(deps, command, change);
   // A removal can delete rules, so, as for a delete, confirm skips the preview only when
@@ -519,7 +546,7 @@ async function planAndAnswer(deps: EmailAdapterDeps, ctx: CallerContext, command
     change = await plan();
   } catch (error) {
     if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300));
-    throw error;
+    return failedToPlan(deps, command, error);
   }
   if (command.options.applyWithoutPreview) return applyAndConfirm(deps, ctx, command, change);
   return preview(deps, command, change);
