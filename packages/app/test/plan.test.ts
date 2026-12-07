@@ -540,6 +540,11 @@ describe("rule validation without false refusals", () => {
       "acme\ufe0f\u00d3R\ufe0ffamily",
       "acme\ufe0fOR\ufe0ffamily",
       "acme OR fami\u0142y",
+      "fam\u20e3ily",
+      "acme O\u20e3R family",
+      "acm\uff45\u034f\uff2f\uff32\u034f\uff46a\uff4d\u180b\uff49ly",
+      "acm\u00e9\u034f\uff2f\uff32\u034f\uff46a\uff4d\u17b4\uff49ly",
+      "acme OR \u0192amily",
     ]) {
       expect(rule({ from: ["family@example.com"], hasWords }, groupCtx), JSON.stringify(hasWords)).toThrow(PlanError);
       expect(rule({ from: ["family@example.com"], subjectWords: hasWords }, groupCtx), `subject ${JSON.stringify(hasWords)}`).toThrow(PlanError);
@@ -548,6 +553,8 @@ describe("rule validation without false refusals", () => {
       expect(rule({ listId: ["news.acme.example"], hasWords }, groupCtx), JSON.stringify(hasWords)).toThrow(PlanError);
     }
     // Folding applies to negation, file names, header values and the newsletter-header word too.
+    expect(rule({ listId: ["news.acme.example"], hasWords: "user\u20e3@example.com" }, groupCtx)).toThrow(/your own address/);
+    expect(rule({ listId: ["news.acme.example"], hasWords: "from\u20e3:boss" })).toThrow(/search operator/);
     expect(rule({ listId: ["news.acme.example"], hasWords: "sale \uff0dspam" })).toThrow(/exclude/);
     expect(rule({ listId: ["news.acme.example"], hasWords: "sale \uff2e\uff2f\uff34 spam" })).toThrow(/exclude/);
     expect(rule({ listId: ["news.acme.example"], filename: "a\uff0cb" })).toThrow(/comma/);
@@ -557,7 +564,7 @@ describe("rule validation without false refusals", () => {
     expect(rule({ listId: ["news.acme.example"], hasWords: "\uff46\uff52\uff4f\uff4d\uff1aboss" })).toThrow(/search operator/);
     expect(rule({ listId: ["news.acme.example"], hasWords: "\uff55\uff53\uff45\uff52@example.com" })).toThrow(/your own address/);
     // Ordinary text in other scripts, and joined emoji, still narrow.
-    for (const hasWords of ["\u65b0\u7740\u60c5\u5831", "Family \u{1F468}\u200D\u{1F469} news", "caf\u00e9 deals", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 news", "\u2764\ufe0f deals", "1\ufe0f\u20e3 deals", "\u0130stanbul haberleri", "#\ufe0f\u20e3 news", "\u00a9\ufe0f Acme", "na\u00efve Zo\u00eb", "\uff21\uff43\uff4d\uff45 news"]) {
+    for (const hasWords of ["\u65b0\u7740\u60c5\u5831", "Family \u{1F468}\u200D\u{1F469} news", "caf\u00e9 deals", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 news", "\u2764\ufe0f deals", "1\ufe0f\u20e3 deals", "\u0130stanbul haberleri", "#\ufe0f\u20e3 news", "\u00a9\ufe0f Acme", "na\u00efve Zo\u00eb", "\uff21\uff43\uff4d\uff45 news", "\u2708\ufe0fTravel deals", "Sale\u2764\ufe0fnow", "Acme\u2122\ufe0f news", "\u2139\ufe0f Info update", "\u{1F6CD}\ufe0f50% off"]) {
       expect(rule({ from: ["family@example.com"], hasWords }, groupCtx)(), hasWords).toBeTruthy();
     }
   });

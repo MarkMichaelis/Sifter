@@ -87,7 +87,11 @@ const CONTROL = /[\p{Cc}\p{Zl}\p{Zp}\u00ad\u115f\u1160\u200b\u200e\u200f\u202a-\
 const INVISIBLE = "[\\p{Default_Ignorable_Code_Point}\\p{Cf}]";
 const INVISIBLE_BY_LATIN = new RegExp(`[A-Za-z0-9]${INVISIBLE}|${INVISIBLE}[A-Za-z0-9]`, "u");
 /** Letters NFKD doesn't take apart, which a search may still read as plain ones. */
-const LATIN_LOOKALIKES: Record<string, string> = { "\u0131": "i", "\u0142": "l", "\u0141": "L", "\u00f8": "o", "\u00d8": "O", "\u0111": "d", "\u0110": "D", "\u0127": "h", "\u0126": "H", "\u017f": "s" };
+const LATIN_LOOKALIKES: Record<string, string> = {
+  "\u0131": "i", "\u0142": "l", "\u0141": "L", "\u00f8": "o", "\u00d8": "O", "\u0111": "d", "\u0110": "D", "\u0127": "h", "\u0126": "H", "\u017f": "s",
+  "\u0167": "t", "\u0166": "T", "\u019a": "l", "\u0192": "f", "\u0268": "i", "\u0180": "b",
+};
+const LOOKALIKE = new RegExp(`[${Object.keys(LATIN_LOOKALIKES).join("")}]`, "gu");
 const OPERATOR_HINT = 'put a phrase with a colon in double quotes, or use the rule\'s own fields';
 /** Quoted phrases, kept as an empty `""` so what surrounds them (a minus, a colon) is still seen. */
 const blankQuotes = (text: string) => text.replace(/"[^"]*"/g, '""');
@@ -117,9 +121,9 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
   for (const field of ["subjectWords", "hasWords", "doesNotHave"] as const) {
     const text = criteria[field];
     if (!text) continue;
-    // A keycap emoji (1, a variation selector, the keycap mark) is the one invisible character a digit may touch.
-    const keycapsOut = (t: string) => t.replace(/[0-9#*]\ufe0f?\u20e3/gu, " ");
-    if (CONTROL.test(text) || INVISIBLE_BY_LATIN.test(keycapsOut(text)) || INVISIBLE_BY_LATIN.test(keycapsOut(skeleton(text)))) {
+    // An emoji's variation selector, and a keycap (a digit, a variation selector, the keycap mark), may touch a letter or digit.
+    const emojiOut = text.replace(/[0-9#*]\ufe0f?\u20e3|\p{Extended_Pictographic}[\ufe0e\ufe0f]/gu, " ");
+    if (CONTROL.test(text) || INVISIBLE_BY_LATIN.test(emojiOut) || INVISIBLE_BY_LATIN.test(skeleton(emojiOut, { keepInvisible: true }))) {
       throw new PlanError(`The ${field} words must be on one line, without control or invisible characters (such as a soft hyphen or a zero-width space).`);
     }
     // Checked as written and as Gmail might fold it, so a look-alike or invisible character can't hide an operator or your address.
@@ -364,14 +368,16 @@ function foldings(text: string): string[] {
 /**
  * Look-alikes folded to plain letters: compatibility forms (fullwidth),
  * accents and other marks dropped, and letters such as the dotless i read
- * as plain ones. Variation selectors and the keycap mark are kept, so an
- * invisible character beside a folded letter can still be seen.
+ * as plain ones. With `keepInvisible`, marks that are invisible characters
+ * (a variation selector, a grapheme joiner) are kept, so one beside a
+ * folded letter can still be seen.
  */
-function skeleton(text: string): string {
+function skeleton(text: string, options: { keepInvisible?: boolean } = {}): string {
+  const marks = options.keepInvisible ? /(?!\p{Default_Ignorable_Code_Point})\p{M}/gu : /\p{M}/gu;
   return text
     .normalize("NFKD")
-    .replace(/(?![\ufe00-\ufe0f\u{e0100}-\u{e01ef}\u20e3])\p{M}/gu, "")
-    .replace(/[\u0131\u0141\u0142\u00d8\u00f8\u0110\u0111\u0126\u0127\u017f]/g, (c) => LATIN_LOOKALIKES[c] ?? c)
+    .replace(marks, "")
+    .replace(LOOKALIKE, (c) => LATIN_LOOKALIKES[c] ?? c)
     .normalize("NFKC");
 }
 
