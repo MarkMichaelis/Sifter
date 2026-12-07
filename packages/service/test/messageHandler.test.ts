@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { GmailApiError } from "@sifter/gmail";
 import { createMessageHandler } from "../src/messageHandler.js";
 
 describe("handling one new message", () => {
@@ -35,7 +36,10 @@ describe("handling one new message", () => {
 
   it("retries Gmail's 403 rate limit and a network failure, but not a programming error", async () => {
     const handler = (error: unknown) => createMessageHandler(async () => {}, async () => { throw error; })("user@example.com", "m1", new AbortController().signal);
-    await expect(handler(Object.assign(new Error("Gmail messages.modify failed (403): userRateLimitExceeded."), { status: 403 }))).rejects.toThrow();
+    await expect(handler(new GmailApiError(403, "messages.modify", "Quota exceeded for quota metric", true))).rejects.toThrow();
+    // Several rules failed: retried when any of them may pass.
+    await expect(handler(new AggregateError([new Error("bad row"), Object.assign(new Error("busy"), { status: 429 })]))).rejects.toThrow();
+    await expect(handler(new AggregateError([new Error("bad row"), new Error("worse row")]))).resolves.toBeUndefined();
     await expect(handler(new TypeError("fetch failed"))).rejects.toThrow();
     await expect(handler(new TypeError("Cannot read properties of undefined (reading 'id')"))).resolves.toBeUndefined();
     await expect(handler(Object.assign(new Error("Forbidden"), { status: 403 }))).resolves.toBeUndefined();

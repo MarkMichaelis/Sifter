@@ -44,6 +44,12 @@ describe("matching a message's headers", () => {
     // Delivered-To only, as Gmail's deliveredto: search reads it; a sender can write X-Original-To.
     const forged = headers({ From: "a@b.example", "Delivered-To": "me@example.com", "X-Original-To": "alias@example.com" });
     expect(matchesHeaders({ deliveredTo: ["alias@example.com"] }, forged)).toBe(false);
+    // Only the topmost Delivered-To, the one Gmail adds; a sender can write more below it.
+    const below = headersFromList([
+      { name: "Delivered-To", value: "me@example.com" },
+      { name: "Delivered-To", value: "alias@example.com" },
+    ]);
+    expect(matchesHeaders({ deliveredTo: ["alias@example.com"] }, below)).toBe(false);
     expect(match({ cc: ["family@example.org"] })).toBe(false);
     expect(match({ listId: ["family.example.org"] })).toBe(true);
     expect(match({ listId: ["example.org"] })).toBe(false);

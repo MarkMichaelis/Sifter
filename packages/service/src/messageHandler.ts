@@ -21,20 +21,25 @@ export function createMessageHandler(
       await enforceRules(account, messageId);
     } catch (error) {
       if (passing(error)) throw error;
-      log("ERROR", "Sifter's own rules failed on a message; it was left as it is.", { account, messageId, error: String(error) });
+      const errors = error instanceof AggregateError ? error.errors : [error];
+      log("ERROR", "Sifter's own rules failed on a message; it was left as it is.", { account, messageId, errors: errors.map(String) });
     }
   };
 }
 
 /**
- * A failure a retry may get past: HTTP 408, 429 or 5xx, Gmail's 403 rate
- * limits, or a request that never got an answer. A programming error is not.
+ * A failure a retry may get past: HTTP 408, 429 or 5xx, Gmail's rate limits
+ * (GmailApiError.rateLimited), or a request that never got an answer. A
+ * programming error is not.
  */
 function passing(error: unknown): boolean {
+  // Several rules failed: worth a retry when any of them is.
+  if (error instanceof AggregateError) return error.errors.some(passing);
+  if ((error as { rateLimited?: unknown } | null)?.rateLimited === true) return true;
   const e = error as { status?: unknown; code?: unknown } | null;
   const status = typeof e?.status === "number" ? e.status : e?.code;
   const message = error instanceof Error ? error.message : "";
-  if (typeof status === "number") return status === 408 || status === 429 || status >= 500 || (status === 403 && /rate ?limit/i.test(message));
+  if (typeof status === "number") return status === 408 || status === 429 || status >= 500;
   if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) return true;
   return error instanceof TypeError && /fetch failed|network|socket|ECONN|ETIMEDOUT|EAI_AGAIN/i.test(`${message} ${String((error as { cause?: unknown }).cause ?? "")}`);
 }
