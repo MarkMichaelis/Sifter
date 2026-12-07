@@ -1,4 +1,4 @@
-import type { Group, Rule } from "@sifter/core";
+import type { Actions, Criteria, Group, Rule } from "@sifter/core";
 
 /** A rule as Sifter keeps it: the rule plus the Gmail filters it produced. */
 export interface StoredRule extends Rule {
@@ -18,17 +18,45 @@ export interface StoredGroup extends Group {
   staleFilterIds: string[];
 }
 
-/** Rules and groups, per account. A Google Sheet per account in production (#27). */
+/** One row of the log: a rule created, changed or removed by a change. */
+export interface LogEntry {
+  time: number;
+  changeId: string;
+  action: "created" | "changed" | "removed";
+  ruleId: string;
+  name: string;
+  group?: string;
+  criteria: Criteria;
+  actions: Actions;
+  filterIds: string[];
+}
+
+/** Rules, groups and the log, per account. A Google Sheet per account in production (`@sifter/sheets`). */
 export interface RuleStore {
   getRule(account: string, id: string): Promise<StoredRule | undefined>;
   putRule(account: string, rule: StoredRule): Promise<void>;
   getGroup(account: string, name: string): Promise<StoredGroup | undefined>;
   putGroup(account: string, group: StoredGroup): Promise<void>;
+  /** Adds a log row, once per change and action: logging the same again adds nothing. */
+  logChange(account: string, entry: LogEntry): Promise<void>;
+  /** The log, oldest first. */
+  readLog(account: string): Promise<LogEntry[]>;
 }
 
 export class InMemoryRuleStore implements RuleStore {
   private readonly rules = new Map<string, StoredRule>();
   private readonly groups = new Map<string, StoredGroup>();
+  private readonly log = new Map<string, LogEntry[]>();
+
+  async logChange(account: string, entry: LogEntry): Promise<void> {
+    const entries = this.log.get(account.toLowerCase()) ?? [];
+    if (entries.some((e) => e.changeId === entry.changeId && e.action === entry.action)) return;
+    this.log.set(account.toLowerCase(), [...entries, structuredClone(entry)]);
+  }
+
+  async readLog(account: string): Promise<LogEntry[]> {
+    return structuredClone(this.log.get(account.toLowerCase()) ?? []);
+  }
 
   async getRule(account: string, id: string): Promise<StoredRule | undefined> {
     const rule = this.rules.get(key(account, id));

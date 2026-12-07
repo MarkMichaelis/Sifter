@@ -1,0 +1,357 @@
+import { z } from "zod";
+import { Actions, Criteria, Enforcement, GroupMember } from "@sifter/core";
+import type { LogEntry, RuleStore, StoredGroup, StoredRule } from "@sifter/app";
+import type { TokenSource } from "@sifter/gmail";
+
+const BASE = "https://sheets.googleapis.com/v4/spreadsheets";
+const REQUEST_TIMEOUT_MS = 30_000;
+const MAX_ATTEMPTS = 4;
+
+/** The OAuth scope the rule spreadsheet needs, authorized for domain-wide delegation. */
+export const SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
+
+/** The spreadsheet's tabs and their header rows. Column A is each row's key. */
+export const SHEET_TABS = {
+  Rules: ["ID", "Name", "Enforcement", "Group", "Criteria", "Actions", "Filter IDs", "Adopted filter IDs", "Change ID"],
+  Groups: ["Name", "Actions", "Members", "Filter IDs", "Adopted filter IDs", "Stale filter IDs"],
+  Log: ["Change ID", "Action", "Time", "Rule ID", "Name", "Group", "Criteria", "Actions", "Filter IDs"],
+} as const;
+type Tab = keyof typeof SHEET_TABS;
+
+/** A Sheets API call failed. */
+export class SheetsApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly operation: string,
+    detail: string,
+  ) {
+    super(`Sheets ${operation} failed (${status})${detail ? `: ${detail}` : ""}.`);
+    this.name = "SheetsApiError";
+  }
+}
+
+interface ClientOptions {
+  tokens: TokenSource;
+  fetch?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export interface SheetsRuleStoreOptions extends ClientOptions {
+  /** The rule spreadsheet's ID for an account, from the account's configuration; undefined when it has none. */
+  spreadsheetFor(account: string): string | undefined;
+}
+
+/**
+ * Creates a rule spreadsheet in the account's own Drive, with a header row on
+ * each tab, and returns its ID for the account's configuration.
+ */
+export async function createRuleSpreadsheet(options: ClientOptions & { account: string; title: string }): Promise<string> {
+  const client = new SheetsClient(options);
+  const created = await client.call<{ spreadsheetId: string }>(options.account, "spreadsheets.create", {
+    method: "POST",
+    url: BASE,
+    body: { properties: { title: options.title }, sheets: Object.keys(SHEET_TABS).map((title) => ({ properties: { title } })) },
+    // A lost response may still have created it; a second spreadsheet is worse than an error.
+    retryUnsure: false,
+  });
+  for (const [tab, header] of Object.entries(SHEET_TABS)) {
+    await client.update(options.account, created.spreadsheetId, `${tab}!A1`, [...header]);
+  }
+  return created.spreadsheetId;
+}
+
+/**
+ * Rules, groups and the log in one Google Sheet per account (spec: Rule model,
+ * Hosting). Every value is written as plain text (RAW), so nothing in a rule
+ * becomes a formula, and every row read back is checked against `core`'s
+ * schemas, so a hand-edited row can't add an action Sifter doesn't allow.
+ * Rows are found by the key in column A. Writes for one account are expected
+ * to come one at a time (an account's commands are handled in order).
+ */
+export class SheetsRuleStore implements RuleStore {
+  private readonly client: SheetsClient;
+
+  constructor(private readonly options: SheetsRuleStoreOptions) {
+    this.client = new SheetsClient(options);
+  }
+
+  async getRule(account: string, id: string): Promise<StoredRule | undefined> {
+    const found = await this.find(account, "Rules", (key) => key === id);
+    return found && parseRow("Rules", found.row, found.values, ruleFromRow);
+  }
+
+  async putRule(account: string, rule: StoredRule): Promise<void> {
+    await this.upsert(account, "Rules", (key) => key === rule.id, [
+      rule.id,
+      rule.name,
+      rule.enforcement,
+      rule.group ?? "",
+      JSON.stringify(rule.criteria),
+      JSON.stringify(rule.actions),
+      rule.filterIds.join(","),
+      rule.adoptedFilterIds.join(","),
+      rule.changeId,
+    ]);
+  }
+
+  async getGroup(account: string, name: string): Promise<StoredGroup | undefined> {
+    const found = await this.find(account, "Groups", (key) => key.toLowerCase() === name.toLowerCase());
+    return found && parseRow("Groups", found.row, found.values, groupFromRow);
+  }
+
+  async putGroup(account: string, group: StoredGroup): Promise<void> {
+    await this.upsert(account, "Groups", (key) => key.toLowerCase() === group.name.toLowerCase(), [
+      group.name,
+      JSON.stringify(group.actions),
+      JSON.stringify(group.members),
+      group.filterIds.join(","),
+      group.adoptedFilterIds.join(","),
+      group.staleFilterIds.join(","),
+    ]);
+  }
+
+  async logChange(account: string, entry: LogEntry): Promise<void> {
+    const rows = await this.rows(account, "Log");
+    if (rows.some((r) => r[0] === entry.changeId && r[1] === entry.action)) return;
+    await this.client.append(account, this.spreadsheet(account), "Log!A1", [
+      entry.changeId,
+      entry.action,
+      new Date(entry.time).toISOString(),
+      entry.ruleId,
+      entry.name,
+      entry.group ?? "",
+      JSON.stringify(entry.criteria),
+      JSON.stringify(entry.actions),
+      entry.filterIds.join(","),
+    ]);
+  }
+
+  async readLog(account: string): Promise<LogEntry[]> {
+    const rows = await this.rows(account, "Log");
+    return rows.slice(1).map((values, i) => parseRow("Log", i + 2, values, logFromRow));
+  }
+
+  private spreadsheet(account: string): string {
+    const id = this.options.spreadsheetFor(account);
+    if (!id) throw new Error(`There is no rule spreadsheet configured for ${account}.`);
+    return id;
+  }
+
+  private async rows(account: string, tab: Tab): Promise<string[][]> {
+    return this.client.get(account, this.spreadsheet(account), `${tab}!A:${column(SHEET_TABS[tab].length)}`);
+  }
+
+  /** The first data row (below the header) whose key matches, with its 1-based row number. */
+  private async find(account: string, tab: Tab, matches: (key: string) => boolean) {
+    const rows = await this.rows(account, tab);
+    const index = rows.findIndex((r, i) => i > 0 && matches(r[0] ?? ""));
+    return index < 0 ? undefined : { row: index + 1, values: rows[index]! };
+  }
+
+  private async upsert(account: string, tab: Tab, matches: (key: string) => boolean, values: string[]): Promise<void> {
+    const found = await this.find(account, tab, matches);
+    const id = this.spreadsheet(account);
+    if (found) await this.client.update(account, id, `${tab}!A${found.row}:${column(values.length)}${found.row}`, values);
+    else await this.client.append(account, id, `${tab}!A1`, values);
+  }
+}
+
+function column(count: number): string {
+  return String.fromCharCode("A".charCodeAt(0) + count - 1);
+}
+
+const ids = (cell: string | undefined) => (cell ? cell.split(",").filter(Boolean) : []);
+const json = (cell: string | undefined) => JSON.parse(cell || "null") as unknown;
+
+const StoredRuleRow = z
+  .object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    criteria: Criteria,
+    actions: Actions,
+    enforcement: Enforcement,
+    group: z.string().min(1).optional(),
+    filterIds: z.array(z.string()),
+    adoptedFilterIds: z.array(z.string()),
+    changeId: z.string().min(1),
+  })
+  .strict();
+
+function ruleFromRow(r: string[]): StoredRule {
+  return StoredRuleRow.parse({
+    id: r[0],
+    name: r[1],
+    enforcement: r[2],
+    ...(r[3] ? { group: r[3] } : {}),
+    criteria: json(r[4]),
+    actions: json(r[5]),
+    filterIds: ids(r[6]),
+    adoptedFilterIds: ids(r[7]),
+    changeId: r[8],
+  });
+}
+
+const StoredGroupRow = z
+  .object({
+    name: z.string().min(1),
+    actions: Actions,
+    members: z.array(GroupMember),
+    filterIds: z.array(z.string()),
+    adoptedFilterIds: z.array(z.string()),
+    staleFilterIds: z.array(z.string()),
+  })
+  .strict();
+
+function groupFromRow(r: string[]): StoredGroup {
+  return StoredGroupRow.parse({
+    name: r[0],
+    actions: json(r[1]),
+    members: json(r[2]),
+    filterIds: ids(r[3]),
+    adoptedFilterIds: ids(r[4]),
+    staleFilterIds: ids(r[5]),
+  });
+}
+
+const LogRow = z
+  .object({
+    changeId: z.string().min(1),
+    action: z.enum(["created", "changed", "removed"]),
+    time: z.number().finite(),
+    ruleId: z.string().min(1),
+    name: z.string(),
+    group: z.string().min(1).optional(),
+    criteria: Criteria,
+    actions: Actions,
+    filterIds: z.array(z.string()),
+  })
+  .strict();
+
+function logFromRow(r: string[]): LogEntry {
+  return LogRow.parse({
+    changeId: r[0],
+    action: r[1],
+    time: Date.parse(r[2] ?? ""),
+    ruleId: r[3],
+    name: r[4] ?? "",
+    ...(r[5] ? { group: r[5] } : {}),
+    criteria: json(r[6]),
+    actions: json(r[7]),
+    filterIds: ids(r[8]),
+  });
+}
+
+function parseRow<T>(tab: Tab, row: number, values: string[], parse: (r: string[]) => T): T {
+  try {
+    return parse(values);
+  } catch (error) {
+    const reason = error instanceof z.ZodError ? error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") : String(error);
+    throw new Error(`${tab} row ${row} of the rule spreadsheet isn't valid (${reason}).`);
+  }
+}
+
+interface CallRequest {
+  method?: "GET" | "POST" | "PUT";
+  url: string;
+  query?: Record<string, string>;
+  body?: unknown;
+  /** Whether a failure that may have taken effect can be retried; false for appends and creates. */
+  retryUnsure?: boolean;
+}
+
+/** Sheets REST calls with plain fetch, delegated per account, retrying rate limits and server errors. */
+class SheetsClient {
+  private readonly fetch: typeof fetch;
+  private readonly sleep: (ms: number) => Promise<void>;
+
+  constructor(private readonly options: ClientOptions) {
+    this.fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
+    this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  }
+
+  async get(account: string, spreadsheetId: string, range: string): Promise<string[][]> {
+    const result = await this.call<{ values?: unknown[][] }>(account, "values.get", {
+      url: valuesUrl(spreadsheetId, range),
+      query: { valueRenderOption: "UNFORMATTED_VALUE" },
+    });
+    return (result.values ?? []).map((r) => r.map((c) => (c === null || c === undefined ? "" : String(c))));
+  }
+
+  async update(account: string, spreadsheetId: string, range: string, row: string[]): Promise<void> {
+    await this.call(account, "values.update", {
+      method: "PUT",
+      url: valuesUrl(spreadsheetId, range),
+      query: { valueInputOption: "RAW" },
+      body: { values: [row] },
+    });
+  }
+
+  async append(account: string, spreadsheetId: string, range: string, row: string[]): Promise<void> {
+    await this.call(account, "values.append", {
+      method: "POST",
+      url: `${valuesUrl(spreadsheetId, range)}:append`,
+      query: { valueInputOption: "RAW", insertDataOption: "INSERT_ROWS" },
+      body: { values: [row] },
+      retryUnsure: false,
+    });
+  }
+
+  async call<T = unknown>(account: string, operation: string, request: CallRequest): Promise<T> {
+    const url = new URL(request.url);
+    for (const [key, value] of Object.entries(request.query ?? {})) url.searchParams.set(key, value);
+    const retryUnsure = request.retryUnsure ?? true;
+    let refreshed = false;
+    for (let attempt = 1; ; attempt++) {
+      const token = await this.options.tokens.getToken(account);
+      let res: Response;
+      try {
+        res = await this.fetch(url, {
+          method: request.method ?? "GET",
+          headers: { authorization: `Bearer ${token}`, ...(request.body === undefined ? {} : { "content-type": "application/json" }) },
+          body: request.body === undefined ? undefined : JSON.stringify(request.body),
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        });
+      } catch (error) {
+        if (retryUnsure && attempt < MAX_ATTEMPTS) {
+          await this.sleep(backoff(attempt));
+          continue;
+        }
+        throw error;
+      }
+      if (res.ok) {
+        const text = await res.text();
+        return (text ? JSON.parse(text) : {}) as T;
+      }
+      const body = await res.text().catch(() => "");
+      if (res.status === 401 && !refreshed) {
+        refreshed = true;
+        this.options.tokens.invalidate(account);
+        attempt--;
+        continue;
+      }
+      // A rate limit means nothing happened; a server error may have, so only retry it when that is safe.
+      const retryable = res.status === 429 || (res.status >= 500 && retryUnsure);
+      if (retryable && attempt < MAX_ATTEMPTS) {
+        await this.sleep(backoff(attempt));
+        continue;
+      }
+      throw new SheetsApiError(res.status, operation, errorMessage(body));
+    }
+  }
+}
+
+function valuesUrl(spreadsheetId: string, range: string): string {
+  return `${BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`;
+}
+
+function backoff(attempt: number): number {
+  return Math.min(8000, 500 * 2 ** (attempt - 1)) + Math.floor(Math.random() * 250);
+}
+
+function errorMessage(body: string): string {
+  try {
+    return String((JSON.parse(body) as { error?: { message?: string } }).error?.message ?? "");
+  } catch {
+    return body.slice(0, 200);
+  }
+}
