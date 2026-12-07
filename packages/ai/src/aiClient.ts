@@ -21,9 +21,10 @@ export interface InterpretRequest {
   pendingRule?: ProposedRule;
   /**
    * When the command answers a question Sifter asked: the person's earlier
-   * command, and the question (written by the model, so context only).
+   * commands, oldest first, each with the question Sifter asked about it
+   * (written by the model, so context only).
    */
-  earlier?: { command: string; question?: string };
+  earlier?: Array<{ command: string; question?: string }>;
 }
 
 export interface AiClient {

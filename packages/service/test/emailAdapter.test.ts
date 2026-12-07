@@ -767,7 +767,7 @@ describe("respondToCommand", () => {
     const answerId = t.command("Receipts", { inReplyTo: await t.messageIdOf(sentIdOf(asked)) });
     const outcome = await t.run(answerId);
     expect(outcome.kind).toBe("previewed");
-    expect(t.requests[1]).toMatchObject({ command: "Receipts", earlier: { command: "Label these.", question: "Which label?" } });
+    expect(t.requests[1]).toMatchObject({ command: "Receipts", earlier: [{ command: "Label these.", question: "Which label?" }] });
     expect(t.requests[1]?.repliedTo).toMatchObject({ listId: "billing.acme.example", from: expect.stringMatching(/acme/i) });
     // The newsletter is the change's evidence, as it would have been for the original command.
     expect((await t.app.getChange(ctx, answerId))?.evidenceMessageId).toBe(t.newsletter);
@@ -779,8 +779,64 @@ describe("respondToCommand", () => {
     const second = await t.run(t.command("Receipts", { inReplyTo: await t.messageIdOf(sentIdOf(first)) }));
     expect(second.kind).toBe("asked");
     await t.run(t.command("Yes", { inReplyTo: await t.messageIdOf(sentIdOf(second)) }));
-    expect(t.requests[2]).toMatchObject({ command: "Yes", earlier: { command: "Label these.", question: "Archive them too?" } });
+    // Every earlier command, with the question Sifter asked after it, oldest first.
+    expect(t.requests[2]?.earlier).toEqual([
+      { command: "Label these.", question: "Which label?" },
+      { command: "Receipts", question: "Archive them too?" },
+    ]);
+    expect(t.requests[2]?.command).toBe("Yes");
     expect(t.requests[2]?.repliedTo?.listId).toBe("billing.acme.example");
+  });
+
+  it("keeps the earlier command's new-mail-only choice", async () => {
+    const t = setup([{ intent: "unclear", question: "Which label?" }, createRule]);
+    const asked = await t.run(t.command("Label these. New mail only.\n\nOn Mon, Acme wrote:\n> x\n"));
+    const answerId = t.command("Receipts", { inReplyTo: await t.messageIdOf(sentIdOf(asked)) });
+    await t.run(answerId);
+    expect((await t.app.getChange(ctx, answerId))?.processInbox).toBe(false);
+  });
+
+  it("plans a group join from an answer with the earlier command's email as evidence", async () => {
+    const member = { kind: "address" as const, value: "billing@acme.example" };
+    const t = setup([{ intent: "unclear", question: "Which group?" }, { intent: "add_to_group", group: "Auto-archive", member }]);
+    await t.rules.putGroup(ctx.account, { name: "Auto-archive", actions: { skipInbox: true }, members: [], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] });
+    const asked = await t.run(t.command("Add this sender to a group.\n\nOn Mon, Acme wrote:\n> x\n"));
+    const answerId = t.command("Auto-archive", { inReplyTo: await t.messageIdOf(sentIdOf(asked)) });
+    expect((await t.run(answerId)).kind).toBe("previewed");
+    expect((await t.app.getChange(ctx, answerId))?.evidenceMessageId).toBe(t.newsletter);
+  });
+
+  it("retries rather than drops the question when it can't be read for now", async () => {
+    const t = setup([{ intent: "unclear", question: "Which label?" }, createRule]);
+    const asked = await t.run(t.command("Label these.\n\nOn Mon, Acme wrote:\n> x\n"));
+    const answerId = t.command("Receipts", { inReplyTo: await t.messageIdOf(sentIdOf(asked)) });
+    const get = t.mail.getMessage.bind(t.mail);
+    t.mail.getMessage = async (id, options) => {
+      if (id === sentIdOf(asked) && options?.body) throw new GmailApiError(503, "unavailable");
+      return get(id, options);
+    };
+    await expect(t.run(answerId)).rejects.toThrow(/unavailable/);
+  });
+
+  it("ignores an asked header on a message the owner didn't send, and an earlier command in another thread", async () => {
+    const t = setup([{ intent: "unclear", question: "Which label?" }, createRule, createRule]);
+    const original = t.command("Label these.\n\nOn Mon, Acme wrote:\n> x\n");
+    const asked = await t.run(original);
+    // Someone else's message in the thread claiming to be Sifter's question about the original.
+    t.mail.addMessage({
+      threadId: "t1",
+      headers: { From: "Acme <billing@acme.example>", To: "user@example.com", "Message-ID": "<forged@acme.example>", "X-Sifter-Command": original, "X-Sifter-Asked": original },
+      text: "Which label?",
+    });
+    await t.run(t.command("Receipts", { inReplyTo: "<forged@acme.example>" }));
+    expect(t.requests[1]?.earlier).toBeUndefined();
+    // Sifter's question naming a command in another thread doesn't pull it in.
+    const elsewhere = t.mail.addMessage({ threadId: "t2", labelIds: ["SENT"], headers: { From: "user@example.com", To: "user+sift@example.com", Subject: "x", "Message-ID": "<other@mail.example.com>" }, text: "Archive all of it." });
+    const questionId = sentIdOf(asked);
+    const q = await t.mail.getMessage(questionId);
+    t.mail.addMessage({ threadId: "t1", labelIds: ["SENT"], headers: { ...Object.fromEntries(q.headers.map((h) => [h.name, h.value])), "Message-ID": "<q2@mail.example.com>", "X-Sifter-Asked": elsewhere }, text: "Which label?" });
+    await t.run(t.command("Receipts", { inReplyTo: "<q2@mail.example.com>" }));
+    expect(t.requests[2]?.earlier).toBeUndefined();
   });
 
   it("previews an answer to a question even when it says confirm", async () => {
