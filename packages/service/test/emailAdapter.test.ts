@@ -839,6 +839,45 @@ describe("respondToCommand", () => {
     expect(t.requests[2]?.earlier).toBeUndefined();
   });
 
+  it("after a yes, also trashes the commands and questions that led to the change", async () => {
+    const t = setup([{ intent: "unclear", question: "Which label?" }, { intent: "unclear", question: "Archive them too?" }, createRule]);
+    const first = t.command("Label these.\n\nOn Mon, Acme wrote:\n> x\n");
+    const q1 = sentIdOf(await t.run(first));
+    const second = t.command("Receipts", { inReplyTo: await t.messageIdOf(q1) });
+    const q2 = sentIdOf(await t.run(second));
+    const third = t.command("Yes", { inReplyTo: await t.messageIdOf(q2) });
+    const preview = sentIdOf(await t.run(third));
+    expect((await t.run(t.command("yes", { inReplyTo: await t.messageIdOf(preview) }))).kind).toBe("applied");
+    const trashed = async (id: string) => (await t.mail.getMessage(id)).labelIds.includes("TRASH");
+    for (const id of [first, q1, second, q2, third, preview]) expect(await trashed(id), id).toBe(true);
+    expect(await trashed(t.newsletter)).toBe(false);
+  });
+
+  it("keeps the earlier command when an answer had to be rephrased or was refused", async () => {
+    const ownOnly: Interpretation = { intent: "create", rule: { name: "Me", criteria: { from: ["user@example.com"] }, actions: { skipInbox: true } } };
+    const t = setup([{ intent: "unclear", question: "Which label?" }, new AiOutputError("bad"), ownOnly, createRule]);
+    const q = sentIdOf(await t.run(t.command("Label these.\n\nOn Mon, Acme wrote:\n> x\n")));
+    const rephrase = await t.run(t.command("Hmm", { inReplyTo: await t.messageIdOf(q) }));
+    expect(rephrase.kind).toBe("rephrase");
+    const refused = await t.run(t.command("Mine", { inReplyTo: await t.messageIdOf(sentIdOf(rephrase)) }));
+    expect(refused.kind).toBe("refused");
+    await t.run(t.command("Receipts", { inReplyTo: await t.messageIdOf(sentIdOf(refused)) }));
+    expect(t.requests[3]?.earlier?.map((e) => e.command)).toEqual(["Label these.", "Hmm", "Mine"]);
+    expect(t.requests[3]?.repliedTo?.listId).toBe("billing.acme.example");
+  });
+
+  it("past five earlier commands, still keeps the first one's email and new-mail-only choice", async () => {
+    const t = setup([...Array.from({ length: 6 }, (_, i) => ({ intent: "unclear" as const, question: `Question ${i + 1}?` })), createRule]);
+    let asked = sentIdOf(await t.run(t.command("Label these. New mail only.\n\nOn Mon, Acme wrote:\n> x\n")));
+    for (let i = 1; i <= 5; i++) asked = sentIdOf(await t.run(t.command(`Answer ${i}`, { inReplyTo: await t.messageIdOf(asked) })));
+    const lastId = t.command("Receipts", { inReplyTo: await t.messageIdOf(asked) });
+    expect((await t.run(lastId)).kind).toBe("previewed");
+    expect(t.requests[6]?.earlier?.map((e) => e.command)).toEqual(["Answer 1", "Answer 2", "Answer 3", "Answer 4", "Answer 5"]);
+    expect(t.requests[6]?.repliedTo?.listId).toBe("billing.acme.example");
+    const change = await t.app.getChange(ctx, lastId);
+    expect(change).toMatchObject({ evidenceMessageId: t.newsletter, processInbox: false });
+  });
+
   it("previews an answer to a question even when it says confirm", async () => {
     const t = setup([{ intent: "unclear", question: "Which label?" }, createRule]);
     const asked = await t.run(t.command("Label these.\n\nOn Mon, Acme wrote:\n> x\n"));
