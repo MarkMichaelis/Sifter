@@ -7,7 +7,24 @@ import {
 import { PlanError, RuleInput, type CallerContext } from "./types.js";
 
 /** Headers that name a sender; matching one of them is matching a sender, not content. */
-const SENDER_HEADERS = new Set(["from", "sender", "reply-to", "return-path", "x-original-from", "x-original-sender"]);
+const SENDER_HEADERS = new Set([
+  "from",
+  "sender",
+  "reply-to",
+  "return-path",
+  "x-original-from",
+  "x-original-sender",
+  "x-sender",
+  "errors-to",
+  "x-envelope-from",
+  "envelope-from",
+  "resent-from",
+  "resent-sender",
+  "mail-reply-to",
+  "mail-followup-to",
+]);
+/** Second-level labels under a country code that are public suffixes (co.uk, com.au and the like). */
+const PUBLIC_SECOND_LEVEL = new Set(["co", "com", "org", "net", "ac", "gov", "edu", "ne", "or", "go", "gv", "mil", "ltd", "plc"]);
 /**
  * Only a header a newsletter sets for itself counts as content: List-ID
  * (other List- headers are the same on everything a group sends), and X- headers other than those mail systems add on the way.
@@ -51,7 +68,12 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
   // A group the evidence came through delivers to the owner, configured or not.
   if (evidence?.via) owners.add(canonicalAddress(evidence.via.address));
   const ownerDomains = new Set([...owners].map((a) => a.slice(a.lastIndexOf("@") + 1)));
-  const own: Owned = { addresses: owners, domains: ownerDomains };
+  const own: Owned = {
+    addresses: owners,
+    domains: ownerDomains,
+    // The parts of each address: Gmail matches a bare word against any of them.
+    parts: new Set([...owners].flatMap((a) => a.split(/[@.+_-]/)).filter(Boolean)),
+  };
 
   for (const field of ["subjectWords", "hasWords", "doesNotHave"] as const) {
     const text = criteria[field];
@@ -62,7 +84,7 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
       throw new PlanError(`The ${field} words can't contain a Gmail search operator such as "from:"; ${OPERATOR_HINT}.`);
     }
     // Gmail matches bare words against address headers too, so your own address as a word would match your own mail.
-    if (field === "hasWords" && withoutOwn(text, own) !== text.toLowerCase()) {
+    if (field === "hasWords" && withoutOwn(text, own) !== ` ${text.toLowerCase()} `) {
       throw new PlanError("The words can't include your own address or domain, since Gmail would match them in your own mail's headers.");
     }
     if (field !== "doesNotHave" && NEGATED.test(unquoted)) {
@@ -99,14 +121,18 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
 
   const ownAddress = from.some((f) => isAddress(f) && owners.has(canonicalAddress(f)));
   const ownDomain = from.some((f) => !isAddress(f) && ownerDomains.has(f.replace(/^@/, "").toLowerCase()));
-  if ((ownAddress || ownDomain) && !narrowedByContent) {
+  // An OR alternative that is a piece of your own address would match all of your own mail.
+  const ownPieceInWords = withoutOwn(criteria.hasWords ?? "", own)
+    .split(/[^\p{L}\p{N}]+/u)
+    .some((word) => own.parts.has(word));
+  if ((ownAddress || ownDomain) && (!narrowedByContent || ownPieceInWords)) {
     throw new PlanError(
       "A rule can't match on your own address alone, since that would catch your own mail. Add the newsletter's name or list ID.",
     );
   }
 
   for (const domain of from.filter((f) => !isAddress(f)).map((f) => f.replace(/^@/, "").toLowerCase())) {
-    if (isSharedDomain(domain)) {
+    if (isSharedDomain(domain) || isPublicSuffix(domain)) {
       throw new PlanError(`${domain} is shared by many unrelated senders, so a rule can't match all of it.`);
     }
     if (ownerDomains.has(domain)) continue; // Already narrowed by content, above.
@@ -150,6 +176,13 @@ function coveredBy(domain: string, evidence: SenderIdentity | undefined): boolea
 interface Owned {
   addresses: Set<string>;
   domains: Set<string>;
+  /** Every local-part piece and domain label of the owner's addresses. */
+  parts: Set<string>;
+}
+
+function isPublicSuffix(domain: string): boolean {
+  const labels = domain.split(".");
+  return labels.length === 2 && labels[1]!.length === 2 && PUBLIC_SECOND_LEVEL.has(labels[0]!);
 }
 
 /** A group's own List-ID (group@domain -> group.domain), a leading part of one, or one under an owner domain. */
@@ -158,7 +191,10 @@ function isOwnListId(id: string, own: Owned): boolean {
     [...own.addresses].some((a) => {
       const groupId = a.replace("@", ".");
       return groupId === id || groupId.startsWith(`${id}.`);
-    }) || [...own.domains].some((d) => id === d || id.endsWith(`.${d}`))
+    }) ||
+    [...own.domains].some((d) => id === d || id.endsWith(`.${d}`)) ||
+    // Made only of pieces of your own addresses, such as "com" or "example".
+    id.split(".").every((label) => own.parts.has(label))
   );
 }
 
@@ -168,18 +204,26 @@ function hasContentTerm(criteria: Criteria, own: Owned): boolean {
   return !!(criteria.listId || hasPositiveWord(criteria.subjectWords, own) || hasPositiveWord(criteria.hasWords, own) || contentHeader);
 }
 
-/** Text with the owner's addresses and domains taken out: Gmail matches bare words against address headers too. */
+/**
+ * Text with the owner's addresses, group list IDs and domains taken out where
+ * they stand as whole terms, padded with a space at each end. Gmail matches
+ * bare words against address headers too.
+ */
 function withoutOwn(text: string, own: Owned): string {
-  let result = text.toLowerCase();
+  let result = ` ${text.toLowerCase()} `;
   const terms = [...own.addresses, ...[...own.addresses].map((a) => a.replace("@", ".")), ...own.domains];
-  for (const term of terms.sort((a, b) => b.length - a.length)) result = result.split(term).join(" ");
+  for (const term of terms.sort((a, b) => b.length - a.length)) {
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    result = result.replace(new RegExp(`(?<![\\p{L}\\p{N}.@+_-])${escaped}(?![\\p{L}\\p{N}.@+_-])`, "gu"), " ");
+  }
   return result;
 }
 
 /** Whether search text holds a real word to match, not only punctuation, OR, AND or your own address. Negation is refused earlier. */
 function hasPositiveWord(text: string | undefined, own: Owned): boolean {
   if (!text) return false;
-  const cleaned = withoutOwn(text, own);
-  if ([...cleaned.matchAll(/"([^"]*)"/g)].some((m) => WORD.test(m[1] ?? ""))) return true;
-  return WORD.test(cleaned.replace(/"[^"]*"/g, " ").replace(/\b(?:or|and)\b/g, " "));
+  // Words of two letters or digits that aren't OR, AND or a piece of your own address.
+  return withoutOwn(text, own)
+    .split(/[^\p{L}\p{N}]+/u)
+    .some((word) => WORD.test(word) && word !== "or" && word !== "and" && !own.parts.has(word));
 }

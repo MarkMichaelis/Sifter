@@ -287,6 +287,18 @@ describe("planRule", () => {
     await expect(plan("@acme.example", "c")).rejects.toThrow(/DKIM/);
     await expect(plan("@example", "d")).rejects.toThrow(PlanError);
     await expect(plan("me", "e")).rejects.toThrow(PlanError);
+    // A public suffix or a sending platform is never matched whole, signed or not.
+    for (const [domain, signer] of [["co.uk", "co.uk"], ["sendgrid.net", "sendgrid.net"], ["amazonses.com", "amazonses.com"]]) {
+      const msg = mail.addMessage({ headers: { From: `x@${domain}`, "Authentication-Results": `mx.example.com; dkim=pass header.d=${signer}` } });
+      await expect(
+        app.planRule(ctx, { name: "S", criteria: { from: [`@${domain}`] }, actions: { skipInbox: true } }, { changeId: `s-${domain}`, messageId: msg, processInbox: false }),
+        domain,
+      ).rejects.toThrow(PlanError);
+    }
+    // Any address header counts as a sender, not only the usual ones.
+    await expect(
+      app.planRule(ctx, { name: "S", criteria: { header: { name: "Errors-To", value: "@acme.example" } }, actions: { skipInbox: true } }, { changeId: "x", processInbox: false }),
+    ).rejects.toThrow(/DKIM/);
     // A dotless signing domain covers nothing.
     const dotless = mail.addMessage({
       headers: { From: "x@acme.example", "Authentication-Results": "mx.example.com; dkim=pass header.d=example" },
@@ -336,6 +348,17 @@ describe("planRule", () => {
     }
     // Only List-ID among the List- headers names the list; the rest are the same on every message a group sends.
     await expect(plan({ from: ["family@example.com"], header: { name: "List-Archive", value: "groups.google.com" } }, "i")).rejects.toThrow(PlanError);
+    // A part of your own address is no narrower than the address.
+    for (const hasWords of ["family", "acme OR family", "example", "family example com", "com"]) {
+      await expect(plan({ from: ["family@example.com"], hasWords }, `p-${hasWords}`), hasWords).rejects.toThrow(PlanError);
+    }
+    for (const listId of ["com", "example"]) {
+      await expect(plan({ from: ["family@example.com"], listId: [listId] }, `l-${listId}`), listId).rejects.toThrow(PlanError);
+    }
+    // A word that merely contains your domain is not your domain.
+    expect(
+      validateRuleInput({ name: "S", criteria: { listId: ["billing.acme.example"], hasWords: "notexample.com sale" }, actions: { skipInbox: true } }, ctx),
+    ).toBeTruthy();
     // A list ID under your own domain is yours too.
     expect(() =>
       validateRuleInput({ name: "S", criteria: { listId: ["staff.example.com"] }, actions: { skipInbox: true } }, ctx),
