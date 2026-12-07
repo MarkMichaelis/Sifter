@@ -31,6 +31,7 @@ const SHARED_DOMAINS = new Set([
   "medium.com", "buttondown.email", "googlegroups.com", "groups.io",
   // Sending platforms whose bounce and signing domains many senders share.
   "sendgrid.net", "amazonses.com", "mcsv.net", "mailgun.org", "mandrillapp.com", "sparkpostmail.com",
+  "rsgsv.net", "mailchimpapp.net", "hubspotemail.net",
 ]);
 
 /** True when the domain is shared by many unrelated senders. */
