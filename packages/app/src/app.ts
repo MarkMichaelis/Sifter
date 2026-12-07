@@ -9,12 +9,12 @@ import { buildPreview, getIfExists } from "./preview.js";
 import { ChangeNotPendingError, PlanError, type CallerContext, type Change, type RuleInput } from "./types.js";
 import { validateRuleInput } from "./validate.js";
 
-/** The headers matchesHeaders reads, besides a rule's own header. */
 /** Imported rules are named for the filter they took over. */
 const IMPORT_PREFIX = "import-";
 /** A filter that matched no mail received in this long is unused. */
 const UNUSED_AFTER_MS = 365 * 24 * 60 * 60 * 1000;
 
+/** The headers matchesHeaders reads, besides a rule's own header. */
 const SIFTER_HEADERS = ["From", "To", "Cc", "Delivered-To", "List-Id"];
 
 /** Pending changes expire after 7 days (spec: MCP server and the application API). */

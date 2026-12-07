@@ -95,8 +95,8 @@ describe("analyzing imported filters", () => {
     expect(result).toEqual({
       analyzed: 4,
       findings: [
-        { kind: "duplicate", keep: `import-${dup1}`, remove: [`import-${dup2}`] },
         { kind: "unused", ruleId: `import-${old}` },
+        { kind: "duplicate", keep: `import-${dup1}`, remove: [`import-${dup2}`] },
       ],
     });
     // A filter that moves mail to Trash can't be judged unused: Trash empties after 30 days.

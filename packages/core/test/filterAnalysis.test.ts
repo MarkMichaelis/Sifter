@@ -16,6 +16,9 @@ describe("whether one rule's criteria cover another's", () => {
     expect(covers({ from: ["@acme.example"] }, { from: ["x@acme.example", "y@other.example"] })).toBe(false);
     expect(covers({ from: ["@acme.example"], subjectWords: "invoice" }, { from: ["x@acme.example"] })).toBe(false);
     expect(covers({ to: ["me@x.example"] }, { from: ["x@acme.example"] })).toBe(false);
+    // A bare word matches anywhere in the From header, which only Gmail's search could compare.
+    expect(covers({ from: ["@acme.example"] }, { from: ["acme.example"] })).toBe(false);
+    expect(covers({ from: ["@"] }, { from: ["x@"] })).toBe(false);
   });
 
   it("a narrower rule may add criteria; other fields must be the same", () => {
@@ -58,7 +61,36 @@ describe("analyzing imported rules", () => {
       ],
       new Set(),
     );
-    expect(findings).toEqual([{ kind: "conflict", ruleIds: ["keep", "bin"], reason: "bin moves to Trash mail that keep keeps." }]);
+    expect(findings).toEqual([{ kind: "conflict", ruleIds: ["bin", "keep"], reason: "bin moves to Trash mail that keep keeps." }]);
+  });
+
+  it("puts every rule a Trash rule clashes with in one conflict, and none of them in any other finding", () => {
+    const findings = analyzeRules(
+      [
+        rule("keep1", { from: ["a@acme.example"] }, { addLabels: ["R"] }),
+        rule("keep2", { from: ["b@acme.example"] }, { addLabels: ["R"] }),
+        rule("bin", { from: ["@acme.example"] }, { trash: true }),
+        rule("narrow", { from: ["c@acme.example"] }, { skipInbox: true }),
+        rule("broad", { from: ["@acme.example"] }, { skipInbox: true, markRead: true }),
+      ],
+      new Set(["keep2"]),
+    );
+    expect(findings).toEqual([
+      { kind: "conflict", ruleIds: ["bin", "keep1", "keep2", "narrow", "broad"], reason: "bin moves to Trash mail that keep1, keep2, narrow and broad keep." },
+    ]);
+  });
+
+  it("reports a conflict even when the Trash rule also does what the other does", () => {
+    const findings = analyzeRules([rule("k", { from: ["@acme.example"] }, { skipInbox: true }), rule("t", { from: ["x@acme.example"] }, { trash: true, markRead: true })], new Set());
+    expect(findings).toEqual([{ kind: "conflict", ruleIds: ["t", "k"], reason: "t moves to Trash mail that k keeps." }]);
+  });
+
+  it("never removes a rule in favour of one that is itself unused", () => {
+    const findings = analyzeRules(
+      [rule("narrow", { from: ["billing@acme.example"] }, { skipInbox: true }), rule("broad", { from: ["@acme.example"] }, { skipInbox: true })],
+      new Set(["broad"]),
+    );
+    expect(findings).toEqual([{ kind: "unused", ruleId: "broad" }]);
   });
 
   it("proposes merging sender-only rules with the same actions into one", () => {
@@ -89,7 +121,7 @@ describe("analyzing imported rules", () => {
     ]);
   });
 
-  it("reports each rule once: a duplicate isn't also covered, unused or merged", () => {
+  it("reports each rule once: an unused duplicate is unused, and isn't also covered or merged", () => {
     const findings = analyzeRules(
       [
         rule("r1", { from: ["a@one.example"] }, { skipInbox: true }),
@@ -99,7 +131,7 @@ describe("analyzing imported rules", () => {
       new Set(["r2"]),
     );
     expect(findings).toEqual([
-      { kind: "duplicate", keep: "r1", remove: ["r2"] },
+      { kind: "unused", ruleId: "r2" },
       { kind: "covered", remove: "r1", by: "r3" },
     ]);
   });
