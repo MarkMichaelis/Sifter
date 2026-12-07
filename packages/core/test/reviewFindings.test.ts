@@ -102,7 +102,7 @@ describe("finding 9: confirm and apply", () => {
   });
 
   it("recognizes asking for the inbox too, which a later answer uses to undo an earlier new mail only (#81)", () => {
-    for (const text of ["Receipts, and do the inbox too", "Process the inbox", "include existing mail", "apply it to my inbox as well", "Inbox too.", "Receipts and please do the inbox too"]) {
+    for (const text of ["Receipts, and do the inbox too", "Process the inbox", "include existing mail", "apply it to my inbox as well", "Inbox too.", "Receipts and please do the inbox too", "do the inbox too please", "Receipts - do the inbox too", "Receipts — do the inbox too", "Receipts\n\ndo the inbox too"]) {
       expect(readCommandOptions(text), text).toMatchObject({ includeInbox: true, newMailOnly: false });
     }
     for (const text of [
@@ -112,6 +112,11 @@ describe("finding 9: confirm and apply", () => {
       "Don't do the inbox", "Don't include the inbox", "do not include existing mail", "don't apply it to the inbox",
       "do not apply this to existing mail", "never process the inbox", "no need to process the inbox", "Receipts. Not the inbox too",
       "What do the inbox ones look like?",
+      // Round 2: wrapped lines, separated negations, questions.
+      "just go ahead and skip\nthe inbox too", "whatever you do please do not\ninclude the inbox", "you should never\nprocess existing mail",
+      "keep every one of these messages in\nmy inbox as well", "Receipts. I still don't want you to\ndo the inbox",
+      "Do not, under any circumstances, include the inbox", "never, ever, process the inbox", "don't: process the inbox",
+      "I wouldn't, include the inbox", "do the inbox too, actually no", "do the inbox too?", "stop. do the inbox? no.", "leave the inbox and existing mail too", "skip the inbox, and do existing mail too",
     ]) {
       expect(readCommandOptions(text).includeInbox, text).toBe(false);
     }
