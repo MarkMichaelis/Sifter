@@ -55,7 +55,16 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
       ...(stored.progress?.commitStarted && stored.progress.affectedRules ? { affectedRules: stored.progress.affectedRules } : {}),
     },
   };
-  await deps.changes.replace(change, change.version, (s) => s.status === stored.status && s.progress?.attemptId === stored.progress?.attemptId);
+  try {
+    await deps.changes.replace(change, change.version, (s) => s.status === stored.status && s.progress?.attemptId === stored.progress?.attemptId);
+  } catch (error) {
+    if (!(error instanceof ChangeConflictError)) throw error;
+    // Another attempt took the same version first: it is being applied, so this is one to retry, not a dead change.
+    const now = await deps.changes.get(ctx.account, changeId);
+    if (now?.version === expectedVersion && now.status === "applied") return now;
+    if (now?.version === expectedVersion && now.status === "applying") throw new ChangeBusyError(changeId);
+    throw error;
+  }
   const mine = (s: Change) => s.status === "applying" && s.progress?.attemptId === attemptId;
   const save = async (next: Change) => {
     await deps.changes.replace(next, next.version, mine);
@@ -129,6 +138,9 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
     // Clean-up that can't undo the apply: marking the original thread read, deleting replaced filters.
     await markThreadRead(deps.mail, change.evidenceMessageId).catch(() => undefined);
     await enforced.afterCommit();
+    // Filters an earlier, rolled-back attempt made that this version doesn't use (it was revised since) would otherwise stay live.
+    const kept = new Set(enforced.result.filterIds);
+    for (const id of ownIds) if (!kept.has(id)) await deps.mail.deleteFilter(id).catch(() => undefined);
     return applied;
   } catch (error) {
     if (committing) {
