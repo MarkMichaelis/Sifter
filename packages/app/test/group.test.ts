@@ -71,6 +71,20 @@ describe("removing a sender from a group", () => {
     expect(t.filters()).toEqual([{ from: ["deals@acme.example", "news@shop.example"] }]);
   });
 
+  it("refuses to undo a removal once a rule it changed has changed again, leaving it applied", async () => {
+    const t = setup();
+    await t.add("c1", ["news@shop.example", "deals@acme.example"]);
+    await t.app.planRemoveMember(ctx, "Auto-archive", { kind: "address", value: "news@shop.example" }, { changeId: "r1" });
+    await t.app.apply(ctx, "r1", 1);
+    // The trimmed rule is then deleted, so restoring the old record would name a sender no filter matches.
+    await t.app.planDelete(ctx, "c1", { changeId: "d1" });
+    await t.app.apply(ctx, "d1", 1);
+    await expect(t.app.undo(ctx, "r1")).rejects.toThrow(PlanError);
+    expect((await t.changes.get(ctx.account, "r1"))?.status).toBe("applied");
+    expect(await t.rules.getRule(ctx.account, "c1")).toBeUndefined();
+    expect(await t.members()).toEqual([]);
+  });
+
   it("finishes after a failure part way, without losing which rules it changed", async () => {
     const t = setup();
     await t.add("c1", ["news@shop.example"]);

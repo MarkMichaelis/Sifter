@@ -42,6 +42,26 @@ export async function removeMember(deps: ApplyDependencies, ctx: CallerContext, 
   return rebuild(deps, ctx, groupName, (members) => members.filter((m) => !sameMember(m, member)), createFilter);
 }
 
+/**
+ * Whether every rule a removal changed is still as the removal left it:
+ * trimmed to the other senders, or gone if it named only this one. Undo
+ * writes the old records back, so a rule changed since then would come back
+ * naming senders the group no longer has.
+ */
+export async function stillAsRemoved(deps: ApplyDependencies, ctx: CallerContext, member: GroupMember, affected: StoredRule[]): Promise<boolean> {
+  for (const rule of affected) {
+    const rest = (groupMembers(rule.criteria) ?? []).filter((m) => !sameMember(m, member));
+    const current = await deps.rules.getRule(ctx.account, rule.id);
+    if (!rest.length) {
+      if (current) return false;
+      continue;
+    }
+    const now = current && current.group?.toLowerCase() === rule.group?.toLowerCase() ? groupMembers(current.criteria) : undefined;
+    if (!now || now.length !== rest.length || !rest.every((m) => now.some((n) => sameMember(n, m)))) return false;
+  }
+  return true;
+}
+
 /** Undoes removeMember: the rules go back as they were and the member rejoins the group. */
 export async function restoreMember(deps: ApplyDependencies, ctx: CallerContext, groupName: string, member: GroupMember, affected: StoredRule[], createFilter: CreateFilter) {
   for (const rule of affected) await deps.rules.putRule(ctx.account, rule);
