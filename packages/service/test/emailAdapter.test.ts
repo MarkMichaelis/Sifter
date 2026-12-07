@@ -287,6 +287,21 @@ describe("respondToCommand", () => {
     expect(t2.mail.sent.at(-1)?.headers).toMatchObject({ "X-Sifter-Change": first2 });
   });
 
+  it("keeps a late revise and its 'not used' answer out of Trash when clean-up runs again (#56)", async () => {
+    const revised: Interpretation = { intent: "revise", rule: { ...createRule.rule, actions: { addLabels: ["Bills"] } } } as Interpretation;
+    const t = setup([createRule, revised]);
+    const first = t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");
+    const preview = sentIdOf(await t.run(first));
+    const yes = t.command("yes", { inReplyTo: await t.messageIdOf(preview) });
+    expect((await t.run(yes)).kind).toBe("applied");
+    const late = t.command("Use Bills.", { inReplyTo: await t.messageIdOf(preview) });
+    const answer = sentIdOf(await t.run(late));
+    expect(t.mail.sent.at(-1)?.text).toMatch(/a new email/);
+    // The "yes" is delivered again, so clean-up runs again.
+    await t.run(yes);
+    for (const id of [late, answer]) expect((await t.mail.getMessage(id)).labelIds).not.toContain("TRASH");
+  });
+
   it("answers a store that refuses for good while deleting, joining a group or listing (#56)", async () => {
     class SheetsApiError extends Error {
       override name = "SheetsApiError";
