@@ -1,4 +1,4 @@
-import { Actions, Criteria, toGmailFilterAction, toGmailFilterCriteria, toGmailSearchQuery } from "@sifter/core";
+import { Actions, Criteria, toGmailFilterAction, toGmailFilterCriteria, toGmailSearchQuery, type ExistingFilter, type GmailFilterCriteria } from "@sifter/core";
 import type { TokenSource } from "./delegatedTokens.js";
 import {
   HistoryExpiredError,
@@ -219,6 +219,25 @@ export class GmailProvider implements MailProvider {
       if (!match) throw error;
       return { id: match.id, existed: true };
     }
+  }
+
+  async listFilters(): Promise<ExistingFilter[]> {
+    const [listed, labels] = await Promise.all([
+      this.call<{ filter?: { id: string; criteria?: GmailFilterCriteria; action?: { addLabelIds?: string[]; removeLabelIds?: string[]; forward?: string } }[] }>(
+        "filters.list",
+        { path: "/settings/filters" },
+      ),
+      this.call<{ labels?: { id: string; name: string; type?: string }[] }>("labels.list", { path: "/labels" }),
+    ]);
+    // User labels by name; system labels, and any label that no longer exists, by ID.
+    const names = new Map((labels.labels ?? []).filter((l) => l.type === "user").map((l) => [l.id, l.name]));
+    return (listed.filter ?? []).map((f) => ({
+      id: f.id,
+      criteria: f.criteria ?? {},
+      addLabels: (f.action?.addLabelIds ?? []).map((id) => names.get(id) ?? id),
+      removeLabels: (f.action?.removeLabelIds ?? []).map((id) => names.get(id) ?? id),
+      ...(f.action?.forward ? { forward: f.action.forward } : {}),
+    }));
   }
 
   async deleteFilter(id: string): Promise<void> {

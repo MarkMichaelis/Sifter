@@ -1,4 +1,4 @@
-import { type Actions, criteriaLength, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, type GroupMember, type SenderIdentity } from "@sifter/core";
+import { type Actions, criteriaLength, filtersToJson, filtersToXml, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, type GroupMember, type SenderIdentity } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
 import { applyChange, filtersFor, sameMember } from "./apply.js";
 import { memberCriteria, normalMember } from "./members.js";
@@ -34,7 +34,14 @@ export interface AppDependencies {
   mail: MailProvider;
   changes: ChangeStore;
   rules: RuleStore;
+  /** Where filter backups are saved (the account's own Drive); without one, backupFilters refuses. */
+  backups?: BackupStore;
   now?: () => number;
+}
+
+/** Saves a backup file for an account; returns the file's ID. */
+export interface BackupStore {
+  save(account: string, name: string, mimeType: string, content: string): Promise<string>;
 }
 
 export interface PlanOptions {
@@ -157,6 +164,25 @@ export function createApp(deps: AppDependencies) {
       if (matching.some((r) => r.actions.trash)) await deps.mail.applyActions([messageId], { trash: true } as Actions);
       else if (matching.some((r) => r.actions.skipInbox)) await deps.mail.applyActions([messageId], { skipInbox: true } as Actions);
       return matching.map((r) => r.id);
+    },
+
+    /**
+     * Backs up every filter in the mailbox, before Sifter changes any of them
+     * (spec: Importing and consolidating existing filters): a JSON file with
+     * every field, and an XML file in Gmail's own format that Gmail's settings
+     * can import back. Touches no filter. Returns how many filters were saved,
+     * how many forward mail, and the two files' IDs.
+     */
+    async backupFilters(ctx: CallerContext): Promise<{ filters: number; forwarding: number; fileIds: string[] }> {
+      if (!deps.backups) throw new Error("No backup store is configured, so filters can't be backed up.");
+      const filters = await deps.mail.listFilters();
+      const exportedAt = new Date(now()).toISOString();
+      const stamp = exportedAt.replace(/\.\d+Z$/, "Z").replace(/:/g, "-");
+      const name = `Sifter filter backup ${stamp}`;
+      // JSON first: it is the complete copy, so it exists even if the XML can't be saved.
+      const json = await deps.backups.save(ctx.account, `${name}.json`, "application/json", filtersToJson(filters, exportedAt));
+      const xml = await deps.backups.save(ctx.account, `${name}.xml`, "application/xml", filtersToXml(filters, exportedAt));
+      return { filters: filters.length, forwarding: filters.filter((f) => f.forward).length, fileIds: [json, xml] };
     },
 
     /** Applies a change at the version the caller saw; see applyChange. */
