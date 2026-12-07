@@ -8,7 +8,7 @@ import {
 } from "@sifter/core";
 import type { MailMessage, MailProvider } from "@sifter/gmail";
 import { AiOutputError, type AiClient, type RepliedToSummary } from "@sifter/ai";
-import { ChangeConflictError, ChangeNotPendingError, PlanError, type App, type CallerContext, type Change } from "@sifter/app";
+import { ChangeConflictError, ChangeNotAppliedError, ChangeNotPendingError, PlanError, type App, type CallerContext, type Change } from "@sifter/app";
 import { cleanUpAfterApply, ERROR_LABEL } from "./cleanup.js";
 import {
   SIFTER_CHANGE_HEADER,
@@ -29,10 +29,16 @@ export interface EmailAdapterDeps {
 
 export type CommandOutcome =
   | { kind: "already-answered" }
-  | { kind: "previewed" | "applied" | "rephrase" | "refused" | "asked" | "not-available" | "not-pending" | "failed"; sentId: string };
+  | { kind: "previewed" | "applied" | "undone" | "rephrase" | "refused" | "asked" | "not-available" | "not-pending" | "failed"; sentId: string };
 
 /** A reply to Sifter's preview that just says yes. */
 const YES = /^(yes|yep|yeah|ok|okay|sure|apply( it)?|confirm(ed)?|go ahead|do it)( please)?[.!]*$/i;
+
+/** A reply to one of Sifter's messages about a change that just says undo. */
+const UNDO = /^(please )?undo( it| that| this)?( please)?[.!]*$/i;
+
+/** Undo is only by reply, so the change undone is the one the reply names, never one the AI picked. */
+const UNDO_HOW = 'To undo a rule, reply "undo" to Sifter\'s confirmation of it. Nothing was changed.';
 
 /**
  * The email command adapter: answers one command in its own thread, once.
@@ -62,6 +68,7 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
     throw error;
   }
   if (interpretation.intent === "unclear") return reply(deps, command, "asked", clean(interpretation.question, 500));
+  if (interpretation.intent === "undo") return reply(deps, command, "not-available", UNDO_HOW);
   if (interpretation.intent !== "create" && interpretation.intent !== "revise") {
     return reply(deps, command, "not-available", notAvailable(interpretation.intent));
   }
@@ -83,6 +90,7 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
 
 async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, changeId: string): Promise<CommandOutcome> {
   const change = await deps.app.getChange(ctx, changeId);
+  if (UNDO.test(command.text.trim())) return undoAndConfirm(deps, ctx, command, changeId, change);
   if (!change || change.status === "undoing" || change.status === "undone") {
     return reply(deps, command, "not-pending", "That preview is no longer pending (it expired after 7 days, or was undone). Send the command again for a new preview.");
   }
@@ -109,6 +117,7 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
     throw error;
   }
   if (interpretation.intent === "unclear") return reply(deps, command, "asked", clean(interpretation.question, 500), change.id);
+  if (interpretation.intent === "undo") return reply(deps, command, "not-available", UNDO_HOW, change.id);
   if (interpretation.intent !== "create" && interpretation.intent !== "revise") {
     return reply(deps, command, "not-available", notAvailable(interpretation.intent), change.id);
   }
@@ -153,6 +162,19 @@ async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comma
   // Step 8: the change's commands and Sifter's earlier replies go to Trash.
   await cleanUpAfterApply(deps.mail, deps.owner, command.threadId, change.id, command.messageId);
   return outcome;
+}
+
+async function undoAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, changeId: string, change: Change | undefined): Promise<CommandOutcome> {
+  const never = "There's nothing to undo: that change was never applied. Nothing was changed.";
+  if (!change || change.status === "pending") return reply(deps, command, "not-pending", never);
+  let undone: Change;
+  try {
+    undone = await deps.app.undo(ctx, changeId);
+  } catch (error) {
+    if (error instanceof ChangeNotAppliedError) return reply(deps, command, "not-pending", never);
+    throw error;
+  }
+  return reply(deps, command, "undone", renderUndone(undone), undone.id);
 }
 
 /** Step 6: the command's thread already holds Sifter's reply to it. Only one you sent counts, since anyone can add the header. */
@@ -290,6 +312,19 @@ export function renderPreview(change: Change): string {
 }
 
 /** The confirmation email. */
+export function renderUndone(change: Change): string {
+  const result = change.result;
+  const name = `Undid "${clean(change.rule.name)}"`;
+  if (result?.group) {
+    const added = result.addedMembers?.length ?? 0;
+    return `${name}: took ${added} sender${added === 1 ? "" : "s"} out of the group ${clean(result.group, 80)}, and rebuilt its filters.\nMessages it already sorted stay where they are.`;
+  }
+  const removed = (result?.filterIds ?? []).filter((id) => !result?.adoptedFilterIds.includes(id)).length;
+  const kept = result?.adoptedFilterIds.length ?? 0;
+  const keptNote = kept ? ` ${kept} filter${kept === 1 ? "" : "s"} that existed before Sifter stay${kept === 1 ? "s" : ""}.` : "";
+  return `${name}: ${removed} Gmail filter${removed === 1 ? "" : "s"} removed.${keptNote}\nMessages it already sorted stay where they are.`;
+}
+
 export function renderApplied(change: Change): string {
   const result = change.result;
   const filters = result?.filterIds.length ?? 0;
@@ -300,6 +335,7 @@ export function renderApplied(change: Change): string {
       : `${filters} Gmail filter${filters === 1 ? "" : "s"}.`,
   ];
   if (change.processInbox) lines.push(`${result?.processed ?? 0} message${result?.processed === 1 ? "" : "s"} in your inbox updated.`);
+  lines.push('Reply "undo" to reverse it.');
   return lines.join("\n");
 }
 

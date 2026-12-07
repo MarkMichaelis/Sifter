@@ -58,6 +58,18 @@ for (const [kind, make] of [
       expect(await store.getRule(ACCOUNT, "cmd-1")).toMatchObject({ name: "Renamed", filterIds: ["f9"], adoptedFilterIds: [] });
     });
 
+    it("deletes a rule by ID, leaving the others, and deleting it again does nothing", async () => {
+      const { store } = await make();
+      await store.putRule(ACCOUNT, rule);
+      await store.putRule(ACCOUNT, { ...rule, id: "cmd-2", changeId: "cmd-2" });
+      await store.deleteRule(ACCOUNT, "cmd-1");
+      expect(await store.getRule(ACCOUNT, "cmd-1")).toBeUndefined();
+      expect(await store.getRule(ACCOUNT, "cmd-2")).toMatchObject({ id: "cmd-2" });
+      await store.deleteRule(ACCOUNT, "cmd-1");
+      await store.putRule(ACCOUNT, rule);
+      expect(await store.getRule(ACCOUNT, "cmd-1")).toEqual(rule);
+    });
+
     it("stores groups by name, whatever its case", async () => {
       const { store } = await make();
       await store.putGroup(ACCOUNT, group);

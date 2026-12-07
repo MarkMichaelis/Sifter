@@ -246,6 +246,39 @@ describe("respondToCommand", () => {
     expect(await trashed(forged)).toBe(false);
   });
 
+  it("undoes an applied rule when you reply undo to its confirmation, and says so again on a second undo", async () => {
+    const t = setup([createRule]);
+    const preview = sentIdOf(await t.run(t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n")));
+    const confirmation = sentIdOf(await t.run(t.command("yes", { inReplyTo: await t.messageIdOf(preview) })));
+    expect(t.mail.filters.size).toBe(1);
+
+    const outcome = await t.run(t.command("Undo.", { inReplyTo: await t.messageIdOf(confirmation) }));
+    expect(outcome.kind).toBe("undone");
+    expect(t.mail.filters.size).toBe(0);
+    expect(t.mail.sent.at(-1)?.text).toMatch(/Undid "Acme billing"/);
+    expect(t.mail.sent.at(-1)?.text).toMatch(/1 Gmail filter removed/);
+
+    const again = await t.run(t.command("undo", { inReplyTo: await t.messageIdOf(confirmation) }));
+    expect(again.kind).toBe("undone");
+    expect(t.requests).toHaveLength(1);
+  });
+
+  it("has nothing to undo for a preview that was never applied", async () => {
+    const t = setup([createRule]);
+    const preview = sentIdOf(await t.run(t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n")));
+    const outcome = await t.run(t.command("undo", { inReplyTo: await t.messageIdOf(preview) }));
+    expect(outcome.kind).toBe("not-pending");
+    expect(t.mail.sent.at(-1)?.text).toMatch(/never applied/);
+    expect((await t.store.get(ctx.account, (await t.mail.getMessage(preview, { headers: ["X-Sifter-Change"] })).headers[0]!.value))?.status).toBe("pending");
+  });
+
+  it("explains how to undo when an undo comes as a new email, and changes nothing", async () => {
+    const t = setup([{ intent: "undo", target: "the Receipts rule" }]);
+    const outcome = await t.run(t.command("Undo the Receipts rule."));
+    expect(outcome.kind).toBe("not-available");
+    expect(t.mail.sent.at(-1)?.text).toMatch(/reply "undo" to Sifter's confirmation/);
+  });
+
   it("answers only once: a repeated notification for an answered command sends nothing", async () => {
     const t = setup([createRule]);
     const id = t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");
