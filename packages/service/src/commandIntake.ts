@@ -302,12 +302,18 @@ async function ownWordsOnly(
   const values = [...new Set([...full.headers, ...original.headers].map((h) => h.value))];
   // A header too long to check cheaply could hide anything: show the preview.
   if (values.some((v) => v.length > MAX_CHECKED_HEADER_CHARS)) return false;
+  // An encoded-word in a charset that isn't a plain ASCII superset (UTF-7, UTF-16, EBCDIC...) can't be read reliably: show the preview.
+  if (values.some((v) => [...v.matchAll(ENCODED_WORD)].some((m) => !ASCII_SUPERSET.test((m[1] ?? "").split("*")[0]!)))) return false;
   const pointsAtCommand = values
     // A mailto: URL may percent-encode the address (user%2Bsift%40...), and a
     // display name or address may be an RFC 2047 encoded-word, so decoded forms are checked too.
     .flatMap((value) => {
-      const decoded = [value, percentDecoded(value), asciiDecoded(value)];
-      return [...decoded, ...decoded.map(encodedWordsDecoded), ...decoded.map(looseEncodedWords)];
+      const unescaped = (v: string) => [v, percentDecoded(v), asciiDecoded(v)];
+      const first = unescaped(value);
+      // Encoded-words decoded properly and byte for byte, also with adjacent words joined
+      // (a split base64 quantum), then unescaped again, since the two may be layered either way.
+      const words = [...first, ...first.map(joinedEncodedWords)].flatMap((v) => [encodedWordsDecoded(v), looseEncodedWords(v)]);
+      return [...new Set([...first, ...words.flatMap(unescaped)])];
     })
     .some(
       (value) =>
@@ -316,7 +322,9 @@ async function ownWordsOnly(
         // Failing closed: whatever a client might drop or read differently (spaces and folding,
         // comments, quotes, escapes, invisible, combining and control characters, compatibility
         // forms, stray bytes), "+sift@" anywhere among the letters and digits counts.
-        squashedForms(value).some((form) => /\+sift(er)?@/.test(form)),
+        squashedForms(value).some((form) => /\+sift(er)?@/.test(form)) ||
+        // A bare tagged local part that a client might complete with the owner's own domain.
+        value.toLowerCase().split(/[\s<>,;:()"]+/).some((t) => /\+sift(er)?$/.test(t)),
     );
   if (pointsAtCommand) return false;
   const renderings = [...(full.texts ?? [full.text ?? ""]), firstHeader(originalHeaders, "Subject") ?? ""];
@@ -376,6 +384,21 @@ function squashedForms(value: string): string[] {
   return [keep(folded), keep(uncommented)];
 }
 
+/** An RFC 2047 encoded-word: charset, encoding, data. */
+const ENCODED_WORD = /=\?([^?]*)\?([bq])\?([^?]*)\?=/gi;
+/** Charsets whose ASCII bytes mean ASCII, so a byte-for-byte reading can't hide "+sift@". */
+const ASCII_SUPERSET = /^(utf-?8|us-ascii|ascii|iso-8859-\d{1,2}|latin-?\d|(windows|cp)-?125\d|gb2312|gbk|gb18030|big5|euc-(jp|kr)|shift[_-]jis|sjis|koi8-[ru]|iso-2022-(jp|kr))$/i;
+
+/** Adjacent encoded-words with the same charset and encoding joined into one, as some decoders read them. */
+function joinedEncodedWords(value: string): string {
+  return value.replace(/(?:=\?[^?]*\?[bq]\?[^?]*\?=\s*){2,}/gi, (run) => {
+    const words = [...run.matchAll(ENCODED_WORD)];
+    const [cs, enc] = [words[0]![1]!.toLowerCase(), words[0]![2]!.toLowerCase()];
+    if (!words.every((w) => w[1]!.toLowerCase() === cs && w[2]!.toLowerCase() === enc)) return run;
+    return `=?${cs}?${enc}?${words.map((w) => w[3]).join("")}?=`;
+  });
+}
+
 /** Encoded-words decoded byte for byte (latin1), whatever charset they name, for charsets the real decoder doesn't know. */
 function looseEncodedWords(value: string): string {
   return value.replace(/=\?[^?]*\?([bq])\?([^?]*)\?=/gi, (_m, encoding: string, data: string) =>
@@ -396,6 +419,13 @@ function percentDecoded(value: string): string {
   });
 }
 
+/** The address without trailing dots, in linear time. */
+function trimTrailingDots(address: string): string {
+  let end = address.length;
+  while (end > 0 && address[end - 1] === ".") end--;
+  return address.slice(0, end);
+}
+
 /** Anything shaped like an address in a raw header value, with quotes, escapes and comments removed. */
 function rawAddresses(value: string): string[] {
   const cleaned = value.toLowerCase().replace(/\([^()]*\)/g, " ").replace(/["\\]/g, "");
@@ -403,7 +433,7 @@ function rawAddresses(value: string): string[] {
   return cleaned
     .split(/[\s<>,;:()[\]]+/)
     .filter((t) => /.@./.test(t))
-    .map((a) => a.replace(/\.+$/, ""));
+    .map(trimTrailingDots);
 }
 
 /**
