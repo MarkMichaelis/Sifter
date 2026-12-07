@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { FakeMailProvider } from "@sifter/gmail";
+import { FakeMailProvider, GmailApiError } from "@sifter/gmail";
 import {
   ChangeNotPendingError,
   InMemoryChangeStore,
   PlanError,
   createApp,
+  validateRuleInput,
   type CallerContext,
 } from "../src/index.js";
 
@@ -89,7 +90,8 @@ describe("planRule", () => {
       { changeId: "cmd-2", processInbox: false },
     );
     expect(change.preview.rows[0]?.snippet).toContain("**PDF**");
-    expect(change.preview.columns).toEqual(["to"]);
+    // Every row already shows To, so the to criterion gets no second column.
+    expect(change.preview.columns).toEqual([]);
   });
 
   it("refuses a plain 'from: me' filter", async () => {
@@ -148,6 +150,111 @@ describe("planRule", () => {
     ).rejects.toThrow(/group/);
   });
 
+  it("doesn't let search operators or a sender header stand in for a content term", async () => {
+    const { app } = setup();
+    const fromMe = (criteria: object) =>
+      app.planRule(ctx, { name: "Me", criteria: { from: ["user@example.com"], ...criteria }, actions: { skipInbox: true } }, { changeId: "c", processInbox: false });
+    await expect(fromMe({ hasWords: "from:user@example.com" })).rejects.toThrow(PlanError);
+    await expect(fromMe({ hasWords: "(-list:x.example)" })).rejects.toThrow(PlanError);
+    await expect(fromMe({ header: { name: "From", value: "user@example.com" } })).rejects.toThrow(PlanError);
+    // Operators are refused in every free-text field, not only for 'from: me'.
+    await expect(
+      app.planRule(ctx, { name: "S", criteria: { listId: ["billing.acme.example"], doesNotHave: "label:Receipts" }, actions: { skipInbox: true } }, { changeId: "d", processInbox: false }),
+    ).rejects.toThrow(/search operator/);
+    // An ordinary "Re:" in a subject is not an operator.
+    expect(
+      validateRuleInput({ name: "S", criteria: { listId: ["billing.acme.example"], subjectWords: "Re: invoice" }, actions: { skipInbox: true } }, ctx)
+        .criteria.subjectWords,
+    ).toBe("Re: invoice");
+  });
+
+  it("treats a sender header holding your own address like 'from: me'", async () => {
+    const { app } = setup();
+    await expect(
+      app.planRule(ctx, { name: "Me", criteria: { header: { name: "Reply-To", value: "user@example.com" } }, actions: { skipInbox: true } }, { changeId: "c", processInbox: false }),
+    ).rejects.toThrow(/own address/);
+  });
+
+  it("widens to a domain only within what the evidence's DKIM signature covers", async () => {
+    const { app, mail } = setup();
+    const signed = mail.addMessage({
+      headers: { From: "billing@mail.acme.example", "Authentication-Results": "mx.example.com; dkim=pass header.i=@mail.acme.example" },
+    });
+    const plan = (from: string, changeId: string) =>
+      app.planRule(ctx, { name: "Acme", criteria: { from: [from] }, actions: { skipInbox: true } }, { changeId, messageId: signed, processInbox: false });
+    await expect(plan("@mail.acme.example", "a")).resolves.toBeTruthy();
+    await expect(plan("@news.mail.acme.example", "b")).resolves.toBeTruthy();
+    // Not up to the parent or the top-level domain the signer sits under.
+    await expect(plan("@acme.example", "c")).rejects.toThrow(/DKIM/);
+    await expect(plan("@example", "d")).rejects.toThrow(PlanError);
+    await expect(plan("me", "e")).rejects.toThrow(PlanError);
+  });
+
+  it("counts an unconfigured group the evidence came through as one of your addresses", async () => {
+    const { app, mail } = setup();
+    const viaGroup = mail.addMessage({
+      headers: {
+        From: "'Acme News' via Family <family@example.com>",
+        To: "family@example.com",
+        "X-Original-From": "Acme News <news@acme.example>",
+        "List-Id": "<family.example.com>",
+      },
+    });
+    await expect(
+      app.planRule(ctx, { name: "Group", criteria: { from: ["family@example.com"] }, actions: { skipInbox: true } }, { changeId: "g", messageId: viaGroup, processInbox: false }),
+    ).rejects.toThrow(/own address/);
+  });
+
+  it("refuses a from list that includes a group message's original sender, unless the group narrows it", async () => {
+    const { app, mail } = setup();
+    const viaGroup = mail.addMessage({
+      headers: {
+        From: "'Acme News' via Family <family@example.com>",
+        To: "family@example.com",
+        "X-Original-From": "Acme News <news@acme.example>",
+        "List-Id": "<family.example.com>",
+      },
+    });
+    const ownerCtx = { ...ctx, ownerAddresses: ["user@example.com", "family@example.com"] };
+    const plan = (criteria: object, changeId: string) =>
+      app.planRule(ownerCtx, { name: "Acme", criteria, actions: { skipInbox: true } }, { changeId, messageId: viaGroup, processInbox: false });
+    await expect(plan({ from: ["news@acme.example", "other@acme.example"] }, "a")).rejects.toThrow(/group/);
+    await expect(plan({ from: ["news@acme.example"], to: ["somebody@else.example"] }, "b")).rejects.toThrow(/group/);
+    await expect(plan({ from: ["news@acme.example"], to: ["family@example.com"] }, "c")).resolves.toBeTruthy();
+  });
+
+  it("skips a message deleted between search and read, and counts exactly when fewer than 20 match", async () => {
+    const { app, mail } = setup();
+    const search = mail.search.bind(mail);
+    mail.search = async (criteria, options) => ({ ...(await search(criteria, options)), estimatedTotal: 3 });
+    const get = mail.getMessage.bind(mail);
+    let first = true;
+    mail.getMessage = async (id, options) => {
+      if (first) {
+        first = false;
+        throw new GmailApiError(404, "messages.get", "gone");
+      }
+      return get(id, options);
+    };
+    const change = await app.planRule(ctx, receipts, { changeId: "c", processInbox: false });
+    expect(change.preview.rows).toHaveLength(19);
+    // 20 found with more possible: Gmail's estimate is used, but never below what was found.
+    expect(change.preview.total).toBe(20);
+    const one = await app.planRule(
+      ctx,
+      { name: "Hello", criteria: { from: ["x@other.example"] }, actions: { skipInbox: true } },
+      { changeId: "d", processInbox: false },
+    );
+    expect(one.preview.total).toBe(1);
+  });
+
+  it("treats an evidence message that no longer exists as no evidence", async () => {
+    const { app } = setup();
+    await expect(
+      app.planRule(ctx, { name: "Acme", criteria: { from: ["@acme.example"] }, actions: { skipInbox: true } }, { changeId: "c", messageId: "gone", processInbox: false }),
+    ).rejects.toThrow(/DKIM/);
+  });
+
   it("refuses a rule whose filter would be over Gmail's size limit", async () => {
     const { app } = setup();
     const from = Array.from({ length: 80 }, (_, i) => `sender-number-${i}@example.org`);
@@ -166,6 +273,18 @@ describe("revise", () => {
     expect(revised.version).toBe(first.version + 1);
     expect(revised.rule.actions).toEqual({ addLabels: ["Bills"] });
     expect(revised.processInbox).toBe(true);
+  });
+
+  it("keeps the original message as evidence when a revision doesn't name one", async () => {
+    const { app, mail } = setup();
+    const signed = mail.addMessage({
+      headers: { From: "billing@acme.example", "Authentication-Results": "mx.example.com; dkim=pass header.i=@acme.example" },
+    });
+    const domainRule = { name: "Acme", criteria: { from: ["@acme.example"] }, actions: { skipInbox: true } };
+    await app.planRule(ctx, domainRule, { changeId: "cmd-1", messageId: signed, processInbox: false });
+    const revised = await app.revise(ctx, "cmd-1", { ...domainRule, actions: { addLabels: ["Acme"] } });
+    expect(revised.version).toBe(2);
+    expect(revised.evidenceMessageId).toBe(signed);
   });
 
   it("refuses an unknown or expired change", async () => {

@@ -35,6 +35,9 @@ export interface MailProvider {
   /** Moves messages to Trash; never deletes permanently. A message already gone counts as trashed. */
   trash(ids: readonly string[]): Promise<void>;
 
+  /** Puts messages in the inbox as unread, such as a reply Sifter sends that needs an answer. */
+  showInInbox(ids: readonly string[]): Promise<void>;
+
   /**
    * Creates a filter from validated criteria and actions; returns its ID.
    * Creating one identical to an existing filter returns that filter's ID, so

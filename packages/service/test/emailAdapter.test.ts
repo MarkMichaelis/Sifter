@@ -43,10 +43,15 @@ function setup(answers: Array<Interpretation | Error>) {
   };
   const applied: Array<{ id: string; version: number }> = [];
   const store = new InMemoryChangeStore();
+  // Like the real applier: applies a version once, and a repeat only reports it.
   const apply: ChangeApplier = {
-    async apply(_ctx, change: Change) {
-      applied.push({ id: change.id, version: change.version });
-      await store.replace({ ...change, status: "applied" }, change.version);
+    async apply(c, changeId, expectedVersion) {
+      const change = (await store.get(c.account, changeId)) as Change;
+      if (change.version !== expectedVersion) throw new Error("version conflict");
+      if (change.status === "pending") {
+        applied.push({ id: change.id, version: change.version });
+        await store.replace({ ...change, status: "applied" }, change.version);
+      }
       return { summary: `Applied ${change.rule.name}.` };
     },
   };
@@ -76,7 +81,7 @@ function setup(answers: Array<Interpretation | Error>) {
     const m = await mail.getMessage(id, { headers: ["Message-ID"] });
     return m.headers.find((h) => h.name === "Message-ID")!.value;
   }
-  return { mail, newsletter, requests, applied, command, run, messageIdOf };
+  return { mail, newsletter, requests, applied, store, command, run, messageIdOf };
 }
 
 describe("respondToCommand", () => {
@@ -160,13 +165,68 @@ describe("respondToCommand", () => {
     expect((await t.run(t.command("Undo.\n\nOn Mon, Acme wrote:\n> x\n"))).kind).toBe("not-available");
   });
 
-  it("asks for a new preview when yes answers a change that has expired or was already applied", async () => {
+  it("confirms again, without applying twice, when yes answers a change that was already applied", async () => {
     const t = setup([createRule]);
-    const first = t.command("Label these Receipts. Confirm.\n\nOn Mon, Acme wrote:\n> x\n");
-    const done = await t.run(first);
-    const yes = t.command("yes", { inReplyTo: await t.messageIdOf(sentIdOf(done)) });
-    const outcome = await t.run(yes);
-    expect(outcome.kind).toBe("not-pending");
+    const first = t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");
+    const preview = await t.messageIdOf(sentIdOf(await t.run(first)));
+    expect((await t.run(t.command("yes", { inReplyTo: preview }))).kind).toBe("applied");
+    expect((await t.run(t.command("ok", { inReplyTo: preview }))).kind).toBe("applied");
     expect(t.applied).toHaveLength(1);
+  });
+
+  it("asks for the command again when yes answers a change that has expired", async () => {
+    const t = setup([createRule]);
+    const first = t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");
+    const preview = await t.messageIdOf(sentIdOf(await t.run(first)));
+    const change = (await t.store.get(ctx.account, first)) as Change;
+    await t.store.replace({ ...change, expiresAt: 0 }, change.version);
+    expect((await t.run(t.command("yes", { inReplyTo: preview }))).kind).toBe("not-pending");
+    expect(t.applied).toEqual([]);
+  });
+
+  it("re-sends the current preview when yes answers an older preview or a reply that isn't a preview", async () => {
+    const revised: Interpretation = { intent: "revise", rule: { ...createRule.rule, actions: { addLabels: ["Bills"] } } } as Interpretation;
+    const t = setup([createRule, revised, { intent: "unclear", question: "Which label?" }]);
+    const first = t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");
+    const p1 = await t.messageIdOf(sentIdOf(await t.run(first)));
+    await t.run(t.command("Use Bills.", { inReplyTo: p1 }));
+    // Yes to the first preview, now out of date: nothing is applied, and the current one is shown.
+    const stale = await t.run(t.command("yes", { inReplyTo: p1 }));
+    expect(stale.kind).toBe("previewed");
+    expect(t.applied).toEqual([]);
+    expect(t.mail.sent.at(-1)?.text).toContain("changed since");
+    expect(t.mail.sent.at(-1)?.text).toContain("Bills");
+    // Yes to a question about the change isn't a yes to any preview either.
+    const asked = await t.run(t.command("Hmm.", { inReplyTo: await t.messageIdOf(sentIdOf(stale)) }));
+    expect(asked.kind).toBe("asked");
+    expect((await t.run(t.command("yes", { inReplyTo: await t.messageIdOf(sentIdOf(asked)) }))).kind).toBe("previewed");
+    expect(t.applied).toEqual([]);
+  });
+
+  it("addresses replies to the command address and puts them in the inbox unread, so answering one reaches Sifter", async () => {
+    const t = setup([createRule]);
+    const outcome = await t.run(t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n"));
+    const reply = t.mail.sent.at(-1)!;
+    expect(reply.to).toEqual(["user+sift@example.com"]);
+    const shown = await t.mail.getMessage(sentIdOf(outcome));
+    expect(shown.labelIds).toEqual(expect.arrayContaining(["INBOX", "UNREAD"]));
+  });
+
+  it("keeps line breaks, control characters and long text out of the subject and the table", async () => {
+    const longName: Interpretation = {
+      intent: "create",
+      rule: { ...createRule.rule, name: `Acme\u0007\u202e ${"x".repeat(90)}` },
+    } as Interpretation;
+    const t = setup([longName]);
+    const id = t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n", {
+      headers: { Subject: `Re: Hi\u2028Bcc: evil@example.net\u0000 ${"y".repeat(300)}` },
+    });
+    await t.run(id);
+    const reply = t.mail.sent.at(-1)!;
+    expect(reply.subject).not.toMatch(/[\u0000-\u001f\u007f\u2028\u2029]/);
+    expect(reply.subject.length).toBeLessThanOrEqual(200);
+    const nameLine = reply.text.split("\n").find((l) => l.startsWith("Rule name"))!;
+    expect(nameLine).not.toMatch(/[\u0007\u202e]/);
+    expect(nameLine.length).toBeLessThanOrEqual(160);
   });
 });

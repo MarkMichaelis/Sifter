@@ -46,6 +46,13 @@ describe("FakeMailProvider", () => {
     await expect(mail.createFilter({ listId: ["a.example.com"] }, { addLabels: ["A", "B"] })).rejects.toThrow(/one label/i);
   });
 
+  it("puts messages in the inbox as unread", async () => {
+    const mail = new FakeMailProvider("user@example.com");
+    const id = mail.addMessage({ headers: { From: "a@b.example" }, labelIds: ["SENT"] });
+    await mail.showInInbox([id]);
+    expect((await mail.getMessage(id)).labelIds).toEqual(["SENT", "INBOX", "UNREAD"]);
+  });
+
   it("moves a message out of the inbox when actions trash it", async () => {
     const mail = new FakeMailProvider(ACCOUNT);
     const id = mail.addMessage({ labelIds: ["INBOX"] });

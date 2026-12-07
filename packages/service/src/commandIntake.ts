@@ -26,6 +26,8 @@ export const COMMAND_TAGS = ["sift", "sifter"] as const;
 export const SIFTER_COMMAND_HEADER = "X-Sifter-Command";
 /** On Sifter's preview replies: the pending change the preview shows, which a "yes" applies. */
 export const SIFTER_CHANGE_HEADER = "X-Sifter-Change";
+/** On Sifter's preview replies only: the version of the change the preview shows. A "yes" applies only that version. */
+export const SIFTER_PREVIEW_HEADER = "X-Sifter-Preview";
 
 /**
  * Headers read from the replied-to message: everything sender identity and
@@ -71,6 +73,8 @@ export interface Command {
   /** The command's provider message ID: the key for claims, replies and pending changes. */
   messageId: string;
   threadId: string;
+  /** The +sift or +sifter address the command was sent to, as written; Sifter's replies go there. */
+  commandAddress: string;
   /** The command's RFC Message-ID, for threading Sifter's reply. */
   rfcMessageId?: string;
   /** The command's References chain; Sifter's reply appends rfcMessageId to it. */
@@ -95,6 +99,8 @@ export interface Command {
     sifterCommandId?: string;
     /** The X-Sifter-Change value (the pending change a preview shows), only when isSifterReply. */
     sifterChangeId?: string;
+    /** The X-Sifter-Preview value (the change version a preview shows), only when isSifterReply. */
+    sifterPreviewVersion?: number;
   };
 }
 
@@ -135,7 +141,8 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
   const recipients = ["To", "Cc", "Bcc"].flatMap((name) =>
     allHeaders(headers, name).flatMap((value) => parseAddressList(value).map((a) => a.address)),
   );
-  if (!recipients.some((r) => isCommandAddress(r, owner))) return { kind: "ignored", reason: "not-a-command" };
+  const commandAddress = recipients.find((r) => isCommandAddress(r, owner));
+  if (!commandAddress) return { kind: "ignored", reason: "not-a-command" };
   if (firstHeader(headers, SIFTER_COMMAND_HEADER) !== undefined) return { kind: "ignored", reason: "sifter-reply" };
 
   if (!sentByOwner(meta, owner)) return { kind: "ignored", reason: "not-sent-by-owner" };
@@ -155,6 +162,7 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
   const command: Command = {
     messageId,
     threadId: meta.threadId,
+    commandAddress,
     references,
     subject,
     text: extracted.text,
@@ -167,7 +175,7 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
   const wanted = [...inReplyTo, ...references.slice(-1)];
   let original: MailMessage | undefined;
   if (wanted.length) {
-    const thread = await mail.getThread(meta.threadId, [...REPLIED_TO_HEADERS, SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER]);
+    const thread = await mail.getThread(meta.threadId, [...REPLIED_TO_HEADERS, SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_PREVIEW_HEADER]);
     for (const id of wanted) {
       const found = thread.filter(
         (m) => m.id !== messageId && messageIds(firstHeader(headersFromList(m.headers), "Message-ID"))[0] === id,
@@ -181,12 +189,15 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
       const sifterCommandId = firstHeader(headersFromList(original.headers), SIFTER_COMMAND_HEADER)?.trim();
       const isSifterReply = sifterCommandId !== undefined && sentByOwner(original, owner);
       const sifterChangeId = firstHeader(headersFromList(original.headers), SIFTER_CHANGE_HEADER)?.trim();
+      const previewHeader = firstHeader(headersFromList(original.headers), SIFTER_PREVIEW_HEADER)?.trim();
+      const sifterPreviewVersion = previewHeader && /^[1-9]\d{0,8}$/.test(previewHeader) ? Number(previewHeader) : undefined;
       command.repliedTo = {
         messageId: original.id,
         headers: original.headers.filter((h) => REPLIED_TO_HEADERS.some((n) => n.toLowerCase() === h.name.toLowerCase())),
         isSifterReply,
         ...(isSifterReply ? { sifterCommandId } : {}),
         ...(isSifterReply && sifterChangeId ? { sifterChangeId } : {}),
+        ...(isSifterReply && sifterPreviewVersion ? { sifterPreviewVersion } : {}),
       };
     }
   }

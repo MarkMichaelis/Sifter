@@ -7,7 +7,7 @@ import {
   toGmailSearchQuery,
   type Criteria,
 } from "@sifter/core";
-import type { MailMessage, MailProvider } from "@sifter/gmail";
+import { GmailApiError, type MailMessage, type MailProvider } from "@sifter/gmail";
 import type { CallerContext, Preview, PreviewRow } from "./types.js";
 
 export const PREVIEW_ROWS = 20;
@@ -20,6 +20,8 @@ const PREVIEW_HEADERS = [
   "Subject",
   "List-Id",
   "Delivered-To",
+  "X-Original-To",
+  "Return-Path",
   "Sender",
   "Reply-To",
   "X-Original-From",
@@ -29,7 +31,6 @@ const PREVIEW_HEADERS = [
 
 /** Columns for criteria beyond those every row shows. */
 const EXTRA_COLUMNS: Array<[keyof Criteria, string]> = [
-  ["to", "to"],
   ["cc", "cc"],
   ["deliveredTo", "deliveredTo"],
   ["category", "category"],
@@ -39,16 +40,30 @@ const EXTRA_COLUMNS: Array<[keyof Criteria, string]> = [
 export async function buildPreview(mail: MailProvider, ctx: CallerContext, criteria: Criteria): Promise<Preview> {
   const { ids, estimatedTotal } = await mail.search(criteria, { max: PREVIEW_ROWS });
   const headerNames = criteria.header ? [...PREVIEW_HEADERS, criteria.header.name] : PREVIEW_HEADERS;
-  const messages = await Promise.all(ids.map((id) => mail.getMessage(id, { headers: headerNames })));
+  // A message deleted between the search and the read is just left out.
+  const messages = (await Promise.all(ids.map((id) => getIfExists(mail, id, headerNames)))).filter(
+    (m): m is MailMessage => m !== undefined,
+  );
   const columns = EXTRA_COLUMNS.filter(([key]) => criteria[key] !== undefined).map(([, name]) => name);
   const rows = messages.map((m) => row(m, ctx, criteria, columns));
   return {
-    total: Math.max(estimatedTotal, ids.length),
+    // Fewer than a page found means the search saw them all; Gmail's estimate is only for larger matches.
+    total: ids.length < PREVIEW_ROWS ? ids.length : Math.max(estimatedTotal, ids.length),
     samples: rows.slice(0, SAMPLES).map((r) => r.subject),
     rows,
     columns,
     query: toGmailSearchQuery(criteria),
   };
+}
+
+/** The message, or undefined when it no longer exists. */
+export async function getIfExists(mail: MailProvider, id: string, headers: string[]): Promise<MailMessage | undefined> {
+  try {
+    return await mail.getMessage(id, { headers });
+  } catch (error) {
+    if (error instanceof GmailApiError && error.status === 404) return undefined;
+    throw error;
+  }
 }
 
 function row(message: MailMessage, ctx: CallerContext, criteria: Criteria, columns: string[]): PreviewRow {
@@ -80,8 +95,8 @@ function row(message: MailMessage, ctx: CallerContext, criteria: Criteria, colum
     } else if (column === "header" && criteria.header) {
       result.values[column] = firstHeader(headers, criteria.header.name) ?? "";
     } else {
-      const name = { to: "To", cc: "Cc", deliveredTo: "Delivered-To" }[column] ?? column;
-      result.values[column] = firstHeader(headers, name) ?? "";
+      const names = { cc: ["Cc"], deliveredTo: ["Delivered-To", "X-Original-To"] }[column] ?? [column];
+      result.values[column] = names.map((n) => firstHeader(headers, n)).find((v) => v) ?? "";
     }
   }
   return result;

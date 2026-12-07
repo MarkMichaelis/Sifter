@@ -71,6 +71,8 @@ export interface Change {
   enforcement: Enforcement;
   filters: PlannedFilter[];
   processInbox: boolean;
+  /** The message whose headers were the sender evidence, kept for revisions. */
+  evidenceMessageId?: string;
   preview: Preview;
   channel: CallerContext["channel"];
   createdAt: number;
