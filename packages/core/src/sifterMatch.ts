@@ -19,7 +19,7 @@ export function enforcementFor(criteria: Criteria): Enforcement {
 /**
  * Whether a message's headers satisfy every criterion, as Gmail would read
  * them: an address matches exactly, `@domain` matches that domain and only
- * it, `to` includes Cc, `deliveredTo` reads Delivered-To, and a header
+ * it, `to` includes Cc, `deliveredTo` reads the topmost Delivered-To, and a header
  * matches when its whole value (angle brackets aside) is the value or, for an
  * address or domain, when one of its addresses matches. Criteria outside SIFTER_CRITERIA never match, so nothing is acted on that wasn't checked.
  */
@@ -33,8 +33,9 @@ export function matchesHeaders(criteria: Criteria, headers: HeaderMap): boolean 
   if (!anyOf(criteria.from, addresses("From"))) return false;
   if (!anyOf(criteria.to, addresses("To", "Cc"))) return false;
   if (!anyOf(criteria.cc, addresses("Cc"))) return false;
-  // Delivered-To only: Gmail's deliveredto: search reads that, and a sender can write X-Original-To.
-  if (!anyOf(criteria.deliveredTo, addresses("Delivered-To"))) return false;
+  // The topmost Delivered-To only, the one Gmail adds: a sender can write X-Original-To, or more Delivered-To below it.
+  const delivered = parseAddressList(firstHeader(headers, "Delivered-To")).map((a) => a.address.toLowerCase());
+  if (!anyOf(criteria.deliveredTo, delivered)) return false;
   if (criteria.listId) {
     const id = parseListId(firstHeader(headers, "List-Id"));
     if (!id || !criteria.listId.some((l) => l.toLowerCase() === id)) return false;

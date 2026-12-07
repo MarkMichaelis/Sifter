@@ -136,6 +136,7 @@ describe("rules Sifter enforces itself", () => {
   });
 
   it("goes on to the other rules when one fails on a message, and reports the failure after", async () => {
+    // (The failing call here is the first rule's label; the star still goes on.)
     const t = setup();
     await t.app.planRule(ctx, rule, { changeId: "c1", processInbox: false });
     await t.app.apply(ctx, "c1", 1);
@@ -153,6 +154,50 @@ describe("rules Sifter enforces itself", () => {
     };
     await expect(t.app.enforceRules(ctx, sale)).rejects.toThrow("boom");
     expect((await t.mail.getMessage(sale)).labelIds).toContain("STARRED");
+  });
+
+  it("narrows your own From by a sender header only for the group a message came through, and only by the original-sender headers", async () => {
+    const t = setup();
+    for (const name of ["Reply-To", "Mail-Followup-To", "Errors-To", "X-Original-From"]) {
+      await expect(
+        t.app.planRule(ctx, { ...rule, criteria: { from: ["user@example.com"], header: { name, value: "list@lists.example" } } }, { changeId: `c-${name}`, processInbox: false }),
+      ).rejects.toThrow(/your own address/);
+    }
+  });
+
+  it("reads a header value in angle brackets as the address inside", async () => {
+    const t = setup();
+    const evidence = t.mail.addMessage({
+      headers: { From: "'Shop' via Family <family@example.org>", To: "family@example.org", "X-Original-From": "news@shop.example", Subject: "Sale" },
+      labelIds: ["INBOX"],
+    });
+    await expect(
+      t.app.planRule(ctx, { ...rule, criteria: { to: ["user@example.com"], header: { name: "Resent-Reply-To", value: "<news@shop.example>" } } }, { changeId: "c1", messageId: evidence, processInbox: false }),
+    ).rejects.toThrow(/came through the group/);
+  });
+
+  it("takes a message out of the inbox only after every matching rule's other actions worked, so a retry finishes them", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, rule, { changeId: "c1", processInbox: false });
+    await t.app.apply(ctx, "c1", 1);
+    await t.app.planRule(ctx, { ...rule, name: "Star it", actions: { star: true } }, { changeId: "c2", processInbox: false });
+    await t.app.apply(ctx, "c2", 1);
+    const sale = t.viaGroup("news@shop.example", "Sale");
+    const real = t.mail.applyActions.bind(t.mail);
+    let failStar = true;
+    t.mail.applyActions = async (ids, actions) => {
+      if (actions.star && failStar) {
+        failStar = false;
+        throw Object.assign(new Error("busy"), { status: 429 });
+      }
+      return real(ids, actions);
+    };
+    await expect(t.app.enforceRules(ctx, sale)).rejects.toThrow("busy");
+    expect((await t.mail.getMessage(sale)).labelIds).toContain("INBOX");
+    expect((await t.app.enforceRules(ctx, sale)).sort()).toEqual(["c1", "c2"]);
+    const labels = (await t.mail.getMessage(sale)).labelIds;
+    expect(labels).toContain("STARRED");
+    expect(labels).not.toContain("INBOX");
   });
 });
 

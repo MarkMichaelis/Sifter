@@ -25,6 +25,8 @@ const SENDER_HEADERS = new Set([
   "mail-reply-to",
   "mail-followup-to",
 ]);
+/** Headers a group sets to the message's original sender. */
+const ORIGINAL_SENDER_HEADERS = new Set(["x-original-from", "x-original-sender", "sender"]);
 /** Second-level labels under a country code that are public suffixes (co.uk, com.au and the like). */
 const PUBLIC_SECOND_LEVEL = new Set(["co", "com", "org", "net", "ac", "gov", "edu", "ne", "or", "go", "gv", "mil", "ltd", "plc"]);
 /**
@@ -115,11 +117,12 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
   }
 
   // A header holding a bare address or domain names a sender, whatever it is called (List-ID aside).
+  // Read as Sifter matches it: a value in angle brackets is the address inside.
+  const header = criteria.header && { name: criteria.header.name, value: criteria.header.value.replace(/^<(.*)>$/, "$1") };
   const senderHeader =
-    criteria.header &&
-    (SENDER_HEADERS.has(criteria.header.name.toLowerCase()) ||
-      (criteria.header.name.toLowerCase() !== "list-id" && (ADDRESS.test(criteria.header.value) || DOMAIN.test(criteria.header.value))))
-      ? criteria.header
+    header &&
+    (SENDER_HEADERS.has(header.name.toLowerCase()) || (header.name.toLowerCase() !== "list-id" && (ADDRESS.test(header.value) || DOMAIN.test(header.value))))
+      ? header
       : undefined;
   const from = [...(criteria.from ?? []), ...(senderHeader ? [senderHeader.value] : [])];
   for (const entry of from) {
@@ -131,9 +134,12 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
   // Sifter checks a header and the From together, so your own address in From narrowed by
   // a sender header naming someone else is the group-and-original-sender rule (spec: mail that appears to be from you).
   const namesOther = (v: string) => (isAddress(v) ? !owners.has(canonicalAddress(v)) : !ownerDomains.has(v.replace(/^@/, "").toLowerCase()));
-  // Only a header that names who sent the message, not a recipient or any header that merely holds an address.
-  const realSenderHeader = !!senderHeader && SENDER_HEADERS.has(senderHeader.name.toLowerCase()) && senderHeader.name.toLowerCase() !== "from";
-  const narrowedBySender = sifter && realSenderHeader && namesOther(senderHeader!.value);
+  // Only the group a message came through, alone in From, with a header that carries the original sender:
+  // the group-and-original-sender rule. Headers you set yourself (Reply-To and the like) never count.
+  const via = evidence?.via ? canonicalAddress(evidence.via.address) : undefined;
+  const fromIsVia = !!via && !!criteria.from?.length && criteria.from.every((a) => isAddress(a) && canonicalAddress(a) === via);
+  const originalHeader = !!senderHeader && ORIGINAL_SENDER_HEADERS.has(senderHeader.name.toLowerCase());
+  const narrowedBySender = sifter && fromIsVia && originalHeader && namesOther(senderHeader!.value);
   const ownAddress = !narrowedBySender && from.some((f) => isAddress(f) && owners.has(canonicalAddress(f)));
   const ownDomain = !narrowedBySender && from.some((f) => !isAddress(f) && ownerDomains.has(f.replace(/^@/, "").toLowerCase()));
   // An OR alternative made only of pieces of your own address would match all of your own mail.

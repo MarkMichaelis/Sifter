@@ -24,6 +24,8 @@ export class GmailApiError extends Error {
     readonly status: number,
     readonly operation: string,
     detail: string,
+    /** Gmail refused for a rate limit (429, or a 403 whose reason is rateLimitExceeded): a later try may pass. */
+    readonly rateLimited = false,
   ) {
     super(`Gmail ${operation} failed (${status})${detail ? `: ${detail}` : ""}.`);
     this.name = "GmailApiError";
@@ -345,7 +347,7 @@ export class GmailProvider implements MailProvider {
         await this.sleep(backoff(attempt));
         continue;
       }
-      throw new GmailApiError(res.status, operation, errorDetail(body));
+      throw new GmailApiError(res.status, operation, errorDetail(body), rateLimited);
     }
   }
 }

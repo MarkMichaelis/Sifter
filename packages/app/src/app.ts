@@ -1,4 +1,4 @@
-import { criteriaLength, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, type GroupMember, type SenderIdentity } from "@sifter/core";
+import { type Actions, criteriaLength, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, type GroupMember, type SenderIdentity } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
 import { applyChange, filtersFor, sameMember } from "./apply.js";
 import { memberCriteria, normalMember } from "./members.js";
@@ -137,20 +137,27 @@ export function createApp(deps: AppDependencies) {
       const message = await getIfExists(deps.mail, messageId, [...new Set([...SIFTER_HEADERS, ...names])]);
       if (!message || !message.labelIds.includes("INBOX")) return [];
       const headers = headersFromList(message.headers);
-      const acted: string[] = [];
+      const matching = rules.filter((r) => matchesHeaders(r.criteria, headers));
+      if (!matching.length) return [];
+      // Everything but taking the message out of the inbox first, rule by rule; one failing doesn't stop the others.
       const failures: unknown[] = [];
-      for (const rule of rules) {
-        if (!matchesHeaders(rule.criteria, headers)) continue;
-        // One rule failing doesn't stop the others; the first failure is reported after.
+      for (const rule of matching) {
+        const { skipInbox: _skip, trash: _trash, ...rest } = rule.actions;
+        if (!Object.values(rest).some((v) => v === true || (Array.isArray(v) && v.length > 0))) continue;
         try {
-          await deps.mail.applyActions([messageId], rule.actions);
-          acted.push(rule.id);
+          await deps.mail.applyActions([messageId], rest as Actions);
         } catch (error) {
           failures.push(error);
         }
       }
-      if (failures.length) throw failures[0];
-      return acted;
+      // While anything failed the message stays in the inbox, so a retry runs every matching rule again.
+      if (failures.length === 1) throw failures[0];
+      if (failures.length > 1) throw new AggregateError(failures, `${failures.length} of Sifter's rules failed on message ${messageId}.`);
+      // Then, in one step, out of the inbox for every rule that asks.
+      const skipInbox = matching.some((r) => r.actions.skipInbox);
+      const trash = matching.some((r) => r.actions.trash);
+      if (skipInbox || trash) await deps.mail.applyActions([messageId], { ...(skipInbox ? { skipInbox: true } : {}), ...(trash ? { trash: true } : {}) } as Actions);
+      return matching.map((r) => r.id);
     },
 
     /** Applies a change at the version the caller saw; see applyChange. */
