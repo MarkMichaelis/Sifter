@@ -49,6 +49,22 @@ describe("importing existing filters", () => {
     expect(await t.rules.listUnmanaged(ctx.account)).toHaveLength(1);
   });
 
+  it("finishes an import that stopped partway, logging each rule exactly once", async () => {
+    const t = setup();
+    const first = t.mail.addExistingFilter({ criteria: { from: "a@b.example" }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
+    const second = t.mail.addExistingFilter({ criteria: { from: "c@d.example" }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
+    const logChange = t.rules.logChange.bind(t.rules);
+    let calls = 0;
+    t.rules.logChange = async (account, entry) => {
+      if (++calls === 2) throw new Error("Sheets unavailable");
+      return logChange(account, entry);
+    };
+    await expect(t.app.importFilters(ctx)).rejects.toThrow(/Sheets unavailable/);
+    const again = await t.app.importFilters(ctx);
+    expect(again).toEqual({ imported: [second], alreadyManaged: 1, unmanaged: [] });
+    expect((await t.rules.readLog(ctx.account)).map((e) => e.ruleId)).toEqual([`import-${first}`, `import-${second}`]);
+  });
+
   it("an imported rule can be deleted like any other, which removes its filter", async () => {
     const t = setup();
     const id = t.mail.addExistingFilter({ criteria: { from: "a@b.example" }, addLabels: [], removeLabels: [{ id: "INBOX" }] });

@@ -1,6 +1,6 @@
 import type { ExistingFilter } from "./filterBackup.js";
 import { toGmailSearchQuery } from "./gmailQuery.js";
-import { Actions, Criteria } from "./rules.js";
+import { Actions, Criteria, SearchText } from "./rules.js";
 
 /** A rule taken over from an existing filter, before Sifter gives it an ID. */
 export interface ImportedRule {
@@ -10,6 +10,7 @@ export interface ImportedRule {
 }
 
 const TOKEN = /^[^\s"(){}-][^\s"(){}]*$/;
+const KNOWN_CRITERIA = new Set(["from", "to", "subject", "query", "negatedQuery", "hasAttachment", "excludeChats", "size", "sizeComparison"]);
 
 /**
  * Turns an existing Gmail filter into a rule that matches and does the same
@@ -27,6 +28,7 @@ export function importFilter(filter: ExistingFilter): { rule: ImportedRule } | {
   const actions: Record<string, unknown> = {};
   const labels: string[] = [];
   for (const label of filter.addLabels) {
+    if (label.name && label.name !== label.name.trim()) return { reason: `It adds the label "${label.name}", whose name starts or ends with spaces, which a rule can't keep.` };
     if (label.name) labels.push(label.name);
     else if (label.id === "STARRED") actions.star = true;
     else if (label.id === "TRASH") actions.trash = true;
@@ -39,6 +41,7 @@ export function importFilter(filter: ExistingFilter): { rule: ImportedRule } | {
   for (const label of filter.removeLabels) {
     if (label.name) return { reason: `It removes the label ${label.name}, which a Sifter rule can't do.` };
     const action = { INBOX: "skipInbox", UNREAD: "markRead", SPAM: "neverSpam", IMPORTANT: "markNotImportant" }[label.id];
+    if (!action && /^Label_/i.test(label.id)) return { reason: `It removes a label that no longer exists (${label.id}).` };
     if (!action) return { reason: `It removes the system label ${label.id}, which a Sifter rule can't do.` };
     actions[action] = true;
   }
@@ -46,6 +49,18 @@ export function importFilter(filter: ExistingFilter): { rule: ImportedRule } | {
   if (!parsedActions.success) return { reason: `Its actions can't be held by a rule: ${parsedActions.error.issues.map((i) => i.message).join("; ")}` };
 
   const c = filter.criteria;
+  const unknown = Object.keys(c).filter((key) => !KNOWN_CRITERIA.has(key) && (c as Record<string, unknown>)[key] !== undefined);
+  if (unknown.length) return { reason: `Its criteria include ${unknown.join(", ")}, which a rule can't hold.` };
+  if (c.size !== undefined && c.sizeComparison !== "larger" && c.sizeComparison !== "smaller") {
+    return { reason: "Its size criterion has no larger or smaller comparison, which a rule can't hold." };
+  }
+  // Each piece must stand on its own: wrapped and joined, an unbalanced one could pair up with another and change meaning.
+  for (const [field, value] of [["From", c.from], ["To", c.to], ["search", c.query], ["does-not-have search", c.negatedQuery], ["subject", c.subject]] as const) {
+    if (!value) continue;
+    const checked = SearchText.safeParse(value);
+    const isList = (field === "From" || field === "To") && senderList(value) !== undefined;
+    if (!checked.success && !isList) return { reason: `Its ${field} can't be held by a rule: ${checked.error.issues.map((i) => i.message).join("; ")}` };
+  }
   const criteria: Record<string, unknown> = {};
   const words: string[] = [];
   for (const [field, value] of [["from", c.from], ["to", c.to]] as const) {

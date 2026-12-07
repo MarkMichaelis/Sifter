@@ -95,7 +95,8 @@ for (const [kind, make] of [
       await store.putUnmanaged(ACCOUNT, { filterId: "f7", reason: "It forwards mail.", filter });
       await store.putUnmanaged(ACCOUNT, { filterId: "f7", reason: "It forwards mail, still.", filter });
       expect(await store.listUnmanaged(ACCOUNT)).toEqual([{ filterId: "f7", reason: "It forwards mail, still.", filter }]);
-      expect(await store.listUnmanaged("other@example.com").catch(() => [])).toEqual([]);
+      if (kind === "in memory") expect(await store.listUnmanaged("other@example.com")).toEqual([]);
+      else await expect(store.listUnmanaged("other@example.com")).rejects.toThrow(/no rule spreadsheet/i);
     });
 
     it("logs a change once, however often it is logged", async () => {
@@ -149,6 +150,36 @@ describe("SheetsRuleStore", () => {
     await store.logChange(ACCOUNT, entry);
     sheets.tab(id, "Log")[1]![SHEET_TABS.Log.indexOf("Time")] = "46000";
     await expect(store.readLog(ACCOUNT)).rejects.toThrow(/Log row 2/);
+  });
+
+  it("adds the Unmanaged tab, with its header row, to a spreadsheet made before it existed", async () => {
+    const { sheets, id, store } = await sheetsStore();
+    sheets.spreadsheets.get(id)!.delete("Unmanaged");
+    expect(await store.listUnmanaged(ACCOUNT)).toEqual([]);
+    expect(sheets.tab(id, "Unmanaged")[0]).toEqual(SHEET_TABS.Unmanaged);
+    const filter = { id: "f7", criteria: { from: "a@b.example" }, addLabels: [], removeLabels: [], forward: "x@y.example" };
+    sheets.spreadsheets.get(id)!.delete("Unmanaged");
+    await store.putUnmanaged(ACCOUNT, { filterId: "f7", reason: "It forwards mail.", filter });
+    expect(await store.listUnmanaged(ACCOUNT)).toEqual([{ filterId: "f7", reason: "It forwards mail.", filter }]);
+    // Another writer adding the tab first is fine.
+    sheets.spreadsheets.get(id)!.delete("Unmanaged");
+    const racing = new SheetsRuleStore({
+      tokens,
+      fetch: async (input, init) => {
+        const response = await sheets.fetch(input as string, init);
+        if (String(input).endsWith(":batchUpdate")) return new Response(JSON.stringify({ error: { message: 'Invalid requests[0].addSheet: A sheet with the name "Unmanaged" already exists.' } }), { status: 400 });
+        return response;
+      },
+      spreadsheetFor: () => id,
+    });
+    expect(await racing.listUnmanaged(ACCOUNT)).toEqual([]);
+  });
+
+  it("refuses a hand-edited Unmanaged row that isn't a filter", async () => {
+    const { sheets, id, store } = await sheetsStore();
+    await store.putUnmanaged(ACCOUNT, { filterId: "f7", reason: "It forwards mail.", filter: { id: "f7", criteria: {}, addLabels: [], removeLabels: [] } });
+    sheets.tab(id, "Unmanaged")[1]![2] = JSON.stringify({ id: "f7" });
+    await expect(store.listUnmanaged(ACCOUNT)).rejects.toThrow(/Unmanaged row 2/);
   });
 
   it("uses the per-file Drive scope that the setup already authorizes", () => {

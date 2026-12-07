@@ -54,5 +54,33 @@ describe("importing an existing filter as a rule", () => {
     expect(importFilter(filter({ criteria: { from: "a@b.example" }, removeLabels: [{ id: "Label_1", name: "Old" }] }))).toMatchObject({ reason: expect.stringMatching(/removes the label/) });
     expect(importFilter(filter({ criteria: { from: "a@b.example" }, addLabels: [{ id: "TRASH" }, { id: "STARRED" }] }))).toMatchObject({ reason: expect.stringMatching(/Trash/) });
     expect(importFilter(filter({ criteria: { excludeChats: true }, removeLabels: [{ id: "INBOX" }] }))).toMatchObject({ reason: expect.stringMatching(/narrows/) });
+    expect(importFilter(filter({ criteria: { from: "a@b.example" }, removeLabels: [{ id: "Label_9" }] }))).toMatchObject({ reason: expect.stringMatching(/no longer exists/) });
+    expect(importFilter(filter({ criteria: { from: "a@b.example" }, addLabels: [{ id: "Label_1", name: " Padded " }] }))).toMatchObject({ reason: expect.stringMatching(/spaces/) });
+  });
+
+  it("refuses each From, To or search that isn't balanced on its own, rather than letting the pieces pair up", () => {
+    const inbox = { removeLabels: [{ id: "INBOX" }] };
+    expect(importFilter(filter({ criteria: { from: "Acme Billing", query: "a) OR (b" }, ...inbox }))).toMatchObject({ reason: expect.stringMatching(/Parentheses/) });
+    expect(importFilter(filter({ criteria: { from: "x y) OR (z w" }, ...inbox }))).toMatchObject({ reason: expect.stringMatching(/Parentheses/) });
+    expect(importFilter(filter({ criteria: { from: '"Acme', query: 'foo"' }, ...inbox }))).toMatchObject({ reason: expect.stringMatching(/Quotes/) });
+    expect(importFilter(filter({ criteria: { from: "{a@b.example OR c@d.example}" }, ...inbox }))).toMatchObject({ reason: expect.stringMatching(/Braces/) });
+  });
+
+  it("refuses criteria it can't carry over instead of dropping them", () => {
+    const inbox = { removeLabels: [{ id: "INBOX" }] };
+    expect(importFilter(filter({ criteria: { from: "a@b.example", size: 5000 }, ...inbox }))).toMatchObject({ reason: expect.stringMatching(/size/) });
+    expect(importFilter(filter({ criteria: { from: "a@b.example", size: 5000, sizeComparison: "unspecified" }, ...inbox }))).toMatchObject({ reason: expect.stringMatching(/size/) });
+    const unknown = { from: "a@b.example", someNewField: "x" } as unknown as ExistingFilter["criteria"];
+    expect(importFilter(filter({ criteria: unknown, ...inbox }))).toMatchObject({ reason: expect.stringMatching(/someNewField/) });
+  });
+
+  it("recompiles search-word and list imports to the same Gmail criteria", () => {
+    const inbox = { removeLabels: [{ id: "INBOX" }] };
+    const named = importFilter(filter({ criteria: { from: "Acme Billing" }, ...inbox }));
+    if (!("rule" in named)) throw new Error("not imported");
+    expect(toGmailFilterCriteria(named.rule.criteria)).toEqual({ query: "(from:(Acme Billing))" });
+    const list = importFilter(filter({ criteria: { from: "(a@b.example OR c@d.example)" }, ...inbox }));
+    if (!("rule" in list)) throw new Error("not imported");
+    expect(toGmailFilterCriteria(list.rule.criteria)).toEqual({ from: "a@b.example OR c@d.example" });
   });
 });
