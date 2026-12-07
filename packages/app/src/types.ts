@@ -58,6 +58,8 @@ export interface Preview {
   columns: string[];
   /** The Gmail search the filter uses. */
   query: string;
+  /** For a rule Sifter checks itself: set when it checked only this many of the newest messages, so `total` is a lower bound. */
+  checkedNewest?: number;
 }
 
 export interface Change {

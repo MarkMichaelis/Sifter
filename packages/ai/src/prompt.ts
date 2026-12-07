@@ -18,6 +18,7 @@ Choosing criteria, when the person doesn't say:
 3. If it comes from an automated address (noreply, notifications and similar), match the sender's domain.
 4. Otherwise match the exact sender address.
 A suggested match, when given, already applies these rules; prefer it.
+A rule that matches a header is checked by Sifter itself: besides the header it may match only senders (from), recipients (to, cc, deliveredTo) and the listId, and needs at least one of those; it can't join a group or use "never send to spam".
 Give every yes/no action, false when it doesn't apply.
 
 Allowed actions only: add a label, skip the inbox (archive), mark as read, star, never send to spam, mark not important, move to Trash. There is no way to forward mail or delete it permanently; if asked, answer unclear and say so.

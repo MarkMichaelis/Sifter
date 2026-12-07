@@ -64,11 +64,13 @@ export async function buildPreview(mail: MailProvider, ctx: CallerContext, crite
   const headerNames = criteria.header ? [...PREVIEW_HEADERS, criteria.header.name] : PREVIEW_HEADERS;
   let messages: MailMessage[];
   let total: number;
+  let checkedNewest: number | undefined;
   if (enforcement === "sifter") {
     // Gmail can't count these, so the total is what Sifter found among the newest it checked.
     const found = await sifterMatches(mail, criteria, { max: SIFTER_PREVIEW_SCAN, headers: headerNames });
     messages = found.messages.slice(0, PREVIEW_ROWS);
     total = found.messages.length;
+    if (found.scanned >= SIFTER_PREVIEW_SCAN) checkedNewest = found.scanned;
   } else {
     const { ids, estimatedTotal } = await mail.search(criteria, { max: PREVIEW_ROWS });
     // A message deleted between the search and the read is just left out.
@@ -80,6 +82,7 @@ export async function buildPreview(mail: MailProvider, ctx: CallerContext, crite
   const rows = messages.map((m) => row(m, ctx, criteria, columns));
   return {
     total,
+    ...(checkedNewest ? { checkedNewest } : {}),
     samples: rows.slice(0, SAMPLES).map((r) => r.subject),
     rows,
     columns,

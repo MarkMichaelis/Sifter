@@ -41,6 +41,9 @@ describe("matching a message's headers", () => {
     expect(match({ to: ["other@example.net"] })).toBe(true);
     expect(match({ to: ["nobody@example.net"] })).toBe(false);
     expect(match({ deliveredTo: ["me@example.com"] })).toBe(true);
+    // Delivered-To only, as Gmail's deliveredto: search reads it; a sender can write X-Original-To.
+    const forged = headers({ From: "a@b.example", "Delivered-To": "me@example.com", "X-Original-To": "alias@example.com" });
+    expect(matchesHeaders({ deliveredTo: ["alias@example.com"] }, forged)).toBe(false);
     expect(match({ cc: ["family@example.org"] })).toBe(false);
     expect(match({ listId: ["family.example.org"] })).toBe(true);
     expect(match({ listId: ["example.org"] })).toBe(false);

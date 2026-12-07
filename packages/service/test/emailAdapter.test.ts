@@ -639,6 +639,8 @@ describe("respondToCommand", () => {
     const preview = renderPreview(change);
     expect(preview).toMatch(/Sifter checks this rule itself, with no Gmail filter/);
     expect(preview).not.toMatch(/^Filter:/m);
+    const capped = renderPreview({ ...change, preview: { ...change.preview, total: 7, checkedNewest: 200 } });
+    expect(capped).toMatch(/This matches at least 7 messages among the newest 200 Sifter checked/);
     const applied = renderApplied(await t.app.apply(ctx, "s1", 1));
     expect(applied).toMatch(/Sifter checks it itself; no Gmail filter/);
     expect(renderRules(await t.app.listRules(ctx), [])).toMatch(/checked by Sifter/);

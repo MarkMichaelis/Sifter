@@ -338,7 +338,7 @@ export function renderPreview(change: Change): string {
     "",
     'Reply "yes" to delete it.',
   ] : [
-    `This matches ${count}${samples}.`,
+    preview.checkedNewest ? `This matches at least ${count} among the newest ${preview.checkedNewest} Sifter checked${samples}.` : `This matches ${count}${samples}.`,
     change.enforcement === "sifter"
       ? `Sifter checks this rule itself, with no Gmail filter, since Gmail filters can't match the header: \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}. It acts on new inbox mail within about a minute, and only while Sifter is running.`
       : `Filter: \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}.`,
