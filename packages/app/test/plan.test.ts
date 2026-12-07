@@ -355,6 +355,17 @@ describe("planRule", () => {
     for (const listId of ["com", "example"]) {
       await expect(plan({ from: ["family@example.com"], listId: [listId] }, `l-${listId}`), listId).rejects.toThrow(PlanError);
     }
+    // A name that happens to contain a piece of your address still narrows, as long as every alternative does.
+    for (const hasWords of ['"Family Handyman"', '"Acme.com Deals"', "Example Times", '"Mark\'s Deals"']) {
+      const groupCtx = { ...ctx, ownerAddresses: ["user@example.com", "family@example.com"] };
+      expect(validateRuleInput({ name: "N", criteria: { from: ["family@example.com"], hasWords }, actions: { skipInbox: true } }, groupCtx), hasWords).toBeTruthy();
+    }
+    await expect(plan({ from: ["family@example.com"], hasWords: '"acme" OR "family"' }, "n-or")).rejects.toThrow(PlanError);
+    await expect(plan({ from: ["family@example.com"], header: { name: "X-BeenThere", value: "family" } }, "n-h")).rejects.toThrow(PlanError);
+    // A header holding a bare domain or address names a sender, whatever it is called.
+    await expect(
+      plan({ header: { name: "X-Env-Sender", value: "@acme.example" } }, "n-env"),
+    ).rejects.toThrow(/DKIM/);
     // A word that merely contains your domain is not your domain.
     expect(
       validateRuleInput({ name: "S", criteria: { listId: ["billing.acme.example"], hasWords: "notexample.com sale" }, actions: { skipInbox: true } }, ctx),
