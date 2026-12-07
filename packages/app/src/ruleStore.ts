@@ -56,6 +56,8 @@ export interface RuleStore {
   listGroups(account: string): Promise<StoredGroup[]>;
   getGroup(account: string, name: string): Promise<StoredGroup | undefined>;
   putGroup(account: string, group: StoredGroup): Promise<void>;
+  /** Removes a group's record, by name in any case; removing one that isn't there does nothing. */
+  deleteGroup(account: string, name: string): Promise<void>;
   /** Adds a log row, once per change and action: logging the same again adds nothing. */
   logChange(account: string, entry: LogEntry): Promise<void>;
   /** The log, oldest first. */
@@ -128,6 +130,10 @@ export class InMemoryRuleStore implements RuleStore {
       throw new Error(`The group "${group.name}" is too long for the rule store.`);
     }
     this.groups.set(key(account, group.name.toLowerCase()), structuredClone(group));
+  }
+
+  async deleteGroup(account: string, name: string): Promise<void> {
+    this.groups.delete(key(account, name.toLowerCase()));
   }
 }
 

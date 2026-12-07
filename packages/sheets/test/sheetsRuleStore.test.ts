@@ -81,6 +81,18 @@ for (const [kind, make] of [
       expect((await store.listGroups(ACCOUNT)).map((g) => g.name)).toEqual(["Auto-archive"]);
     });
 
+    it("deletes a group by name, whatever its case, and deleting it again does nothing", async () => {
+      const { store } = await make();
+      await store.putGroup(ACCOUNT, group);
+      await store.putGroup(ACCOUNT, { ...group, name: "Other" });
+      await store.deleteGroup(ACCOUNT, "AUTO-archive");
+      expect(await store.getGroup(ACCOUNT, "Auto-archive")).toBeUndefined();
+      expect((await store.listGroups(ACCOUNT)).map((g) => g.name)).toEqual(["Other"]);
+      await store.deleteGroup(ACCOUNT, "Auto-archive");
+      await store.putGroup(ACCOUNT, group);
+      expect(await store.getGroup(ACCOUNT, "Auto-archive")).toEqual(group);
+    });
+
     it("stores groups by name, whatever its case", async () => {
       const { store } = await make();
       await store.putGroup(ACCOUNT, group);

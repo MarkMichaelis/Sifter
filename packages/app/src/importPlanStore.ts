@@ -9,7 +9,7 @@ import { ChangeConflictError } from "./changeStore.js";
 export interface ImportPlan {
   id: string;
   account: string;
-  status: "pending" | "applying" | "applied";
+  status: "pending" | "applying" | "applied" | "undoing" | "undone";
   /** Incremented by every write, so concurrent writers can't both win. */
   version: number;
   createdAt: number;
@@ -26,6 +26,17 @@ export interface ImportPlan {
   snapshot: Record<string, RuleSnapshot>;
   /** Set once applying starts: the items being applied and how far it got, so a retry finishes rather than redoes. */
   progress?: ImportProgress;
+  /** Set once undoing starts: how far it got, so a retry finishes rather than redoes. */
+  undo?: ImportUndoProgress;
+}
+
+export interface ImportUndoProgress {
+  /** Removed rules already brought back. */
+  restoredRules: string[];
+  /** Merge items whose group is already removed. */
+  groupsRemoved: number[];
+  /** Filters this undo created, so a retry never takes them for ones that existed before. */
+  createdFilterIds: string[];
 }
 
 export interface RuleSnapshot {
