@@ -131,8 +131,11 @@ describe("finding 9: confirm and apply", () => {
     // Round 5: a typed pilcrow is not a separator, and a long run of them is read quickly.
     expect(readCommandOptions("skip ¶ do the inbox too").includeInbox).toBe(false);
     const started = Date.now();
-    for (const hostile of [`a${"¶".repeat(100_000)}b inbox`, `a${"\n\n¶".repeat(30_000)}b inbox`, `a${" \n\n ".repeat(30_000)}b inbox`, `a${".".repeat(100_000)}b inbox`]) readCommandOptions(hostile);
-    expect(Date.now() - started).toBeLessThan(1000);
+    for (const hostile of [`a${"¶".repeat(100_000)}b inbox`, `a${"\n\n¶".repeat(30_000)}b inbox`, `a${" \n\n ".repeat(30_000)}b inbox`, `a${".".repeat(100_000)}b inbox`,
+      // Round 6: a long run of terminators with a "?" inside.
+      `inbox${"!".repeat(100_000)}?!`, `do the inbox${"!;".repeat(50_000)}?.`, `inbox${";".repeat(100_000)}?;`]) readCommandOptions(hostile);
+    expect(Date.now() - started).toBeLessThan(2000);
+    for (const text of ["do the inbox?!", "do the inbox too!?", "really?? do the inbox too!!"]) expect(readCommandOptions(text).includeInbox, text).toBe(text.startsWith("really"));
     // Saying both is read as new mail only, which touches nothing already there.
     expect(readCommandOptions("New mail only. Process the inbox.")).toMatchObject({ includeInbox: false, newMailOnly: true });
   });

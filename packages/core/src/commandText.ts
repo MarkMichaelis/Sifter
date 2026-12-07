@@ -79,6 +79,15 @@ const INCLUDE_INBOX = new RegExp(`^(please |also )*(process|do|include|apply (it
 /** The bare form, "inbox too", counts only as a whole sentence, since in a clause it takes the verb before it ("skip spam and the inbox too"). */
 const INBOX_TOO = new RegExp(`^(please |also )*${INBOX_OBJECT} (too|as well)( please)?$`);
 const INBOX_WORDS = /\b(inbox|existing (mail|messages|emails)|old (mail|messages|emails))\b/g;
+/** `text` without any of `chars` at either end. */
+function trimChars(text: string, chars: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && chars.includes(text[start]!)) start++;
+  while (end > start && chars.includes(text[end - 1]!)) end--;
+  return text.slice(start, end);
+}
+
 /** Any of these in a sentence means it isn't asking for the inbox. */
 const NEGATION = /\b(no|not|never|without|nothing|none|neither|nor|cannot|except|excluding|avoid|unless|rather|instead|stop|dont|cant|wont|doesnt|didnt|shouldnt|wouldnt|couldnt|isnt|arent|wasnt|werent|hasnt|havent|hadnt|mustnt|aint)\b|n't\b/;
 
@@ -104,12 +113,12 @@ export function readCommandOptions(commandText: string, options: ReadOptions = {
   // isn't a question, so "don't include the inbox", "skip the inbox too" and "do the inbox?" never do. Line breaks and
   // ellipses are read as spaces, since mail is wrapped and an ellipsis doesn't end the thought; a blank line ends a
   // clause with its own verb (a sign-off often follows it), but not a sentence, so a negation before it still counts.
-  // A typed "¶" is dropped first, so the marker never comes in long runs (which would make the trims slow).
+  // A typed "¶" is dropped first, so it is only ever the marker. A "?" anywhere in a sentence (only its ending can
+  // hold one) makes it a question. Ends are trimmed by a loop, not an end-anchored regex, which can be slow on long runs.
   const sentencesForInbox = (text.replace(/[.…]{2,}|…|¶/g, " ").replace(/\n[^\S\n]*\n\s*/g, " ¶ ").replace(/\s+/g, " ").match(/[^.!?;]+[.!?;]*/g) ?? [])
-    .map((sentence) => sentence.replace(/^[\s¶]+|[\s¶]+$/g, ""))
     // A sentence that speaks of the inbox twice ("leave the inbox and existing mail too") is about something else as well.
-    .filter((sentence) => !sentence.endsWith("?") && !NEGATION.test(sentence) && (sentence.match(INBOX_WORDS) ?? []).length === 1)
-    .map((sentence) => sentence.replace(/[.!;\s¶]+$/, ""));
+    .filter((sentence) => !sentence.includes("?") && !NEGATION.test(sentence) && (sentence.match(INBOX_WORDS) ?? []).length === 1)
+    .map((sentence) => trimChars(sentence, " ¶.!;"));
   const includeInbox =
     !newMailOnly &&
     sentencesForInbox.some(
