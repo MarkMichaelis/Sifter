@@ -373,6 +373,45 @@ describe("apply when something fails part way", () => {
     expect(applied.result?.adoptedFilterIds).toEqual([]);
   });
 
+  it("deletes a filter left by a rolled-back attempt once a revised change applies without it", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, { ...receipts, actions: { addLabels: ["Receipts"] } }, { changeId: "cmd-1", processInbox: true });
+    const applyActions = t.mail.applyActions.bind(t.mail);
+    const deleteFilter = t.mail.deleteFilter.bind(t.mail);
+    t.mail.applyActions = async () => {
+      throw new Error("rate limited");
+    };
+    t.mail.deleteFilter = async () => {
+      throw new Error("rate limited");
+    };
+    await expect(t.app.apply(ctx, "cmd-1", 1)).rejects.toThrow(/rate limited/);
+    const [leftover] = [...t.mail.filters.keys()];
+    t.mail.applyActions = applyActions;
+    t.mail.deleteFilter = deleteFilter;
+    // The revision has different filters, so the leftover one isn't reused.
+    await t.app.revise(ctx, "cmd-1", { ...receipts, actions: { addLabels: ["Bills"] } });
+    const applied = await t.app.apply(ctx, "cmd-1", 2);
+    expect(t.mail.filters.has(leftover!)).toBe(false);
+    expect([...t.mail.filters.keys()]).toEqual(applied.result?.filterIds);
+  });
+
+  it("reports losing the race to take a change as busy, to be retried, not as a change that can't be applied", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: false });
+    const replace = t.changes.replace.bind(t.changes);
+    let raced = false;
+    t.changes.replace = async (change, version, guard) => {
+      if (!raced) {
+        // Another attempt takes the change just before this one does.
+        raced = true;
+        const stored = (await t.changes.get(ctx.account, "cmd-1"))!;
+        await replace({ ...stored, status: "applying", progress: { attemptId: "other", leaseUntil: Date.UTC(2026, 11, 1) + 60_000, createdFilterIds: [] } }, 1);
+      }
+      return replace(change, version, guard);
+    };
+    await expect(t.app.apply(ctx, "cmd-1", 1)).rejects.toThrow(ChangeBusyError);
+  });
+
   it("doesn't undo an apply because marking the original thread read failed", async () => {
     const t = setup();
     await t.app.planRule(ctx, receipts, { changeId: "cmd-1", messageId: t.inbox, processInbox: false });
