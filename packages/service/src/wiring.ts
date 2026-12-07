@@ -4,12 +4,13 @@ import { DelegatedTokenSource, GmailProvider, RuntimeTokenSource, type MailProvi
 import { createRuleSpreadsheet, DriveBackupStore, SheetsRuleStore } from "@sifter/sheets";
 import { createCommandHandler } from "./commandIntake.js";
 import { ownerFor, type SifterConfig } from "./config.js";
-import { runDailyJob } from "./dailyJob.js";
+import { DAILY_JOB_BUDGET_MS, runDailyJob } from "./dailyJob.js";
 import { respondToCommand } from "./emailAdapter.js";
 import { FirestoreAccountSettingsStore, FirestoreChangeStore, FirestoreImportPlanStore, FirestoreProcessingStateStore } from "./firestoreStore.js";
+import { offerFirstImport, type ImportOffers } from "./firstRun.js";
 import { createMessageHandler } from "./messageHandler.js";
 import { NotificationProcessor, type ProcessingStateStore } from "./notifications.js";
-import { log, type ServiceHandlers } from "./server.js";
+import { log, RetryLaterError, type ServiceHandlers } from "./server.js";
 
 /** The title of the rules Sheet Sifter makes in each account's Drive. */
 export const RULE_SHEET_TITLE = "Sifter rules";
@@ -36,6 +37,8 @@ export interface WiringDependencies {
   rules: RuleStore;
   backups?: BackupStore;
   importPlans?: ImportPlanStore;
+  /** Whether each account's first import was offered; without it (or import plans), none is offered. */
+  offers?: ImportOffers;
   processing: ProcessingStateStore;
   /** Makes an account ready before its mail is handled (its rules Sheet exists). */
   prepareAccount?(account: string): Promise<void>;
@@ -104,7 +107,36 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     async onDailyJob() {
       // An account that can't be made ready still has its watch renewed; its mail fails in the second pass, so the job is retried.
       const accounts = config.accounts.map((a) => ({ account: a.address, owner: owner(a.address), mail: mailFor(a.address) }));
-      await runDailyJob(accounts, { processor, topicName: config.topicName, now });
+      const deadline = now() + DAILY_JOB_BUDGET_MS;
+      let failure: unknown;
+      // A real failure is reported over a retry-later, so it is logged and retried as an error.
+      const fail = (error: unknown) => {
+        if (failure === undefined || (failure instanceof RetryLaterError && !(error instanceof RetryLaterError))) failure = error;
+      };
+      try {
+        await runDailyJob(accounts, { processor, topicName: config.topicName, now });
+      } catch (error) {
+        fail(error);
+      }
+      // The first import comes after the watches and the catch-up, within the job's time. It runs in the account's
+      // queue, as a command does, since importing must not race a command that is making a filter.
+      const offers = deps.offers;
+      if (offers && deps.importPlans) {
+        for (const { account } of accounts) {
+          try {
+            if (now() >= deadline) throw new RetryLaterError("The daily job used its time budget; the first import waits for a retry.");
+            await deps.prepareAccount?.(account);
+            const result = await processor.exclusive(account, () =>
+              offerFirstImport({ mail: mailFor(account), app: appFor(account), offers, now }, ctxFor(account)),
+            );
+            if (result !== "already") log("INFO", "Offered the first import.", { account, result });
+          } catch (error) {
+            log(error instanceof RetryLaterError ? "WARNING" : "ERROR", "Couldn't offer the first import.", { account, error: error instanceof Error ? error.message : String(error) });
+            fail(error);
+          }
+        }
+      }
+      if (failure !== undefined) throw failure;
     },
   };
 }
@@ -163,7 +195,8 @@ export function productionDependencies(config: SifterConfig, options: { fetch?: 
     getToken: () => runtime.getToken(),
     fetch: fetchFn,
   };
-  const sheets = createRuleSheets(config, new FirestoreAccountSettingsStore(firestore), (account) =>
+  const settings = new FirestoreAccountSettingsStore(firestore);
+  const sheets = createRuleSheets(config, settings, (account) =>
     createRuleSpreadsheet({ tokens, fetch: fetchFn, account, title: RULE_SHEET_TITLE }),
   );
   return {
@@ -178,6 +211,7 @@ export function productionDependencies(config: SifterConfig, options: { fetch?: 
     }),
     changes: new FirestoreChangeStore(firestore),
     importPlans: new FirestoreImportPlanStore(firestore),
+    offers: settings,
     rules: new SheetsRuleStore({ tokens, fetch: fetchFn, spreadsheetFor: sheets.spreadsheetFor }),
     backups: new DriveBackupStore({ tokens, fetch: fetchFn }),
     processing: new FirestoreProcessingStateStore(firestore),

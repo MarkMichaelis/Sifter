@@ -77,3 +77,24 @@ describe("the rules Sheet of each account", () => {
     expect(names).toEqual(["projects/p/databases/(default)/documents/sifterAccounts/user@example.com/settings/rules"]);
   });
 });
+
+describe("whether the first import was offered", () => {
+  it("is kept per account in Firestore, in any case, apart from the rules Sheet's ID", async () => {
+    const t = setup();
+    expect(await t.settings.wasOffered("user@example.com")).toBe(false);
+    await t.settings.markOffered("User@Example.com");
+    expect(await t.settings.wasOffered("user@example.com")).toBe(true);
+    expect(await t.settings.wasOffered("set@example.com")).toBe(false);
+    expect(await t.settings.getSpreadsheetId("user@example.com")).toBeUndefined();
+  });
+
+  it("keeps the first import's backup, so a retry makes no other", async () => {
+    const t = setup();
+    expect(await t.settings.backupOf("user@example.com")).toBeUndefined();
+    await t.settings.recordBackup("USER@example.com", ["json-1", "xml-1"]);
+    expect(await t.settings.backupOf("user@example.com")).toEqual(["json-1", "xml-1"]);
+    await t.settings.markOffered("user@example.com");
+    expect(await t.settings.backupOf("user@example.com")).toEqual(["json-1", "xml-1"]);
+    expect(await t.settings.wasOffered("user@example.com")).toBe(true);
+  });
+});

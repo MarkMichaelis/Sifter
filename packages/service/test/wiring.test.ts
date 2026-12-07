@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { FakeMailProvider } from "@sifter/gmail";
 import type { AiClient, Interpretation } from "@sifter/ai";
-import { InMemoryChangeStore, InMemoryRuleStore } from "@sifter/app";
+import { InMemoryChangeStore, InMemoryImportPlanStore, InMemoryRuleStore } from "@sifter/app";
 import { parseConfig } from "../src/config.js";
 import { COMMAND_LABEL } from "../src/cleanup.js";
+import { SIFTER_IMPORT_HEADER } from "../src/commandIntake.js";
+import { FIRST_IMPORT_ID } from "../src/firstRun.js";
 import { InMemoryProcessingStateStore } from "../src/notifications.js";
+import { RetryLaterError } from "../src/server.js";
 import { createHandlers, productionDependencies } from "../src/wiring.js";
 
 const ACCOUNT = "user@example.com";
@@ -168,6 +171,130 @@ describe("two accounts", () => {
     // A notification waits for the account to be ready: it fails, so Pub/Sub retries it.
     mail.addMessage({ headers: { From: "news@acme.example", To: ACCOUNT }, internalDate: NOW });
     await expect(handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: mail.historyId })).rejects.toThrow("Drive unavailable");
+  });
+
+  it("offer the first import from the daily job once, after the account's mail is caught up", async () => {
+    const mail = new FakeMailProvider(ACCOUNT);
+    mail.addExistingFilter({ criteria: { from: "a@one.example" }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
+    const plans = new InMemoryImportPlanStore();
+    const offered = new Set<string>();
+    const deps = {
+      mailFor: () => mail,
+      ai: { interpret: async () => createRule },
+      changes: new InMemoryChangeStore(),
+      rules: new InMemoryRuleStore(),
+      processing: new InMemoryProcessingStateStore(),
+      backups: { save: async () => "file-1" },
+      importPlans: plans,
+      offers: { wasOffered: async (a: string) => offered.has(a), markOffered: async (a: string) => void offered.add(a), backupOf: async () => undefined, recordBackup: async () => {} },
+      now: () => NOW,
+    };
+    const handlers = createHandlers(config, deps);
+    await handlers.onDailyJob();
+    expect(await plans.get(ACCOUNT, FIRST_IMPORT_ID)).toBeDefined();
+    expect(mail.sent.map((m) => m.headers?.[SIFTER_IMPORT_HEADER])).toEqual([FIRST_IMPORT_ID]);
+    await handlers.onDailyJob();
+    expect(mail.sent).toHaveLength(1);
+  });
+
+  it("plan the first import in the account's queue, so a command waits for it rather than racing its import", async () => {
+    const mail = new FakeMailProvider(ACCOUNT);
+    mail.addExistingFilter({ criteria: { from: "a@one.example" }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let saving!: () => void;
+    const started = new Promise<void>((resolve) => (saving = resolve));
+    const changes = new InMemoryChangeStore();
+    const handlers = createHandlers(config, {
+      mailFor: () => mail,
+      ai: { interpret: async () => createRule },
+      changes,
+      rules: new InMemoryRuleStore(),
+      processing: new InMemoryProcessingStateStore(),
+      backups: { save: async () => (saving(), await gate, "file-1") },
+      importPlans: new InMemoryImportPlanStore(),
+      offers: { wasOffered: async () => false, markOffered: async () => {}, backupOf: async () => undefined, recordBackup: async () => {} },
+      now: () => NOW,
+    });
+    // The first notification starts the history cursor.
+    await handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: mail.historyId });
+    const job = handlers.onDailyJob();
+    await started;
+    const id = mail.addMessage({
+      threadId: "t9",
+      labelIds: ["SENT"],
+      headers: { From: ACCOUNT, To: "user+sift@example.com", Subject: "Sifter", "Message-ID": "<cmd-9@mail.example.com>" },
+      text: "Label mail from the Acme billing list Receipts and skip the inbox.",
+      internalDate: NOW,
+    });
+    const notified = handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: mail.historyId });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(await changes.get(ACCOUNT, id)).toBeUndefined();
+    release();
+    await job;
+    await notified;
+    expect((await changes.get(ACCOUNT, id))?.status).toBe("pending");
+  });
+
+  it("leave the first import for a retry when the daily job has used its time", async () => {
+    const mail = new FakeMailProvider(ACCOUNT);
+    let time = NOW;
+    const saved: string[] = [];
+    const handlers = createHandlers(config, {
+      mailFor: () => mail,
+      ai: { interpret: async () => createRule },
+      changes: new InMemoryChangeStore(),
+      rules: new InMemoryRuleStore(),
+      processing: new InMemoryProcessingStateStore(),
+      backups: { save: async (_a, name) => (saved.push(name), "file-1") },
+      importPlans: new InMemoryImportPlanStore(),
+      offers: { wasOffered: async () => false, markOffered: async () => {}, backupOf: async () => undefined, recordBackup: async () => {} },
+      // Each look at the clock passes a minute, so the job's own work uses its budget.
+      now: () => (time += 60_000),
+    });
+    await expect(handlers.onDailyJob()).rejects.toBeInstanceOf(RetryLaterError);
+    expect(saved).toEqual([]);
+    expect(mail.sent).toHaveLength(0);
+  });
+
+  it("report an offer's own failure over a retry-later from the job's other work", async () => {
+    const mail = new FakeMailProvider(ACCOUNT);
+    mail.watch = async () => {
+      throw new RetryLaterError("busy");
+    };
+    const handlers = createHandlers(config, {
+      mailFor: () => mail,
+      ai: { interpret: async () => createRule },
+      changes: new InMemoryChangeStore(),
+      rules: new InMemoryRuleStore(),
+      processing: new InMemoryProcessingStateStore(),
+      importPlans: new InMemoryImportPlanStore(),
+      offers: { wasOffered: async () => false, markOffered: async () => {}, backupOf: async () => undefined, recordBackup: async () => {} },
+      now: () => NOW,
+    });
+    const error = await handlers.onDailyJob().catch((e: unknown) => e);
+    expect(error).not.toBeInstanceOf(RetryLaterError);
+    expect((error as Error).message).toMatch(/backup/i);
+  });
+
+  it("still finish the daily job's other work when the first import can't be offered, then report it", async () => {
+    const mail = new FakeMailProvider(ACCOUNT);
+    const topics: string[] = [];
+    const watch = mail.watch.bind(mail);
+    mail.watch = async (labels, topic) => (topics.push(topic), watch(labels, topic));
+    const handlers = createHandlers(config, {
+      mailFor: () => mail,
+      ai: { interpret: async () => createRule },
+      changes: new InMemoryChangeStore(),
+      rules: new InMemoryRuleStore(),
+      processing: new InMemoryProcessingStateStore(),
+      importPlans: new InMemoryImportPlanStore(),
+      offers: { wasOffered: async () => false, markOffered: async () => {}, backupOf: async () => undefined, recordBackup: async () => {} },
+      now: () => NOW,
+    });
+    // No backup store, so planning the import fails.
+    await expect(handlers.onDailyJob()).rejects.toThrow(/backup/i);
+    expect(topics).toHaveLength(1);
   });
 
   it("refuse an account the settings file doesn't list", async () => {

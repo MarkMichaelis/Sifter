@@ -41,6 +41,14 @@ describe("planning the takeover of existing filters", () => {
     expect(t.mail.existingFilters.size).toBe(3);
   });
 
+  it("uses a backup already made rather than making another", async () => {
+    const t = setup();
+    t.mail.addExistingFilter({ criteria: { from: "a@one.example" }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
+    const plan = await t.app.planImport(ctx, { changeId: "imp-1", backupFileIds: ["earlier-json", "earlier-xml"] });
+    expect(t.saved).toHaveLength(0);
+    expect(plan.backupFileIds).toEqual(["earlier-json", "earlier-xml"]);
+  });
+
   it("returns the pending plan rather than making a new backup, until it expires", async () => {
     const t = setup();
     t.mail.addExistingFilter({ criteria: { from: "a@one.example" }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
