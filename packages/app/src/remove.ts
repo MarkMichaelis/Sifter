@@ -27,26 +27,8 @@ export async function removeRule(
   createFilter: (filter: PlannedFilter) => Promise<{ id: string; existed: boolean }>,
 ): Promise<Removed> {
   const record = await deps.rules.getRule(ctx.account, ruleId);
-  const others = (await deps.rules.listRules(ctx.account)).filter((r) => r.id !== ruleId);
-  const groups = await deps.rules.listGroups(ctx.account);
+  const { others, groups, removeFilter } = await filterRemover(deps, ctx, ruleId);
   const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-
-  /** Deletes a filter, unless another rule or group adopted it: then it becomes theirs. */
-  const removeFilter = async (id: string, rebuilding?: string) => {
-    const r = others.findIndex((x) => x.filterIds.includes(id));
-    if (r >= 0) {
-      others[r] = { ...others[r]!, adoptedFilterIds: others[r]!.adoptedFilterIds.filter((x) => x !== id) };
-      await deps.rules.putRule(ctx.account, others[r]!);
-      return;
-    }
-    const g = groups.findIndex((x) => !(rebuilding && sameName(x.name, rebuilding)) && x.filterIds.includes(id));
-    if (g >= 0) {
-      groups[g] = { ...groups[g]!, adoptedFilterIds: groups[g]!.adoptedFilterIds.filter((x) => x !== id) };
-      await deps.rules.putGroup(ctx.account, groups[g]!);
-      return;
-    }
-    await deps.mail.deleteFilter(id);
-  };
 
   const joined = record ? (record.group && record.filterIds.length === 0 ? record.group : undefined) : fallback?.group;
   let removed: Removed = { filterIds: [] };
@@ -72,6 +54,33 @@ export async function removeRule(
   }
   await deps.rules.deleteRule(ctx.account, ruleId);
   return removed;
+}
+
+/**
+ * The account's other rules and groups, and a way to remove a filter: it is
+ * deleted unless another rule or group adopted it, which then owns it.
+ * `rebuilding` names a group whose own old filters are being removed.
+ */
+export async function filterRemover(deps: ApplyDependencies, ctx: CallerContext, exceptRuleId?: string) {
+  const others = (await deps.rules.listRules(ctx.account)).filter((r) => r.id !== exceptRuleId);
+  const groups = await deps.rules.listGroups(ctx.account);
+  const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  const removeFilter = async (id: string, rebuilding?: string) => {
+    const r = others.findIndex((x) => x.filterIds.includes(id));
+    if (r >= 0) {
+      others[r] = { ...others[r]!, adoptedFilterIds: others[r]!.adoptedFilterIds.filter((x) => x !== id) };
+      await deps.rules.putRule(ctx.account, others[r]!);
+      return;
+    }
+    const g = groups.findIndex((x) => !(rebuilding && sameName(x.name, rebuilding)) && x.filterIds.includes(id));
+    if (g >= 0) {
+      groups[g] = { ...groups[g]!, adoptedFilterIds: groups[g]!.adoptedFilterIds.filter((x) => x !== id) };
+      await deps.rules.putGroup(ctx.account, groups[g]!);
+      return;
+    }
+    await deps.mail.deleteFilter(id);
+  };
+  return { others, groups, removeFilter };
 }
 
 /** The log row for a rule removed by a change (an undo of the change that created it, or a delete). */

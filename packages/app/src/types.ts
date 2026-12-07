@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { Actions, Criteria, type Enforcement } from "@sifter/core";
+import { Actions, Criteria, type Enforcement, type GroupMember } from "@sifter/core";
+import type { StoredRule } from "./ruleStore.js";
 
 /** Who is calling and for which mailbox. Every use case acts on this account only. */
 export interface CallerContext {
@@ -63,10 +64,15 @@ export interface Change {
   /** For email, the command's message ID, so planning again finds the same change. */
   id: string;
   account: string;
-  /** "rule" creates a rule (its ID is the change's); "delete" removes the rule `ruleId`. */
-  kind: "rule" | "delete";
+  /**
+   * "rule" creates a rule (its ID is the change's); "delete" removes the rule
+   * `ruleId`; "remove_member" takes `member` out of the group `rule.group`.
+   */
+  kind: "rule" | "delete" | "remove_member";
   /** For a delete, the rule it removes. */
   ruleId?: string;
+  /** For a remove_member, the sender taken out. */
+  member?: GroupMember;
   status: ChangeStatus;
   /** Incremented by every revision; apply refuses a change revised since it was shown. */
   version: number;
@@ -95,6 +101,8 @@ export interface ApplyProgress {
   createdFilterIds: string[];
   /** Recording the rule has started, so no attempt may roll the change back, only finish it. */
   commitStarted?: boolean;
+  /** For a remove_member: the rules that named the sender, as they were when it started. */
+  affectedRules?: StoredRule[];
 }
 
 export interface ApplyResult {
@@ -106,6 +114,8 @@ export interface ApplyResult {
   processed: number;
   /** The group the rule joined as a sender, when it did. */
   group?: string;
+  /** For a remove_member: the rules that named the sender, as they were, so undo can put them back. */
+  affectedRules?: StoredRule[];
 }
 
 /** The request can't be planned as given; the message says why, for the person. */

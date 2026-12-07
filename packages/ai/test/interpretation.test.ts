@@ -44,6 +44,7 @@ describe("parseInterpretation", () => {
   it("accepts every other intent in its own shape", () => {
     const good = [
       { intent: "revise", rule: { name: "x", criteria: { from: ["a@b.example"] }, actions: { addLabels: ["Receipts"] } } },
+      { intent: "create", rule: { name: "x", criteria: { from: ["a@b.example"] }, actions: { skipInbox: true }, group: "Auto-archive" } },
       { intent: "add_to_group", group: "Auto-archive", member: { kind: "domain", value: "@shop.example" } },
       { intent: "remove_from_group", group: "Auto-archive", member: { kind: "listId", value: "news.acme.example" } },
       { intent: "list", group: "Auto-archive" },

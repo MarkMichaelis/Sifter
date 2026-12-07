@@ -451,7 +451,7 @@ describe("respondToCommand", () => {
     expect(asked).toMatch(/a word only the one you mean has, such as its sender/);
     const preview = sentIdOf(await t.run(t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n")));
     await t.run(t.command("delete the Acme billing rule", { inReplyTo: await t.messageIdOf(preview) }));
-    expect(t.mail.sent.at(-1)!.text).toMatch(/Send a delete as a new email/);
+    expect(t.mail.sent.at(-1)!.text).toMatch(/Send that as a new email/);
   });
 
   it("deletes at once when the command says confirm", async () => {
@@ -460,6 +460,46 @@ describe("respondToCommand", () => {
     const fresh = t.command("Delete the Acme billing rule. Confirm.", { headers: { "In-Reply-To": "", Subject: "Sifter" } });
     expect((await t.run(fresh)).kind).toBe("applied");
     expect(t.mail.filters.size).toBe(0);
+  });
+
+  it("adds a sender to a group with the group's actions, takes it out again, and undoes that", async () => {
+    const member = { kind: "address" as const, value: "billing@acme.example" };
+    const t = setup([
+      { intent: "add_to_group", group: "auto-archive", member },
+      { intent: "remove_from_group", group: "Auto-archive", member },
+    ]);
+    await t.rules.putGroup(ctx.account, { name: "Auto-archive", actions: { skipInbox: true }, members: [], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] });
+
+    const addPreview = await t.run(t.command("Add billing@acme.example to auto-archive."));
+    expect(addPreview.kind).toBe("previewed");
+    expect(t.mail.sent.at(-1)?.text).toMatch(/joins the group "Auto-archive"/);
+    await t.run(t.command("yes", { inReplyTo: await t.messageIdOf(sentIdOf(addPreview)) }));
+    expect((await t.rules.getGroup(ctx.account, "Auto-archive"))?.members).toEqual([member]);
+    expect(t.mail.filters.size).toBe(1);
+
+    const removePreview = await t.run(t.command("Take billing@acme.example out of Auto-archive."));
+    expect(t.mail.sent.at(-1)?.text).toMatch(/This takes billing@acme\.example out of the group "Auto-archive"/);
+    const removed = sentIdOf(await t.run(t.command("yes", { inReplyTo: await t.messageIdOf(sentIdOf(removePreview)) })));
+    expect(t.mail.sent.at(-1)?.text).toMatch(/Took billing@acme\.example out of "Auto-archive"/);
+    expect((await t.rules.getGroup(ctx.account, "Auto-archive"))?.members).toEqual([]);
+    expect(t.mail.filters.size).toBe(0);
+
+    await t.run(t.command("undo", { inReplyTo: await t.messageIdOf(removed) }));
+    expect(t.mail.sent.at(-1)?.text).toMatch(/Put billing@acme\.example back in "Auto-archive"/);
+    expect((await t.rules.getGroup(ctx.account, "Auto-archive"))?.members).toEqual([member]);
+  });
+
+  it("explains how to start a group when a sender is added to one that doesn't exist", async () => {
+    const t = setup([{ intent: "add_to_group", group: "Newsletters", member: { kind: "address", value: "a@b.example" } }]);
+    expect((await t.run(t.command("Add a@b.example to Newsletters."))).kind).toBe("refused");
+    expect(t.mail.sent.at(-1)?.text).toMatch(/There is no group named "Newsletters" yet/);
+  });
+
+  it("starts a group from a new rule that names one", async () => {
+    const t = setup([{ ...createRule, rule: { ...createRule.rule, group: "Bills" } } as Interpretation]);
+    const preview = sentIdOf(await t.run(t.command("Label these Receipts, in a group called Bills.\n\nOn Mon, Acme wrote:\n> x\n")));
+    await t.run(t.command("yes", { inReplyTo: await t.messageIdOf(preview) }));
+    expect((await t.rules.getGroup(ctx.account, "Bills"))?.members).toEqual([{ kind: "listId", value: "billing.acme.example" }]);
   });
 
   it("answers only once: a repeated notification for an answered command sends nothing", async () => {

@@ -5,6 +5,7 @@ import {
   suggestMatch,
   toGmailSearchQuery,
   type Actions,
+  type GroupMember,
 } from "@sifter/core";
 import type { MailMessage, MailProvider } from "@sifter/gmail";
 import { AiOutputError, type AiClient, type RepliedToSummary } from "@sifter/ai";
@@ -12,6 +13,8 @@ import {
   ChangeConflictError,
   ChangeNotAppliedError,
   ChangeNotPendingError,
+  memberCriteria,
+  normalMember,
   PlanError,
   type App,
   type CallerContext,
@@ -81,6 +84,8 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
   if (interpretation.intent === "undo") return reply(deps, command, "not-available", UNDO_HOW);
   if (interpretation.intent === "list") return list(deps, ctx, command, interpretation.group, interpretation.target);
   if (interpretation.intent === "delete") return planDelete(deps, ctx, command, interpretation.target);
+  if (interpretation.intent === "add_to_group") return planJoin(deps, ctx, command, interpretation.group, interpretation.member);
+  if (interpretation.intent === "remove_from_group") return planLeave(deps, ctx, command, interpretation.group, interpretation.member);
   if (interpretation.intent !== "create" && interpretation.intent !== "revise") {
     return reply(deps, command, "not-available", notAvailable(interpretation.intent));
   }
@@ -143,8 +148,8 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
   if (interpretation.intent === "unclear") return reply(deps, command, "asked", clean(interpretation.question, 500), change.id);
   if (interpretation.intent === "undo") return reply(deps, command, "not-available", UNDO_HOW, change.id);
   if (interpretation.intent === "list") return list(deps, ctx, command, interpretation.group, interpretation.target, change.id);
-  if (interpretation.intent === "delete") {
-    return reply(deps, command, "not-available", "Send a delete as a new email, not as a reply to a preview. Nothing was changed.", change.id);
+  if (interpretation.intent === "delete" || interpretation.intent === "add_to_group" || interpretation.intent === "remove_from_group") {
+    return reply(deps, command, "not-available", "Send that as a new email, not as a reply to a preview. Nothing was changed.", change.id);
   }
   if (interpretation.intent !== "create" && interpretation.intent !== "revise") {
     return reply(deps, command, "not-available", notAvailable(interpretation.intent), change.id);
@@ -317,7 +322,12 @@ export function renderPreview(change: Change): string {
   const { preview } = change;
   const count = `${preview.total} message${preview.total === 1 ? "" : "s"}`;
   const samples = preview.samples.length ? `, for example: ${preview.samples.map((s) => `'${clean(s, 80)}'`).join(", ")}` : "";
-  const lines = change.kind === "delete" ? [
+  const lines = change.kind === "remove_member" ? [
+    `This takes ${clean(change.member!.value, 200)} out of the group "${clean(change.rule.group!, 80)}" (${describeActions(change.rule.actions)}), and out of the rules that named it; a rule that named only it is deleted.`,
+    `It matches ${count} now${samples}. Messages already sorted stay where they are.`,
+    "",
+    'Reply "yes" to take it out.',
+  ] : change.kind === "delete" ? [
     `This deletes the rule "${clean(change.rule.name)}": \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}${change.rule.group ? ` (in the group "${clean(change.rule.group, 80)}")` : ""}.`,
     `It matches ${count} now${samples}. Messages it already sorted stay where they are.`,
     "",
@@ -326,6 +336,7 @@ export function renderPreview(change: Change): string {
     `This matches ${count}${samples}.`,
     `Filter: \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}.`,
     `Rule name (the AI's wording): ${clean(change.rule.name)}`,
+    ...(change.rule.group ? [`It joins the group "${clean(change.rule.group, 80)}".`] : []),
     change.processInbox
       ? "It also applies to matching mail already in your inbox."
       : "It applies to new mail only.",
@@ -380,6 +391,42 @@ async function planDelete(deps: EmailAdapterDeps, ctx: CallerContext, command: C
   const names = (r: { name: string }) => namesInText(command.text, r.name);
   if (exact.length === 1 && names(exact[0]!) && !all.some((r) => r.id !== exact[0]!.id && names(r))) return applyAndConfirm(deps, ctx, command, change);
   return preview(deps, command, change, "Your command didn't name the rule exactly, so nothing was deleted yet. Here is the preview.");
+}
+
+/** Adding a sender to an existing group: a rule that joins it, with the group's actions (spec: group changes). */
+async function planJoin(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, groupName: string, member: GroupMember): Promise<CommandOutcome> {
+  const group = await deps.app.getGroup(ctx, groupName);
+  if (!group) {
+    const name = clean(groupName, 80);
+    return reply(deps, command, "refused", `There is no group named "${name}" yet, so nothing was changed. To start one, send a rule that names it, such as "archive these, in a group called ${name}".`);
+  }
+  const value = normalMember(member).value;
+  return planAndAnswer(deps, ctx, command, () =>
+    deps.app.planRule(ctx, { name: value, criteria: memberCriteria([member]), actions: group.actions, group: group.name }, {
+      changeId: command.messageId,
+      // The replied-to message is the sender evidence a whole domain needs.
+      ...(command.repliedTo && !command.repliedTo.isSifterReply ? { messageId: command.repliedTo.messageId } : {}),
+      processInbox: !command.options.newMailOnly,
+    }),
+  );
+}
+
+/** Taking a sender out of a group. */
+function planLeave(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, groupName: string, member: GroupMember): Promise<CommandOutcome> {
+  return planAndAnswer(deps, ctx, command, () => deps.app.planRemoveMember(ctx, groupName, member, { changeId: command.messageId }));
+}
+
+/** Plans a change and previews it, or applies it at once on a standalone confirm; a refusal is answered. */
+async function planAndAnswer(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, plan: () => Promise<Change>): Promise<CommandOutcome> {
+  let change: Change;
+  try {
+    change = await plan();
+  } catch (error) {
+    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300));
+    throw error;
+  }
+  if (command.options.applyWithoutPreview) return applyAndConfirm(deps, ctx, command, change);
+  return preview(deps, command, change);
 }
 
 /** The name appears in the text as whole words (not inside a longer word), ignoring case and spacing. */
@@ -458,6 +505,9 @@ function describeRule(rule: StoredRule): string {
 /** The reply to an undo. */
 export function renderUndone(change: Change): string {
   const result = change.result;
+  if (change.kind === "remove_member") {
+    return `Put ${clean(change.member!.value, 200)} back in "${clean(change.rule.group!, 80)}", and the rules that named it back as they were.`;
+  }
   if (change.kind === "delete") {
     return `Restored "${clean(change.rule.name)}": \`${clean(change.preview.query, 1300)}\` → ${describeActions(change.rule.actions)}${change.rule.group ? `, in the group "${clean(change.rule.group, 80)}"` : ""}.`;
   }
@@ -474,6 +524,13 @@ export function renderUndone(change: Change): string {
 export function renderApplied(change: Change): string {
   const result = change.result;
   const filters = result?.filterIds.length ?? 0;
+  if (change.kind === "remove_member") {
+    return [
+      `Took ${clean(change.member!.value, 200)} out of "${clean(change.rule.group!, 80)}": the group now has ${filters} Gmail filter${filters === 1 ? "" : "s"}.`,
+      "Messages already sorted stay where they are.",
+      'Reply "undo" to put it back.',
+    ].join("\n");
+  }
   if (change.kind === "delete") {
     const what = result?.group
       ? `its senders are out of the group "${clean(result.group, 80)}", except any another rule still names.`

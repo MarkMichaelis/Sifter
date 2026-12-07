@@ -5,6 +5,7 @@ import { ChangeConflictError, type ChangeStore } from "./changeStore.js";
 import { getIfExists } from "./preview.js";
 import type { LogEntry, RuleStore, StoredGroup, StoredRule } from "./ruleStore.js";
 import { removalEntry, removeRule } from "./remove.js";
+import { removeMember, rulesNaming } from "./members.js";
 import { ChangeBusyError, ChangeNotPendingError, PlanError, type ApplyResult, type CallerContext, type Change, type PlannedFilter } from "./types.js";
 
 /** At most this many inbox messages are processed when a rule is applied. */
@@ -51,6 +52,7 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
       leaseUntil: deps.now() + APPLY_LEASE_MS,
       createdFilterIds: [...ownIds],
       ...(stored.progress?.commitStarted ? { commitStarted: true } : {}),
+      ...(stored.progress?.commitStarted && stored.progress.affectedRules ? { affectedRules: stored.progress.affectedRules } : {}),
     },
   };
   await deps.changes.replace(change, change.version, (s) => s.status === stored.status && s.progress?.attemptId === stored.progress?.attemptId);
@@ -83,6 +85,27 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
       await deps.rules.logChange(ctx.account, removalEntry(change, change.ruleId!, deps.now(), removed.filterIds));
       const { progress: _done, ...rest } = change;
       const applied: Change = { ...rest, status: "applied", result: { filterIds: removed.filterIds, adoptedFilterIds: [], processed: 0, ...(removed.group ? { group: removed.group } : {}) } };
+      await deps.changes.replace(applied, change.version, mine);
+      return applied;
+    }
+    if (change.kind === "remove_member") {
+      const member = change.member!;
+      const groupName = change.rule.group!;
+      if (!committing) {
+        const group = await deps.rules.getGroup(ctx.account, groupName);
+        if (!group || !group.members.some((m) => sameMember(m, member))) {
+          throw new PlanError(`${member.value} is no longer in the group "${groupName}", so there is nothing to take out.`);
+        }
+        // Which rules named the sender is fixed now, so a retry changes the same ones and undo can put them back.
+        const affectedRules = rulesNaming(await deps.rules.listRules(ctx.account), groupName, member);
+        await save({ ...change, progress: { ...change.progress!, commitStarted: true, affectedRules } });
+        committing = true;
+      }
+      const affectedRules = change.progress?.affectedRules ?? [];
+      const rebuilt = await removeMember(deps, ctx, groupName, member, affectedRules, createFilter);
+      await deps.rules.logChange(ctx.account, removalEntry(change, change.id, deps.now(), rebuilt.filterIds));
+      const { progress: _done, ...rest } = change;
+      const applied: Change = { ...rest, status: "applied", result: { ...rebuilt, processed: 0, group: groupName, affectedRules } };
       await deps.changes.replace(applied, change.version, mine);
       return applied;
     }
@@ -229,7 +252,7 @@ export function groupMembers(criteria: Criteria): GroupMember[] | undefined {
   return undefined;
 }
 
-function mergeMembers(existing: GroupMember[], added: GroupMember[]): GroupMember[] {
+export function mergeMembers(existing: GroupMember[], added: GroupMember[]): GroupMember[] {
   return [...existing, ...added.filter((m) => !existing.some((e) => sameMember(e, m)))];
 }
 

@@ -4,3 +4,4 @@ export * from "./ruleStore.js";
 export * from "./validate.js";
 export * from "./preview.js";
 export * from "./app.js";
+export { memberCriteria, normalMember } from "./members.js";
