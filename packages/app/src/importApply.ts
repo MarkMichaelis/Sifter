@@ -1,5 +1,5 @@
 import type { MailProvider } from "@sifter/gmail";
-import { rebuildGroup } from "./apply.js";
+import { rebuildGroup, sameActions, sameMember } from "./apply.js";
 import { removeRule } from "./remove.js";
 import type { ImportPlan, ImportPlanStore, ImportProgress } from "./importPlanStore.js";
 import type { RuleStore, StoredGroup } from "./ruleStore.js";
@@ -64,8 +64,9 @@ export async function applyImportPlan(deps: ImportApplyDependencies, ctx: Caller
     }
     if (item.group && !plan.progress!.groupsCreated.includes(number)) {
       if (plan.progress!.groupStarted !== number) await update({ groupStarted: number });
+      // Only a group staleReason accepted as this merge's own (same actions, only its senders) is built on.
       const found = await deps.rules.getGroup(ctx.account, item.group.name);
-      const base: StoredGroup = found ?? { ...item.group, filterIds: [], adoptedFilterIds: [], staleFilterIds: [] };
+      const base: StoredGroup = found ? { ...found, actions: item.group.actions } : { ...item.group, filterIds: [], adoptedFilterIds: [], staleFilterIds: [] };
       const group = await rebuildGroup(base, item.group.members, createFilter);
       await deps.rules.putGroup(ctx.account, group);
       await deps.rules.logChange(ctx.account, {
@@ -112,11 +113,14 @@ export async function applyImportPlan(deps: ImportApplyDependencies, ctx: Caller
 async function staleReason(deps: ImportApplyDependencies, ctx: CallerContext, plan: ImportPlan, number: number, inGmail: ReadonlySet<string>): Promise<string | undefined> {
   const item = plan.plan.items.find((i) => i.number === number)!;
   const progress = plan.progress!;
-  // Rules this item already removed, or is removing, are its own work; a kept or broader rule must always still be there.
-  const done = (ruleId: string) => item.remove.includes(ruleId) && (progress.removedRules.includes(ruleId) || progress.removing === ruleId);
+  // Rules this item already removed are its own work; a kept or broader rule must always still be there.
   for (const ruleId of [...item.remove, ...item.related]) {
-    if (done(ruleId)) continue;
+    const mine = item.remove.includes(ruleId);
+    if (mine && progress.removedRules.includes(ruleId)) continue;
     const now = await deps.rules.getRule(ctx.account, ruleId);
+    // A rule whose removal had started and whose record is gone is finished, not changed.
+    const inFlight = mine && progress.removing === ruleId;
+    if (inFlight && !now) continue;
     const then = plan.snapshot[ruleId];
     const same =
       now &&
@@ -127,10 +131,18 @@ async function staleReason(deps: ImportApplyDependencies, ctx: CallerContext, pl
       JSON.stringify(now.actions) === JSON.stringify(then.actions) &&
       JSON.stringify(now.filterIds) === JSON.stringify(then.filterIds);
     if (!same) return `"${plan.ruleNames[ruleId] ?? ruleId}" has changed or gone since the plan was made.`;
-    if (!then.filterIds.every((id) => inGmail.has(id))) return `A Gmail filter of "${plan.ruleNames[ruleId] ?? ruleId}" has changed or gone since the plan was made.`;
+    // Some of an in-flight rule's filters may already be deleted.
+    if (!inFlight && !then.filterIds.every((id) => inGmail.has(id))) return `A Gmail filter of "${plan.ruleNames[ruleId] ?? ruleId}" has changed or gone since the plan was made.`;
   }
-  if (item.group && !progress.groupsCreated.includes(number) && progress.groupStarted !== number && (await deps.rules.getGroup(ctx.account, item.group.name))) {
-    return `A group named "${item.group.name}" now exists.`;
+  if (item.group && !progress.groupsCreated.includes(number)) {
+    const found = await deps.rules.getGroup(ctx.account, item.group.name);
+    // Resuming, the group found may be this merge's own, half made; any other group with the name is someone else's.
+    const own =
+      found &&
+      progress.groupStarted === number &&
+      sameActions(found.actions, item.group.actions) &&
+      found.members.every((m) => item.group!.members.some((p) => sameMember(p, m)));
+    if (found && !own) return `A group named "${item.group.name}" now exists.`;
   }
   return undefined;
 }
