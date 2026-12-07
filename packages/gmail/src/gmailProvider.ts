@@ -364,7 +364,7 @@ export class GmailProvider implements MailProvider {
         continue;
       }
       // 429 and a 403 rate limit mean Gmail did nothing; a 5xx may have done something.
-      const rateLimited = res.status === 429 || (res.status === 403 && /rateLimitExceeded|dailyLimitExceeded|quotaExceeded/i.test(body));
+      const rateLimited = res.status === 429 || (res.status === 403 && isLimitReason(body));
       const retryable = rateLimited || (res.status >= 500 && retryUnsure);
       if (retryable && attempt < MAX_ATTEMPTS) {
         await this.sleep(backoff(attempt));
@@ -586,6 +586,20 @@ export function buildMime(message: OutgoingMessage): string {
 function encodeHeader(value: string): string {
   // eslint-disable-next-line no-control-regex
   return /^[\x20-\x7e]*$/.test(value) ? value : `=?UTF-8?B?${Buffer.from(value, "utf8").toString("base64")}?=`;
+}
+
+/** Gmail's 403 reasons that mean a limit that clears with time; anything else in a 403 (permissions, storage) lasts. */
+const LIMIT_REASONS = new Set(["rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded", "quotaExceeded", "RATE_LIMIT_EXCEEDED"]);
+
+/** True when a 403 body names a limit as one of its reasons, read whole (the legacy errors list or an ErrorInfo detail), never from its message. */
+function isLimitReason(text: string): boolean {
+  try {
+    const error = (JSON.parse(text) as { error?: { errors?: unknown; details?: unknown } }).error;
+    const entries = [error?.errors, error?.details].flatMap((list) => (Array.isArray(list) ? list : []));
+    return entries.some((entry) => typeof entry === "object" && entry !== null && LIMIT_REASONS.has(String((entry as { reason?: unknown }).reason)));
+  } catch {
+    return false;
+  }
 }
 
 function errorDetail(text: string): string {
