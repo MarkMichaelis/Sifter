@@ -141,7 +141,7 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
 function tooLate(deps: EmailAdapterDeps, command: Command, change: Change, applied: string): Promise<CommandOutcome> {
   const text =
     change.status === "applying"
-      ? 'That rule was being applied when your reply was read, so your reply wasn\'t used. Reply "yes" to finish applying it and see the result, or reply just "undo" to reverse it. To change it afterwards, send a new command in a new email.'
+      ? 'That change was being applied when your reply was read, so your reply wasn\'t used. Reply "yes" to finish applying it and see the result, or reply just "undo" to reverse it. To change it afterwards, send a new command in a new email.'
       : `${applied} Send a new command in a new email to change it, or reply just "undo" to reverse it.`;
   return reply(deps, command, "too-late", text, change.id);
 }

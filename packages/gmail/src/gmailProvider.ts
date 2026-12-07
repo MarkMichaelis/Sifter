@@ -588,7 +588,10 @@ function encodeHeader(value: string): string {
   return /^[\x20-\x7e]*$/.test(value) ? value : `=?UTF-8?B?${Buffer.from(value, "utf8").toString("base64")}?=`;
 }
 
-/** Gmail's 403 reasons that mean a limit that clears with time; anything else in a 403 (permissions, storage) lasts. */
+/**
+ * Gmail's 403 reasons that mean a limit that clears with time; anything else in a 403 (permissions, storage) lasts.
+ * Compared exactly, case included: a looser match took `storageQuotaExceeded`, which lasts, for a limit.
+ */
 const LIMIT_REASONS = new Set(["rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded", "quotaExceeded", "RATE_LIMIT_EXCEEDED"]);
 
 /** True when a 403 body names a limit as one of its reasons, read whole (the legacy errors list or an ErrorInfo detail), never from its message. */
