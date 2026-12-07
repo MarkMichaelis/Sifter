@@ -205,15 +205,7 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
   let original: MailMessage | undefined;
   if (wanted.length) {
     const thread = await mail.getThread(meta.threadId, [...REPLIED_TO_HEADERS, SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_PREVIEW_HEADER, SIFTER_ASKED_HEADER]);
-    for (const id of wanted) {
-      const found = thread.filter(
-        (m) => m.id !== messageId && messageIds(firstHeader(headersFromList(m.headers), "Message-ID"))[0] === id,
-      );
-      // Two messages with one Message-ID: no telling which was replied to.
-      if (found.length > 1) break;
-      original = found[0];
-      if (original) break;
-    }
+    original = findRepliedTo({ id: messageId, headers: meta.headers }, thread);
     if (original) {
       const sifterCommandId = firstHeader(headersFromList(original.headers), SIFTER_COMMAND_HEADER)?.trim();
       const isSifterReply = sifterCommandId !== undefined && sentByOwner(original, owner);
@@ -476,6 +468,22 @@ function nonBlank(value: string | undefined): boolean {
 /** The <...> message IDs in a Message-ID, In-Reply-To or References header, lower-cased. */
 function messageIds(value: string | undefined): string[] {
   return (value?.match(/<[^<>\s]+>/g) ?? []).map((id) => id.toLowerCase());
+}
+
+/**
+ * The message in the thread that a message replies to: In-Reply-To first,
+ * then the last of References. Two messages with one Message-ID leave no
+ * telling which was replied to, so none.
+ */
+export function findRepliedTo<M extends { id: string; headers: MessageHeader[] }>(message: { id: string; headers: MessageHeader[] }, thread: readonly M[]): M | undefined {
+  const headers = headersFromList(message.headers);
+  const wanted = [...messageIds(firstHeader(headers, "In-Reply-To")), ...messageIds(firstHeader(headers, "References")).slice(-1)];
+  for (const id of wanted) {
+    const found = thread.filter((m) => m.id !== message.id && messageIds(firstHeader(headersFromList(m.headers), "Message-ID"))[0] === id);
+    if (found.length > 1) return undefined;
+    if (found[0]) return found[0];
+  }
+  return undefined;
 }
 
 export interface CommandHandlerOptions {

@@ -321,7 +321,7 @@ async function reply(
 /** How many earlier commands an answer's words are read with at most; the walk back for the first one's email and options goes further. */
 const MAX_EARLIER_SHOWN = 5;
 /** How far back an answer is followed at most. */
-export const MAX_EARLIER_WALK = 20;
+const MAX_EARLIER_WALK = 20;
 
 /**
  * For an answer to Sifter's question: the commands before it, oldest

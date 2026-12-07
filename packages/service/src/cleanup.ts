@@ -1,6 +1,6 @@
 import { firstHeader, headersFromList, type Actions, type Criteria } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
-import { COMMAND_TAGS, SIFTER_ASKED_HEADER, SIFTER_CHANGE_HEADER, SIFTER_COMMAND_HEADER, SIFTER_KIND_HEADER, sentByOwner, type OwnerConfig } from "./commandIntake.js";
+import { COMMAND_TAGS, findRepliedTo, SIFTER_ASKED_HEADER, SIFTER_CHANGE_HEADER, SIFTER_COMMAND_HEADER, SIFTER_KIND_HEADER, sentByOwner, type OwnerConfig } from "./commandIntake.js";
 
 /** The label the command filter puts on command mail; the push watch must cover it, since commands skip the inbox (#32). */
 export const COMMAND_LABEL = "_sift/commands";
@@ -24,7 +24,7 @@ export async function ensureCommandFilter(mail: MailProvider, owner: OwnerConfig
   return (await mail.createFilter(criteria, actions)).id;
 }
 
-/** How far back the clean-up follows questions and answers, as the answer's reading does. */
+/** How far back the clean-up follows questions and answers, as far as an answer is read (MAX_EARLIER_WALK). */
 const MAX_CLEANUP_WALK = 20;
 
 /**
@@ -37,7 +37,7 @@ const MAX_CLEANUP_WALK = 20;
  * about, and so on back) go too. Safe to repeat.
  */
 export async function cleanUpAfterApply(mail: MailProvider, owner: OwnerConfig, threadId: string, changeId: string, commandId: string): Promise<void> {
-  const thread = await mail.getThread(threadId, ["From", "Message-ID", "In-Reply-To", SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_KIND_HEADER, SIFTER_ASKED_HEADER]);
+  const thread = await mail.getThread(threadId, ["From", "Message-ID", "In-Reply-To", "References", SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_KIND_HEADER, SIFTER_ASKED_HEADER]);
   const header = (m: (typeof thread)[number], name: string) => firstHeader(headersFromList(m.headers), name)?.trim();
   const replies = thread.filter((m) => sentByOwner(m, owner) && header(m, SIFTER_CHANGE_HEADER) === changeId && header(m, SIFTER_COMMAND_HEADER));
   const commands = new Set([changeId, commandId, ...replies.map((m) => header(m, SIFTER_COMMAND_HEADER)!)]);
@@ -45,14 +45,13 @@ export async function cleanUpAfterApply(mail: MailProvider, owner: OwnerConfig, 
   const questions: string[] = [];
   let current = thread.find((m) => m.id === changeId);
   for (let hop = 0; current && hop < MAX_CLEANUP_WALK; hop++) {
-    const answered = header(current, "In-Reply-To");
-    const question = answered && thread.filter((m) => header(m, "Message-ID") === answered);
-    // Only one of Sifter's own questions, unambiguous, that names a command you sent in this thread.
-    if (!question || question.length !== 1 || !sentByOwner(question[0]!, owner)) break;
-    const askedId = header(question[0]!, SIFTER_ASKED_HEADER);
+    // Found as intake finds it; only one of Sifter's own replies (sent by you, with its headers) that names a command you sent in this thread.
+    const question = findRepliedTo(current, thread);
+    if (!question || !sentByOwner(question, owner) || !header(question, SIFTER_COMMAND_HEADER)) break;
+    const askedId = header(question, SIFTER_ASKED_HEADER);
     const asked = askedId ? thread.find((m) => m.id === askedId && sentByOwner(m, owner) && !header(m, SIFTER_COMMAND_HEADER)) : undefined;
     if (!asked || commands.has(asked.id)) break;
-    questions.push(question[0]!.id);
+    questions.push(question.id);
     commands.add(asked.id);
     current = asked;
   }
