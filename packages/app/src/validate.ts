@@ -112,7 +112,13 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
     }
   }
 
-  const senderHeader = criteria.header && SENDER_HEADERS.has(criteria.header.name.toLowerCase()) ? criteria.header : undefined;
+  // A header holding a bare address or domain names a sender, whatever it is called (List-ID aside).
+  const senderHeader =
+    criteria.header &&
+    (SENDER_HEADERS.has(criteria.header.name.toLowerCase()) ||
+      (criteria.header.name.toLowerCase() !== "list-id" && (ADDRESS.test(criteria.header.value) || DOMAIN.test(criteria.header.value))))
+      ? criteria.header
+      : undefined;
   const from = [...(criteria.from ?? []), ...(senderHeader ? [senderHeader.value] : [])];
   for (const entry of from) {
     if (!ADDRESS.test(entry) && !DOMAIN.test(entry)) throw new PlanError(`"${entry}" isn't a plain sender address or domain.`);
@@ -121,11 +127,9 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
 
   const ownAddress = from.some((f) => isAddress(f) && owners.has(canonicalAddress(f)));
   const ownDomain = from.some((f) => !isAddress(f) && ownerDomains.has(f.replace(/^@/, "").toLowerCase()));
-  // An OR alternative that is a piece of your own address would match all of your own mail.
-  const ownPieceInWords = withoutOwn(criteria.hasWords ?? "", own)
-    .split(/[^\p{L}\p{N}]+/u)
-    .some((word) => own.parts.has(word));
-  if ((ownAddress || ownDomain) && (!narrowedByContent || ownPieceInWords)) {
+  // An OR alternative made only of pieces of your own address would match all of your own mail.
+  const vacuousAlternative = !!criteria.hasWords && alternatives(criteria.hasWords).some((alt) => !hasPositiveWord(alt, own));
+  if ((ownAddress || ownDomain) && (!narrowedByContent || vacuousAlternative)) {
     throw new PlanError(
       "A rule can't match on your own address alone, since that would catch your own mail. Add the newsletter's name or list ID.",
     );
@@ -200,7 +204,7 @@ function isOwnListId(id: string, own: Owned): boolean {
 
 function hasContentTerm(criteria: Criteria, own: Owned): boolean {
   const header = criteria.header;
-  const contentHeader = !!header && CONTENT_HEADER.test(header.name) && WORD.test(withoutOwn(header.value, own));
+  const contentHeader = !!header && CONTENT_HEADER.test(header.name) && hasPositiveWord(header.value, own);
   return !!(criteria.listId || hasPositiveWord(criteria.subjectWords, own) || hasPositiveWord(criteria.hasWords, own) || contentHeader);
 }
 
@@ -217,6 +221,17 @@ function withoutOwn(text: string, own: Owned): string {
     result = result.replace(new RegExp(`(?<![\\p{L}\\p{N}.@+_-])${escaped}(?![\\p{L}\\p{N}.@+_-])`, "gu"), " ");
   }
   return result;
+}
+
+/** The OR alternatives of search text, split outside quoted phrases (conservatively, ignoring brackets). */
+function alternatives(text: string): string[] {
+  const parts: string[] = [""];
+  for (const piece of text.match(/"[^"]*"|[^"]+/g) ?? []) {
+    const split = piece.startsWith('"') ? [piece] : piece.split(/\bOR\b|\|/i);
+    parts[parts.length - 1] = `${parts[parts.length - 1] ?? ""}${split[0] ?? ""}`;
+    parts.push(...split.slice(1));
+  }
+  return parts;
 }
 
 /** Whether search text holds a real word to match, not only punctuation, OR, AND or your own address. Negation is refused earlier. */
