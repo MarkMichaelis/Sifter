@@ -1,0 +1,87 @@
+import { describe, expect, it } from "vitest";
+import { buildConsolidationPlan, type PlanRule } from "../src/index.js";
+
+const rule = (id: string, filterIds: string[], criteria: PlanRule["criteria"], actions: PlanRule["actions"]): PlanRule => ({ id, name: `Imported filter: ${id}`, filterIds, criteria, actions });
+
+describe("building a consolidation plan", () => {
+  it("numbers the items, says what each removes, and counts filters before and after", () => {
+    const rules = [
+      rule("keep", ["f1"], { from: ["a@one.example"] }, { skipInbox: true }),
+      rule("dup", ["f2"], { from: ["a@one.example"] }, { skipInbox: true }),
+      rule("old", ["f3", "f4"], { from: ["old@two.example"] }, { addLabels: ["A", "B"] }),
+      rule("narrow", ["f5"], { from: ["x@three.example"] }, { markRead: true }),
+      rule("broad", ["f6"], { from: ["@three.example"] }, { markRead: true }),
+      rule("bin", ["f7"], { from: ["@four.example"] }, { trash: true }),
+      rule("kept", ["f8"], { from: ["y@four.example"] }, { star: true }),
+    ];
+    const plan = buildConsolidationPlan(
+      rules,
+      [
+        { kind: "conflict", ruleIds: ["bin", "kept"], reason: "bin moves to Trash mail that kept keeps." },
+        { kind: "unused", ruleId: "old" },
+        { kind: "duplicate", keep: "keep", remove: ["dup"] },
+        { kind: "covered", remove: "narrow", by: "broad" },
+      ],
+      [],
+    );
+    expect(plan).toEqual({
+      before: 8,
+      after: 4,
+      items: [
+        { number: 1, kind: "unused", remove: ["old"], related: [], approvable: true },
+        { number: 2, kind: "duplicate", remove: ["dup"], related: ["keep"], approvable: true },
+        { number: 3, kind: "covered", remove: ["narrow"], related: ["broad"], approvable: true },
+        { number: 4, kind: "conflict", remove: [], related: ["bin", "kept"], approvable: false, reason: "bin moves to Trash mail that kept keeps." },
+      ],
+    });
+  });
+
+  it("merges senders into a new group, named for its actions and unique among groups", () => {
+    const plan = buildConsolidationPlan(
+      [
+        rule("r1", ["f1"], { from: ["a@one.example"] }, { addLabels: ["News"], skipInbox: true }),
+        rule("r2", ["f2"], { from: ["@two.example", "B@three.example"] }, { addLabels: ["News"], skipInbox: true }),
+      ],
+      [{ kind: "merge", ruleIds: ["r1", "r2"], actions: { addLabels: ["News"], skipInbox: true }, senders: ["@two.example", "a@one.example", "b@three.example"] }],
+      ["Imported: label News, skip inbox"],
+    );
+    expect(plan.items).toEqual([
+      {
+        number: 1,
+        kind: "merge",
+        remove: ["r1", "r2"],
+        related: [],
+        approvable: true,
+        group: {
+          name: "Imported: label News, skip inbox 2",
+          actions: { addLabels: ["News"], skipInbox: true },
+          members: [
+            { kind: "domain", value: "two.example" },
+            { kind: "address", value: "a@one.example" },
+            { kind: "address", value: "b@three.example" },
+          ],
+        },
+      },
+    ]);
+    expect(plan).toMatchObject({ before: 2, after: 1 });
+  });
+
+  it("leaves a rule with a bare word out of a merge, since a group would match it differently", () => {
+    const plan = buildConsolidationPlan(
+      [
+        rule("r1", ["f1"], { from: ["a@one.example"] }, { skipInbox: true }),
+        rule("r2", ["f2"], { from: ["two.example"] }, { skipInbox: true }),
+        rule("r3", ["f3"], { from: ["c@three.example"] }, { skipInbox: true }),
+      ],
+      [{ kind: "merge", ruleIds: ["r1", "r2", "r3"], actions: { skipInbox: true }, senders: ["a@one.example", "c@three.example", "two.example"] }],
+      [],
+    );
+    expect(plan.items).toMatchObject([{ kind: "merge", remove: ["r1", "r3"], group: { members: [{ value: "a@one.example" }, { value: "c@three.example" }] } }]);
+    const single = buildConsolidationPlan(
+      [rule("r1", ["f1"], { from: ["a@one.example"] }, { skipInbox: true }), rule("r2", ["f2"], { from: ["two.example"] }, { skipInbox: true })],
+      [{ kind: "merge", ruleIds: ["r1", "r2"], actions: { skipInbox: true }, senders: ["a@one.example", "two.example"] }],
+      [],
+    );
+    expect(single).toEqual({ before: 2, after: 2, items: [] });
+  });
+});
