@@ -96,15 +96,15 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
     interpretation = await deps.ai.interpret({
       command: command.text,
       ...(aboutEmail ? { repliedTo: summarise(about, ctx) } : {}),
-      ...(earlier.length ? { earlier: earlier.map((e) => ({ command: e.command.text, ...(e.question ? { question: e.question } : {}) })) } : {}),
+      // The latest few only, so the prompt stays bounded; the first command still gives the email and options above.
+      ...(earlier.length ? { earlier: earlier.slice(-MAX_EARLIER_SHOWN).map((e) => ({ command: e.command.text, ...(e.question ? { question: e.question } : {}) })) } : {}),
     });
   } catch (error) {
     if (error instanceof AiOutputError) return reply(deps, command, "rephrase", REPHRASE);
     throw error;
   }
   if (interpretation.intent === "unclear") {
-    // The next answer walks back through this one.
-    return reply(deps, command, "asked", clean(interpretation.question, 500), undefined, undefined, { askedId: command.messageId });
+    return reply(deps, command, "asked", clean(interpretation.question, 500));
   }
   if (interpretation.intent === "undo") return reply(deps, command, "not-available", UNDO_HOW);
   if (interpretation.intent === "list") return list(deps, ctx, planned, interpretation.group, interpretation.target);
@@ -295,10 +295,11 @@ async function reply(
   text: string,
   changeId?: string,
   previewVersion?: number,
-  options: { silent?: boolean; askedId?: string } = {},
+  options: { silent?: boolean } = {},
 ): Promise<CommandOutcome> {
   const headers: Record<string, string> = { [SIFTER_COMMAND_HEADER]: command.messageId };
-  if (options.askedId) headers[SIFTER_ASKED_HEADER] = options.askedId;
+  // A question, or a request to rephrase or a refusal, not about a pending change: answering it walks back to this command.
+  if (!changeId && (kind === "asked" || kind === "rephrase" || kind === "refused")) headers[SIFTER_ASKED_HEADER] = command.messageId;
   if (changeId) headers[SIFTER_CHANGE_HEADER] = changeId;
   if (previewVersion !== undefined) headers[SIFTER_PREVIEW_HEADER] = String(previewVersion);
   headers[SIFTER_KIND_HEADER] = kind;
@@ -317,8 +318,10 @@ async function reply(
   return { kind, sentId: sent.id };
 }
 
-/** How many earlier commands an answer is read with at most. */
-const MAX_EARLIER = 5;
+/** How many earlier commands an answer's words are read with at most; the walk back for the first one's email and options goes further. */
+const MAX_EARLIER_SHOWN = 5;
+/** How far back an answer is followed at most. */
+export const MAX_EARLIER_WALK = 20;
 
 /**
  * For an answer to Sifter's question: the commands before it, oldest
@@ -331,7 +334,7 @@ async function earlierCommands(deps: EmailAdapterDeps, command: Command): Promis
   const chain: Array<{ command: Command; question?: string }> = [];
   const seen = new Set([command.messageId]);
   let current = command;
-  while (chain.length < MAX_EARLIER) {
+  while (chain.length < MAX_EARLIER_WALK) {
     const asked = current.repliedTo?.isSifterReply ? current.repliedTo : undefined;
     if (!asked?.sifterAskedId || seen.has(asked.sifterAskedId)) break;
     seen.add(asked.sifterAskedId);
