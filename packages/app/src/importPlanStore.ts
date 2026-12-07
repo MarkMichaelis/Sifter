@@ -45,6 +45,12 @@ export interface ImportProgress {
   removedRules: string[];
   /** Merge items whose group is already recorded. */
   groupsCreated: number[];
+  /** Filters this apply created, so a retry never takes them for ones that existed before. */
+  createdFilterIds: string[];
+  /** The merge item whose group is being made, so a retry takes the group it finds as its own. */
+  groupStarted?: number;
+  /** The rule being removed, so a retry finishes it even if its record is already gone. */
+  removing?: string;
 }
 
 /** Import plans, per account. Firestore in production (#39). */

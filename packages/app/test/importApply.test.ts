@@ -108,6 +108,60 @@ describe("applying an approved import plan", () => {
     expect((await t.rules.listGroups(ctx.account)).map((g) => g.name)).toEqual(["Imported: label News"]);
   });
 
+  it("skips an item whose kept rule's filter is gone from Gmail, such as after a hand edit", async () => {
+    const t = setup();
+    const { keep, dup } = await planned(t);
+    t.mail.existingFilters.delete(keep);
+    const result = await t.app.applyImport(ctx, "imp-1", [1]);
+    expect(result).toMatchObject({ progress: { applied: [], skipped: [{ number: 1, reason: expect.stringMatching(/Gmail/) }] } });
+    expect(t.mail.existingFilters.has(dup)).toBe(true);
+  });
+
+  it("refuses an empty choice rather than using up the plan", async () => {
+    const t = setup();
+    await planned(t);
+    await expect(t.app.applyImport(ctx, "imp-1", [])).rejects.toThrow(PlanError);
+    expect((await t.plans.get(ctx.account, "imp-1"))?.status).toBe("pending");
+  });
+
+  for (const step of ["putGroup", "group log", "removal log"] as const) {
+    it(`finishes a merge that stopped at the ${step}, keeping its filters its own and logging everything once`, async () => {
+      const t = setup();
+      const { m1, m2 } = await planned(t);
+      let fail = true;
+      if (step === "putGroup") {
+        const put = t.rules.putGroup.bind(t.rules);
+        t.rules.putGroup = async (account, group) => {
+          if (fail) {
+            fail = false;
+            throw new Error("Sheets unavailable");
+          }
+          return put(account, group);
+        };
+      } else {
+        const log = t.rules.logChange.bind(t.rules);
+        t.rules.logChange = async (account, entry) => {
+          if (fail && entry.action === (step === "group log" ? "created" : "removed") && (step === "group log" || entry.ruleId === `import-${m1}`)) {
+            fail = false;
+            throw new Error("Sheets unavailable");
+          }
+          return log(account, entry);
+        };
+      }
+      await expect(t.app.applyImport(ctx, "imp-1", [2])).rejects.toThrow(/Sheets unavailable/);
+      const result = await t.app.applyImport(ctx, "imp-1");
+      expect(result).toMatchObject({ status: "applied", progress: { applied: [2], skipped: [] } });
+      const group = await t.rules.getGroup(ctx.account, "Imported: label News");
+      expect(group).toMatchObject({ adoptedFilterIds: [] });
+      expect(group!.filterIds).toHaveLength(1);
+      expect(t.mail.existingFilters.has(m1) || t.mail.existingFilters.has(m2)).toBe(false);
+      const log = await t.rules.readLog(ctx.account);
+      expect(log.filter((e) => e.action === "created" && e.group).length).toBe(1);
+      expect(log.filter((e) => e.action === "removed").map((e) => e.ruleId).sort()).toEqual([`import-${m1}`, `import-${m2}`].sort());
+      expect(log.find((e) => e.ruleId === `import-${m1}`)?.filterIds).toEqual([m1]);
+    });
+  }
+
   it("refuses a plan that expired, was replaced by a newer one, or doesn't exist", async () => {
     const t = setup();
     await planned(t);

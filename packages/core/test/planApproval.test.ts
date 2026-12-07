@@ -8,10 +8,13 @@ describe("reading an answer to a consolidation plan", () => {
     expect(readPlanApproval("yes 1 3")).toEqual({ numbers: [1, 3] });
     expect(readPlanApproval("Yes 2, 4 and 7")).toEqual({ numbers: [2, 4, 7] });
     expect(readPlanApproval("yes 3 3 1")).toEqual({ numbers: [1, 3] });
+    expect(readPlanApproval("Yes\n1 and 3")).toEqual({ numbers: [1, 3] });
+    expect(readPlanApproval("yes 1 2\n3")).toEqual({ numbers: [1, 2, 3] });
+    expect(readPlanApproval("yes\n\n-- \nSent from my phone")).toEqual({ all: true });
   });
 
   it("reads anything else as no approval", () => {
-    for (const text of ["", "no", "yes please but not 2", "yes, except 3", "maybe yes", "yes 1-3", "yes 0", "yesterday", "yes 1 3 and delete the rest"]) {
+    for (const text of ["", "no", "yes please but not 2", "yes, except 3", "maybe yes", "yes 1-3", "yes 0", "yesterday", "yes 1 3 and delete the rest", "yes\nbut not 2", "Yes\nexcept 3"]) {
       expect(readPlanApproval(text)).toBeUndefined();
     }
   });
