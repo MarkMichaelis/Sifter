@@ -853,6 +853,28 @@ describe("respondToCommand", () => {
     expect(await trashed(t.newsletter)).toBe(false);
   });
 
+  it("tidies up an exchange whose answer names the question only in References, and never trashes a message that only looks like a question", async () => {
+    const t = setup([{ intent: "unclear", question: "Which label?" }, createRule]);
+    const first = t.command("Label these.\n\nOn Mon, Acme wrote:\n> x\n");
+    const q = sentIdOf(await t.run(first));
+    const answer = t.command("Receipts", { inReplyTo: "", headers: { References: `<news-1@acme.example> ${await t.messageIdOf(q)}` } });
+    const preview = sentIdOf(await t.run(answer));
+    await t.run(t.command("yes", { inReplyTo: await t.messageIdOf(preview) }));
+    const trashed = async (id: string) => (await t.mail.getMessage(id)).labelIds.includes("TRASH");
+    expect(await trashed(first)).toBe(true);
+    expect(await trashed(q)).toBe(true);
+
+    // Your own mail carrying only the asked header isn't one of Sifter's replies.
+    const t2 = setup([createRule]);
+    const mine = t2.mail.addMessage({ threadId: "t1", labelIds: ["SENT"], headers: { From: "user@example.com", To: "friend@example.net", "Message-ID": "<mine@mail.example.com>" }, text: "hi" });
+    const lookalike = t2.mail.addMessage({ threadId: "t1", labelIds: ["SENT"], headers: { From: "user@example.com", To: "friend@example.net", "Message-ID": "<look@mail.example.com>", "X-Sifter-Asked": mine }, text: "?" });
+    const cmd = t2.command("Label these Receipts.", { inReplyTo: "<look@mail.example.com>" });
+    const p2 = sentIdOf(await t2.run(cmd));
+    await t2.run(t2.command("yes", { inReplyTo: await t2.messageIdOf(p2) }));
+    expect((await t2.mail.getMessage(lookalike)).labelIds).not.toContain("TRASH");
+    expect((await t2.mail.getMessage(mine)).labelIds).not.toContain("TRASH");
+  });
+
   it("keeps the earlier command when an answer had to be rephrased or was refused", async () => {
     const ownOnly: Interpretation = { intent: "create", rule: { name: "Me", criteria: { from: ["user@example.com"] }, actions: { skipInbox: true } } };
     const t = setup([{ intent: "unclear", question: "Which label?" }, new AiOutputError("bad"), ownOnly, createRule]);
