@@ -107,13 +107,22 @@ describe("finding 9: confirm and apply", () => {
       "Archive these, future mail only", "only future messages", "only incoming mail", "upcoming emails only", "just new messages",
       "from now on only", "only from now on", "Label these going forward only", "only going forward", "from here on out only",
       "don't apply it retroactively", "do not apply this retroactively", "not retroactive", "non-retroactive please", "never retroactively",
+      // Review round 1: singular "email", "apply to", "on", "retro-active", "make it retroactive", "forwards".
+      "new email only", "only new email", "only apply to new mail", "only on new mail", "not retro-active", "don't make it retroactive", "only going forwards",
     ]) {
       expect(readCommandOptions(text), text).toMatchObject({ newMailOnly: true, includeInbox: false });
     }
     // "From now on" alone says what the rule does, not that the inbox is left alone.
-    for (const text of ["From now on, archive these", "Going forward, label these Receipts", "archive future mail from this sender", "label new mail from them", "is it retroactive?", "apply it retroactively"]) {
+    for (const text of ["From now on, archive these", "Going forward, label these Receipts", "archive future mail from this sender", "label new mail from them", "is it retroactive?", "apply it retroactively",
+      // Review round 1: a negated "only" or "just", and "only" that leads into what the rule does.
+      "Not just new mail, do the inbox too", "not only future mail - the inbox as well", "not just going forward, existing mail too", "not only from now on", "isn't just for new mail",
+      "From now on only archive mail from Acme", "going forward only label these if they have attachments", "I'm just going forward this to you"]) {
       expect(readCommandOptions(text).newMailOnly, text).toBe(false);
     }
+    // Long runs of spaces around the words are read quickly.
+    const started = Date.now();
+    for (const hostile of [`not${" ".repeat(100_000)}only`, `from now on only${" ".repeat(100_000)}x`, `${"not just ".repeat(20_000)}x`, `${"from here on ".repeat(20_000)}only x`, `${"only ".repeat(30_000)}going`]) readCommandOptions(hostile);
+    expect(Date.now() - started).toBeLessThan(2000);
   });
 
   it("recognizes asking for the inbox too, which a later answer uses to undo an earlier new mail only (#81)", () => {
