@@ -67,7 +67,7 @@ Write the settings file, `sifter-config.json`, on your own machine or in Cloud S
 | `firestoreDatabase` | Optional. The Firestore database ID; default `(default)`. |
 | `ai` | `provider` (`gemini` or `claude`), the Vertex AI `model` ID, and its Vertex AI `location` (such as `us-central1`, or `global`). |
 | `context` | Optional. What the AI is told about you: `accounts`, `organizations` (a name and its domains), `commonSenders` and `notes`. At most 8 KB. |
-| `accounts` | One entry per Workspace mailbox: its `address`, any `aliases` you send from in it (send-as addresses), and `spreadsheetId`, its rules Sheet's ID once Sifter has made one. No address may contain `+`. |
+| `accounts` | One entry per Workspace mailbox: its `address`, any `aliases` you send from in it (send-as addresses), and optionally `spreadsheetId`. Leave that out: Sifter makes a "Sifter rules" Sheet in the mailbox's Drive the first time it is needed and remembers it. Set it only to point Sifter back at a Sheet it made earlier. No address may contain `+`. |
 
 Then, in Cloud Shell:
 

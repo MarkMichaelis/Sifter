@@ -1,15 +1,20 @@
 import { createVertexAiClient, type AiClient } from "@sifter/ai";
 import { createApp, type BackupStore, type CallerContext, type ChangeStore, type RuleStore } from "@sifter/app";
 import { DelegatedTokenSource, GmailProvider, RuntimeTokenSource, type MailProvider } from "@sifter/gmail";
-import { DriveBackupStore, SheetsRuleStore } from "@sifter/sheets";
+import { createRuleSpreadsheet, DriveBackupStore, SheetsRuleStore } from "@sifter/sheets";
 import { createCommandHandler } from "./commandIntake.js";
 import { ownerFor, type SifterConfig } from "./config.js";
 import { runDailyJob } from "./dailyJob.js";
 import { respondToCommand } from "./emailAdapter.js";
-import { FirestoreChangeStore, FirestoreProcessingStateStore } from "./firestoreStore.js";
+import { FirestoreAccountSettingsStore, FirestoreChangeStore, FirestoreProcessingStateStore } from "./firestoreStore.js";
 import { createMessageHandler } from "./messageHandler.js";
 import { NotificationProcessor, type ProcessingStateStore } from "./notifications.js";
-import type { ServiceHandlers } from "./server.js";
+import { log, type ServiceHandlers } from "./server.js";
+
+/** The title of the rules Sheet Sifter makes in each account's Drive. */
+export const RULE_SHEET_TITLE = "Sifter rules";
+/** How long one call to the AI may take, so a hung call can't outlast the message's time budget. */
+export const AI_TIMEOUT_MS = 60_000;
 
 /**
  * The scopes each Workspace admin authorizes for the runtime account (domain-
@@ -31,6 +36,8 @@ export interface WiringDependencies {
   rules: RuleStore;
   backups?: BackupStore;
   processing: ProcessingStateStore;
+  /** Makes an account ready before its mail is handled (its rules Sheet exists). */
+  prepareAccount?(account: string): Promise<void>;
   now?: () => number;
 }
 
@@ -84,11 +91,60 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
 
   return {
     async onGmailNotification(notification) {
+      owner(notification.emailAddress);
+      await deps.prepareAccount?.(notification.emailAddress.toLowerCase());
       await processor.process(notification);
     },
     async onDailyJob() {
+      // An account that can't be made ready still has its watch renewed; the job then fails, so it is retried.
+      const failures: unknown[] = [];
+      for (const a of config.accounts) {
+        await deps.prepareAccount?.(a.address).catch((error: unknown) => {
+          log("ERROR", "Sifter couldn't make an account ready.", { account: a.address, error: error instanceof Error ? error.message : String(error) });
+          failures.push(error);
+        });
+      }
       const accounts = config.accounts.map((a) => ({ account: a.address, owner: owner(a.address), mail: mailFor(a.address) }));
       await runDailyJob(accounts, { processor, topicName: config.topicName, now });
+      if (failures.length) throw new AggregateError(failures, "Some accounts couldn't be made ready.");
+    },
+  };
+}
+
+/**
+ * Each account's rules Sheet (decision 58): the one the settings file names,
+ * else the one Sifter made earlier (its ID kept in Firestore), else a new one
+ * Sifter makes now in the account's Drive. `prepare` must finish before the
+ * account's rules are read; it is shared by concurrent callers, and a
+ * failure is not remembered, so the next message tries again.
+ */
+export function createRuleSheets(
+  config: SifterConfig,
+  settings: Pick<FirestoreAccountSettingsStore, "getSpreadsheetId" | "setSpreadsheetIdIfAbsent">,
+  create: (account: string) => Promise<string>,
+) {
+  const ids = new Map(config.accounts.flatMap((a) => (a.spreadsheetId ? [[a.address, a.spreadsheetId] as const] : [])));
+  const pending = new Map<string, Promise<void>>();
+  async function resolve(account: string): Promise<void> {
+    let id = await settings.getSpreadsheetId(account);
+    if (id === undefined) {
+      const made = await create(account);
+      id = await settings.setSpreadsheetIdIfAbsent(account, made);
+      if (id !== made) log("WARNING", "Another instance made the account's rules Sheet first; an unused one was left in its Drive.", { account });
+    }
+    ids.set(account, id);
+  }
+  return {
+    spreadsheetFor: (account: string) => ids.get(account.toLowerCase()),
+    prepare(account: string): Promise<void> {
+      const key = account.toLowerCase();
+      if (ids.has(key)) return Promise.resolve();
+      let running = pending.get(key);
+      if (!running) {
+        running = resolve(key).finally(() => pending.delete(key));
+        pending.set(key, running);
+      }
+      return running;
     },
   };
 }
@@ -108,13 +164,23 @@ export function productionDependencies(config: SifterConfig, options: { fetch?: 
     getToken: () => runtime.getToken(),
     fetch: fetchFn,
   };
-  const sheets = new Map(config.accounts.flatMap((a) => (a.spreadsheetId ? [[a.address, a.spreadsheetId] as const] : [])));
+  const sheets = createRuleSheets(config, new FirestoreAccountSettingsStore(firestore), (account) =>
+    createRuleSpreadsheet({ tokens, fetch: fetchFn, account, title: RULE_SHEET_TITLE }),
+  );
   return {
     mailFor: (account) => new GmailProvider({ account, tokens, fetch: fetchFn }),
-    ai: createVertexAiClient({ provider: config.ai.provider, model: config.ai.model, project: config.projectId, location: config.ai.location, context: config.context ?? {} }),
+    ai: createVertexAiClient({
+      provider: config.ai.provider,
+      model: config.ai.model,
+      project: config.projectId,
+      location: config.ai.location,
+      context: config.context ?? {},
+      timeoutMs: AI_TIMEOUT_MS,
+    }),
     changes: new FirestoreChangeStore(firestore),
-    rules: new SheetsRuleStore({ tokens, fetch: fetchFn, spreadsheetFor: (account) => sheets.get(account.toLowerCase()) }),
+    rules: new SheetsRuleStore({ tokens, fetch: fetchFn, spreadsheetFor: sheets.spreadsheetFor }),
     backups: new DriveBackupStore({ tokens, fetch: fetchFn }),
     processing: new FirestoreProcessingStateStore(firestore),
+    prepareAccount: sheets.prepare,
   };
 }

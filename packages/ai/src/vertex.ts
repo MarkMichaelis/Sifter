@@ -13,6 +13,8 @@ export interface VertexAiSettings {
   /** The Vertex AI location, such as "us-central1" or "global". */
   location: string;
   context: DeploymentContext;
+  /** How long one request may take. */
+  timeoutMs: number;
 }
 
 /**
@@ -23,7 +25,7 @@ export interface VertexAiSettings {
 export function createVertexAiClient(settings: VertexAiSettings): AiClient {
   const { model, context } = settings;
   if (settings.provider === "claude") {
-    return new ClaudeAiClient({ model, context, messages: new AnthropicVertex({ projectId: settings.project, region: settings.location }).messages });
+    return new ClaudeAiClient({ model, context, messages: new AnthropicVertex({ projectId: settings.project, region: settings.location, timeout: settings.timeoutMs, maxRetries: 1 }).messages });
   }
-  return new GeminiAiClient({ model, context, models: new GoogleGenAI({ vertexai: true, project: settings.project, location: settings.location }).models });
+  return new GeminiAiClient({ model, context, models: new GoogleGenAI({ vertexai: true, project: settings.project, location: settings.location, httpOptions: { timeout: settings.timeoutMs } }).models });
 }
