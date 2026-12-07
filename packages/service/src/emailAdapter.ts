@@ -7,7 +7,7 @@ import {
   type Actions,
   type GroupMember,
 } from "@sifter/core";
-import type { MailMessage, MailProvider } from "@sifter/gmail";
+import { GmailApiError, type MailMessage, type MailProvider } from "@sifter/gmail";
 import { AiOutputError, type AiClient, type RepliedToSummary } from "@sifter/ai";
 import {
   ChangeConflictError,
@@ -72,31 +72,45 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
   const changeId = command.repliedTo?.isSifterReply ? command.repliedTo.sifterChangeId : undefined;
   if (changeId) return answerPreview(deps, ctx, command, changeId);
 
-  // An answer to Sifter's question is read with the command that began the exchange, about the email that one was about.
-  const earlier = await earlierCommand(deps, command);
-  const about = earlier ? earlier.command : command;
+  // An answer to Sifter's question is read with the commands before it, about the email the first one was about.
+  const isAnswer = !!command.repliedTo?.isSifterReply && command.repliedTo.sifterAskedId !== undefined;
+  const earlier = isAnswer ? await earlierCommands(deps, command) : [];
+  const about = earlier[0]?.command ?? command;
   // Sifter's own reply is not an email the command is about.
   const aboutEmail = about.repliedTo && !about.repliedTo.isSifterReply ? about.repliedTo : undefined;
+  // What plans the change: the answer, with the first command's email as evidence and every command's options
+  // ("new mail only" from any of them); an answer never skips the preview, since the request is pieced together from several emails.
+  const planned: Command = isAnswer
+    ? (() => {
+        const { repliedTo: _sifters, ...rest } = command;
+        return {
+          ...rest,
+          ...(earlier.length ? (aboutEmail ? { repliedTo: aboutEmail } : {}) : command.repliedTo ? { repliedTo: command.repliedTo } : {}),
+          options: { ...command.options, applyWithoutPreview: false, newMailOnly: command.options.newMailOnly || earlier.some((e) => e.command.options.newMailOnly) },
+        };
+      })()
+    : command;
 
   let interpretation;
   try {
     interpretation = await deps.ai.interpret({
       command: command.text,
       ...(aboutEmail ? { repliedTo: summarise(about, ctx) } : {}),
-      ...(earlier ? { earlier: { command: earlier.command.text, ...(earlier.question ? { question: earlier.question } : {}) } } : {}),
+      ...(earlier.length ? { earlier: earlier.map((e) => ({ command: e.command.text, ...(e.question ? { question: e.question } : {}) })) } : {}),
     });
   } catch (error) {
     if (error instanceof AiOutputError) return reply(deps, command, "rephrase", REPHRASE);
     throw error;
   }
   if (interpretation.intent === "unclear") {
-    return reply(deps, command, "asked", clean(interpretation.question, 500), undefined, undefined, { askedId: about.messageId });
+    // The next answer walks back through this one.
+    return reply(deps, command, "asked", clean(interpretation.question, 500), undefined, undefined, { askedId: command.messageId });
   }
   if (interpretation.intent === "undo") return reply(deps, command, "not-available", UNDO_HOW);
-  if (interpretation.intent === "list") return list(deps, ctx, command, interpretation.group, interpretation.target);
-  if (interpretation.intent === "delete") return planDelete(deps, ctx, command, interpretation.target);
-  if (interpretation.intent === "add_to_group") return planJoin(deps, ctx, command, interpretation.group, interpretation.member);
-  if (interpretation.intent === "remove_from_group") return planLeave(deps, ctx, command, interpretation.group, interpretation.member);
+  if (interpretation.intent === "list") return list(deps, ctx, planned, interpretation.group, interpretation.target);
+  if (interpretation.intent === "delete") return planDelete(deps, ctx, planned, interpretation.target);
+  if (interpretation.intent === "add_to_group") return planJoin(deps, ctx, planned, interpretation.group, interpretation.member);
+  if (interpretation.intent === "remove_from_group") return planLeave(deps, ctx, planned, interpretation.group, interpretation.member);
   if (interpretation.intent !== "create" && interpretation.intent !== "revise") {
     return reply(deps, command, "not-available", notAvailable(interpretation.intent));
   }
@@ -106,14 +120,13 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
     change = await deps.app.planRule(ctx, interpretation.rule, {
       changeId: command.messageId,
       ...(aboutEmail ? { messageId: aboutEmail.messageId } : {}),
-      processInbox: !command.options.newMailOnly,
+      processInbox: !planned.options.newMailOnly,
     });
   } catch (error) {
     if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300));
     throw error;
   }
-  // An answer to a question always gets a preview: the request is pieced together from two emails.
-  if (command.options.applyWithoutPreview && !earlier) return applyAndConfirm(deps, ctx, command, change);
+  if (planned.options.applyWithoutPreview) return applyAndConfirm(deps, ctx, command, change);
   return preview(deps, command, change);
 }
 
@@ -304,22 +317,42 @@ async function reply(
   return { kind, sentId: sent.id };
 }
 
+/** How many earlier commands an answer is read with at most. */
+const MAX_EARLIER = 5;
+
 /**
- * For an answer to Sifter's question: the command the question was about,
- * read again as a command (so it is still the owner's, sent from this
- * mailbox), and the question. Only one in the same thread counts; anything
- * else, or a command since deleted, leaves the answer to stand alone.
+ * For an answer to Sifter's question: the commands before it, oldest
+ * first, each with the question Sifter asked about it. Each is read again
+ * as a command (so it is still the owner's, sent from this mailbox) and
+ * must be in the same thread; the walk stops at one that isn't, or that
+ * is gone. With none, the answer stands alone.
  */
-async function earlierCommand(deps: EmailAdapterDeps, command: Command): Promise<{ command: Command; question?: string } | undefined> {
-  const askedId = command.repliedTo?.isSifterReply ? command.repliedTo.sifterAskedId : undefined;
-  if (!askedId || askedId === command.messageId) return undefined;
-  const read = await readCommand(deps.mail, deps.owner, askedId);
-  if (read.kind !== "command" || read.command.threadId !== command.threadId) return undefined;
-  const question = await deps.mail.getMessage(command.repliedTo!.messageId, { body: true }).then(
-    (m) => (m.text ? clean(m.text, 500) : undefined),
-    () => undefined,
-  );
-  return { command: read.command, ...(question ? { question } : {}) };
+async function earlierCommands(deps: EmailAdapterDeps, command: Command): Promise<Array<{ command: Command; question?: string }>> {
+  const chain: Array<{ command: Command; question?: string }> = [];
+  const seen = new Set([command.messageId]);
+  let current = command;
+  while (chain.length < MAX_EARLIER) {
+    const asked = current.repliedTo?.isSifterReply ? current.repliedTo : undefined;
+    if (!asked?.sifterAskedId || seen.has(asked.sifterAskedId)) break;
+    seen.add(asked.sifterAskedId);
+    const read = await readCommand(deps.mail, deps.owner, asked.sifterAskedId);
+    if (read.kind !== "command" || read.command.threadId !== command.threadId) break;
+    const question = await questionText(deps.mail, asked.messageId);
+    chain.unshift({ command: read.command, ...(question ? { question } : {}) });
+    current = read.command;
+  }
+  return chain;
+}
+
+/** The text of Sifter's question (its whole body is the question); gone means none. */
+async function questionText(mail: MailProvider, messageId: string): Promise<string | undefined> {
+  try {
+    const message = await mail.getMessage(messageId, { body: true });
+    return message.text ? clean(message.text, 500) : undefined;
+  } catch (error) {
+    if (error instanceof GmailApiError && error.status === 404) return undefined;
+    throw error;
+  }
 }
 
 /** One line of untrusted or AI-written text: control and line-break characters become spaces, and it is cut to `max`. */

@@ -31,7 +31,7 @@ export const SIFTER_CHANGE_HEADER = "X-Sifter-Change";
 export const SIFTER_PREVIEW_HEADER = "X-Sifter-Preview";
 /** On every Sifter reply: what kind of answer it is, so a repeat knows what followed it. */
 export const SIFTER_KIND_HEADER = "X-Sifter-Kind";
-/** On Sifter's question: the command that began the exchange, so an answer is read with it (spec step 6). */
+/** On Sifter's question about a fresh command: the command it asked about, so an answer is read with it (spec step 4). */
 export const SIFTER_ASKED_HEADER = "X-Sifter-Asked";
 
 /**
