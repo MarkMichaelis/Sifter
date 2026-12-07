@@ -33,6 +33,19 @@ jobs:
         run: docker build -t sifter-service .
       - name: Smoke-test the container
         run: |
-          docker run -d -p 8080:8080 -e SIFTER_ACCOUNTS=user@example.com --name sifter sifter-service
-          for i in $(seq 1 20); do curl -fsS localhost:8080/health && exit 0; sleep 1; done
+          # The documented example settings file, placeholders filled, mounted where Cloud Run mounts the secret.
+          mkdir -p /tmp/sifter
+          sed -e 's/<a Gemini model ID on Vertex AI>/gemini-model/' \
+              -e "s/<the rules Sheet's ID, once Sifter has made it>/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/" \
+              docs/sifter-config.example.json > /tmp/sifter/config.json
+          chmod 644 /tmp/sifter/config.json
+          docker run -d -p 8080:8080 -v /tmp/sifter:/etc/sifter:ro --name sifter sifter-service
+          for i in $(seq 1 20); do
+            if health=$(curl -fsS localhost:8080/health); then
+              echo "$health"
+              echo "$health" | grep -q '"accounts":2' && exit 0
+              break
+            fi
+            sleep 1
+          done
           docker logs sifter; exit 1

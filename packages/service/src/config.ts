@@ -19,9 +19,10 @@ export class ConfigError extends Error {
   }
 }
 
-// One address: no spaces, angle brackets, quotes or list separators, and no
-// "+", since Sifter's own command addresses are the account's +sift and +sifter.
-const ADDRESS = /^[^\s@<>"',;+]+@[^\s@<>"',;+]+\.[^\s@<>"',;+]+$/;
+// One plain ASCII address, so a pasted invisible character can't make an
+// account silently never match, and no "+", since Sifter's own command
+// addresses are the account's +sift and +sifter.
+const ADDRESS = /^[A-Za-z0-9._%'-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/;
 const address = z
   .string()
   .max(320)
@@ -95,7 +96,8 @@ export interface SifterConfig {
 export function parseConfig(text: string): SifterConfig {
   let value: unknown;
   try {
-    value = JSON.parse(text);
+    // A byte order mark, as Windows editors write, isn't part of the JSON.
+    value = JSON.parse(text.replace(/^\uFEFF/, ""));
   } catch {
     throw new ConfigError("it isn't valid JSON.");
   }
