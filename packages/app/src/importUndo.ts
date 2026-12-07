@@ -18,7 +18,8 @@ type PlannedGroup = NonNullable<ImportPlan["plan"]["items"][number]["group"]>;
  * changed since (its senders or actions, or a rule joined it) or is gone, or
  * a removed rule's ID is in use again, since putting things back would then
  * undo later work. A group changed between an attempt that stopped and the
- * retry is kept, with why (the restored rules only filter its senders twice).
+ * retry is kept, with why (the restored rules may filter some of its senders
+ * twice, or bring back one the command took out).
  * It moves through `undoing` to `undone`, every step
  * recorded on the plan before the next, so an undo that stopped partway is
  * finished by the next call; undoing again returns the result. Runs one at a
