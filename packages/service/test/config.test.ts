@@ -48,6 +48,8 @@ describe("the settings file", () => {
     ["an unknown AI provider", text({ ...valid, ai: { ...valid.ai, provider: "other" } })],
     ["an address with +, which would clash with the +sift command address", text({ ...valid, accounts: [{ address: "me+x@first.example" }] })],
     ["an address that isn't one", text({ ...valid, accounts: [{ address: "first.example" }] })],
+    ["an address with an invisible character", text({ ...valid, accounts: [{ address: "me@first.example\u200b" }] })],
+    ["an address with a port or comment", text({ ...valid, accounts: [{ address: "(x)me@first.example:25" }] })],
     ["the same account twice", text({ ...valid, accounts: [{ address: "me@first.example" }, { address: "ME@first.example" }] })],
     ["an alias that repeats its account", text({ ...valid, accounts: [{ address: "me@first.example", aliases: ["Me@first.example"] }] })],
     ["a spreadsheet ID with a slash (a URL pasted in)", text({ ...valid, accounts: [{ address: "me@first.example", spreadsheetId: "https://docs.google.com/x" }] })],
@@ -73,6 +75,29 @@ describe("the settings file", () => {
       message = (error as Error).message;
     }
     expect(message).not.toContain("hidden.example");
+    // An address used as a field name, a bad context and a value outside a list are not quoted either.
+    for (const value of [
+      { ...valid, accounts: [{ address: "me@first.example", [secret]: 1 }] },
+      { ...valid, context: { [secret]: secret } },
+      { ...valid, context: { notes: 42, organizations: [{ name: secret, domains: [secret, 1] }] } },
+      { ...valid, ai: { ...valid.ai, provider: secret } },
+    ]) {
+      expect(() => parseConfig(text(value))).toThrow(ConfigError);
+      try {
+        parseConfig(text(value));
+      } catch (error) {
+        expect((error as Error).message).not.toContain("hidden.example");
+      }
+    }
+  });
+
+  it("reads a file saved with a byte order mark", () => {
+    expect(parseConfig(`\uFEFF${text(valid)}`).projectId).toBe("my-sifter");
+  });
+
+  it("lets an alias be another account's address, since the owner may send from one mailbox as another", () => {
+    const config = parseConfig(text({ ...valid, accounts: [{ address: "me@first.example", aliases: ["me@second.example"] }, { address: "me@second.example" }] }));
+    expect(ownerFor(config, "me@first.example")?.addresses).toEqual(["me@first.example", "me@second.example"]);
   });
 
   it("is optional: with no file, Sifter manages no accounts; any other read failure is an error", async () => {

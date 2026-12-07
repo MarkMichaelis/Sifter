@@ -252,6 +252,9 @@ if (Test-Gcloud iam service-accounts remove-iam-policy-binding $runtimeSa `
 }
 
 Write-Host 'Mounting the settings file...'
+if (-not (Test-Gcloud secrets describe $configSecret)) {
+    throw "The secret '$configSecret' doesn't exist. Run this script once without -AfterDeploy to create it."
+}
 $versions = Invoke-Gcloud secrets versions list $configSecret --filter 'state=ENABLED' --format 'value(name)'
 if ($versions) {
     # A fixed path (packages/service/src/config.ts), replacing the first version's SIFTER_ACCOUNTS variable.

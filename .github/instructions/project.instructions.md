@@ -69,7 +69,8 @@ Run all three after every change and fix every error before committing. Tests li
 
 ```bash
 npm run build
-SIFTER_ACCOUNTS=user@example.com node packages/service/dist/index.js
+# Settings: /etc/sifter/config.json (see docs/sifter-config.example.json); without it, no accounts.
+node packages/service/dist/index.js
 curl localhost:8080/health
 ```
 
