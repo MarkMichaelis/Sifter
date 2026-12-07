@@ -58,6 +58,23 @@ describe("buildPrompt limits", () => {
     expect(buildPrompt({ command: "Receipts", earlier: [{ command: "x".repeat(5000), question: "y".repeat(5000) }] }, context).user.length).toBeLessThan(6000);
   });
 
+  it("gives several earlier commands oldest first, each followed by its own question", () => {
+    const { user } = buildPrompt(
+      { command: "Yes", earlier: [{ command: "Label these.", question: "Which label?" }, { command: "Receipts", question: "Archive them too?" }, { command: "Hmm" }] },
+      context,
+    );
+    const order = ["Label these.", "Which label?", "Receipts", "Archive them too?", "Hmm", '"Yes"'].map((t) => user.indexOf(t));
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(user.match(/<earlier_command>/g)).toHaveLength(3);
+    expect(user.match(/<sifter_question>/g)).toHaveLength(2);
+  });
+
+  it("tells the model that earlier commands with a pending rule are changes to that rule", () => {
+    const { system } = buildPrompt({ command: "Bills", earlier: [{ command: "Change the label", question: "To what?" }], pendingRule: { name: "x", criteria: { from: ["a@b.example"] }, actions: { skipInbox: true } } as never }, context);
+    expect(system).toMatch(/pending_rule[^.]*earlier_command|earlier_command[^.]*pending_rule/i);
+  });
+
   it("cuts each field of the untrusted summary and the command to a bounded length", () => {
     const { user } = buildPrompt({ command: "c".repeat(10_000), repliedTo: { subject: "s".repeat(10_000) } }, context);
     expect(user.length).toBeLessThan(3_000);
