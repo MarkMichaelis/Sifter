@@ -37,7 +37,11 @@ describe("Gmail compilation", () => {
   it("allows a file name with spaces and quotes it (#11), but not quotes, brackets or a leading dash", () => {
     const parsed = Criteria.parse({ filename: "March invoice.pdf" });
     expect(toGmailSearchQuery(parsed)).toBe('filename:"March invoice.pdf"');
-    for (const filename of ['a "b".pdf', "(x).pdf", "-x.pdf", "a\nb.pdf", "a\tb.pdf", "  "]) {
+    for (const filename of ["Rechnung März.pdf", "O'Brien & Co #12.pdf", "請求書.pdf", "x".repeat(200)]) expect(Criteria.safeParse({ filename }).success, filename).toBe(true);
+    for (const filename of ['a "b".pdf', "(x).pdf", "-x.pdf", "a\nb.pdf", "a\tb.pdf", "  ",
+      // Look-alike quotes and brackets, a backslash, invisible characters and odd spaces (review of PR 89).
+      "x\uff02 OR the \uff02y", "x\u201c OR the \u201dy", "a\uff08b\uff09 c", "a\uff5bb c\uff5d", "a \\", "a\u202eb.pdf", "a\u200bb.pdf", "a\u00a0b.pdf", "a\u3000b.pdf", "a\u2028b.pdf", "a  b.pdf",
+      "x".repeat(201)]) {
       expect(Criteria.safeParse({ filename }).success, JSON.stringify(filename)).toBe(false);
     }
   });
