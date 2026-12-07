@@ -93,8 +93,11 @@ const NEGATION = /\b(no|not|never|without|nothing|none|neither|nor|cannot|except
 
 const NEW_MAIL = String.raw`(new|future|incoming|upcoming)\s+(mail|e-?mails?|messages?)`;
 const FROM_NOW = String.raw`(from\s+now\s+on|going\s+forwards?|from\s+here\s+on(\s+out)?)`;
-/** Words that negate the phrase after them: "not just new mail", "isnt for new mail only", "rather than just new mail". */
-const NEGATED = String.raw`(\bnot|\bcannot|n't|\b(do|does|did|is|are|was|were|ca|wo|should|would|could|has|have|had|must|ai)nt|\bnever|\bthan|\bnot\s+(really|simply|merely))([^\S\n]+|[^\S\n]*\n[^\S\n]*)`;
+/**
+ * Words that negate the phrase after them on the same line: "not just new mail", "isnt for new mail only", "rather than just new mail".
+ * Not across a line break, where a new line usually starts a new thought, and not "why not", "or not" or "nothing more than".
+ */
+const NEGATED = String.raw`(\b(?<!\b(why|or|if|whether)\s+)not|\bcannot|n't|\b(do|does|did|is|are|was|were|ca|wo|should|would|could|has|have|had|must|ai)nt|\bnever|\b(rather|(?<!\b(nothing|no)\s+)more)\s+than|\bnot\s+(really|simply|merely))[^\S\n]+`;
 /** "Only" or "just" that isn't negated. Lookbehinds are checked only at a word start, so they stay fast. */
 const ONLY = String.raw`\b(?<!${NEGATED})(only|just)`;
 /** The end of a clause, so "from now on only archive these" and "just going forward this to you" don't count. A line break counts as an end: reading a wrapped line wrongly leaves the inbox alone, the safe way. */
