@@ -5,10 +5,10 @@ const filters: ExistingFilter[] = [
   {
     id: "f1",
     criteria: { from: "a@b.example OR c@d.example", query: "list:news.example", negatedQuery: "urgent", hasAttachment: true, size: 1000, sizeComparison: "larger" },
-    addLabels: ["Receipts & Bills", "STARRED", "IMPORTANT", "CATEGORY_PROMOTIONS"],
-    removeLabels: ["INBOX", "UNREAD"],
+    addLabels: [{ id: "Label_1", name: "Receipts & Bills" }, { id: "STARRED" }, { id: "IMPORTANT" }, { id: "CATEGORY_PROMOTIONS" }],
+    removeLabels: [{ id: "INBOX" }, { id: "UNREAD" }],
   },
-  { id: "f2", criteria: { subject: 'say "hi" <now>', excludeChats: true }, addLabels: ["TRASH"], removeLabels: ["SPAM", "IMPORTANT"], forward: "someone@else.example" },
+  { id: "f2", criteria: { subject: 'say "hi" <now>', excludeChats: true }, addLabels: [{ id: "TRASH" }], removeLabels: [{ id: "SPAM" }, { id: "IMPORTANT" }], forward: "someone@else.example" },
 ];
 
 describe("backing up existing filters", () => {
@@ -46,10 +46,26 @@ describe("backing up existing filters", () => {
     }
   });
 
-  it("writes one entry per user label, since Gmail's format holds one label per filter", () => {
-    const xml = filtersToXml([{ id: "f", criteria: { from: "a@b.example" }, addLabels: ["One", "Two"], removeLabels: [] }], "t");
+  it("writes one entry per user label, since Gmail's format holds one label per filter, forwarding only once", () => {
+    const xml = filtersToXml(
+      [{ id: "f", criteria: { from: "a@b.example" }, addLabels: [{ id: "Label_1", name: "One" }, { id: "Label_2", name: "Two" }], removeLabels: [], forward: "x@y.example" }],
+      "t",
+    );
     expect(xml.match(/<entry>/g)).toHaveLength(2);
     expect(xml).toContain("value='One'");
     expect(xml).toContain("value='Two'");
+    expect(xml.match(/forwardTo/g)).toHaveLength(1);
+  });
+
+  it("leaves out a label that no longer exists, rather than creating one named by its old ID", () => {
+    const xml = filtersToXml([{ id: "f", criteria: { from: "a@b.example" }, addLabels: [{ id: "Label_gone" }, { id: "CATEGORY_UPDATES" }], removeLabels: [] }], "t");
+    expect(xml).not.toContain("Label_gone");
+    expect(xml).toContain("^smartlabel_notification");
+  });
+
+  it("keeps the file well-formed whatever a filter's text holds", () => {
+    const xml = filtersToXml([{ id: "f", criteria: { subject: "a\u000bb\tc\nd", size: 5, sizeComparison: "unspecified" as never }, addLabels: [], removeLabels: [] }], "t");
+    expect(xml).toContain("value='ab&#9;c&#10;d'");
+    expect(xml).not.toContain("sizeOperator");
   });
 });

@@ -192,7 +192,9 @@ export class FakeMailProvider implements MailProvider {
   async listFilters(): Promise<ExistingFilter[]> {
     const made = [...this.filters].map(([id, f]): ExistingFilter => {
       const action = toGmailFilterAction(f.actions, (name) => name);
-      return { id, criteria: toGmailFilterCriteria(f.criteria), addLabels: action.addLabelIds ?? [], removeLabels: action.removeLabelIds ?? [] };
+      // The fake's user labels have their name as ID.
+      const label = (l: string) => (["INBOX", "UNREAD", "STARRED", "IMPORTANT", "TRASH", "SPAM"].includes(l) ? { id: l } : { id: l, name: l });
+      return { id, criteria: toGmailFilterCriteria(f.criteria), addLabels: (action.addLabelIds ?? []).map(label), removeLabels: (action.removeLabelIds ?? []).map(label) };
     });
     return [...made, ...this.existingFilters.values()].sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
   }

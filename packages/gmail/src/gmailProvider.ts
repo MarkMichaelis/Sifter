@@ -229,13 +229,13 @@ export class GmailProvider implements MailProvider {
       ),
       this.call<{ labels?: { id: string; name: string; type?: string }[] }>("labels.list", { path: "/labels" }),
     ]);
-    // User labels by name; system labels, and any label that no longer exists, by ID.
+    // A user label that exists gets its name; system labels and deleted ones keep only their ID.
     const names = new Map((labels.labels ?? []).filter((l) => l.type === "user").map((l) => [l.id, l.name]));
     return (listed.filter ?? []).map((f) => ({
       id: f.id,
       criteria: f.criteria ?? {},
-      addLabels: (f.action?.addLabelIds ?? []).map((id) => names.get(id) ?? id),
-      removeLabels: (f.action?.removeLabelIds ?? []).map((id) => names.get(id) ?? id),
+      addLabels: (f.action?.addLabelIds ?? []).map((id) => withName(id, names)),
+      removeLabels: (f.action?.removeLabelIds ?? []).map((id) => withName(id, names)),
       ...(f.action?.forward ? { forward: f.action.forward } : {}),
     }));
   }
@@ -394,6 +394,11 @@ function canonical(value: unknown): unknown {
 }
 
 /** Gmail allows one user-defined label per filter; refuse more before any call. */
+function withName(id: string, names: Map<string, string>): { id: string; name?: string } {
+  const name = names.get(id);
+  return name === undefined ? { id } : { id, name };
+}
+
 export function assertFilterLabels(actions: Actions): void {
   if ((actions.addLabels?.length ?? 0) > MAX_FILTER_USER_LABELS) {
     throw new Error("A Gmail filter can add only one label; make one filter per label.");

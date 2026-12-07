@@ -39,4 +39,14 @@ describe("saving backups to the account's Drive", () => {
     await expect(store.save("user@example.com", "x.json", "application/json", "{}")).rejects.toThrow(/503/);
     expect(calls).toBe(1);
   });
+
+  it("fails when Drive answers without a file ID", async () => {
+    const store = new DriveBackupStore({
+      tokens: { getToken: async () => "t", invalidate: () => {} },
+      fetch: async () => new Response("{}", { status: 200 }),
+      sleep: async () => {},
+    });
+    await expect(store.save("user@example.com", "x.json", "application/json", "{}")).rejects.toThrow(/file ID/);
+  });
 });
+

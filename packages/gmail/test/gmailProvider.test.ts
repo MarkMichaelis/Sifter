@@ -407,10 +407,10 @@ describe("GmailProvider filters", () => {
       ),
     ]);
     expect(await provider.listFilters()).toEqual([
-      { id: "f1", criteria: { from: "a@b.example" }, addLabels: ["Receipts", "STARRED"], removeLabels: ["INBOX"] },
+      { id: "f1", criteria: { from: "a@b.example" }, addLabels: [{ id: "Label_1", name: "Receipts" }, { id: "STARRED" }], removeLabels: [{ id: "INBOX" }] },
       { id: "f2", criteria: { query: "invoice" }, addLabels: [], removeLabels: [], forward: "someone@else.example" },
-      // A label that no longer exists keeps its ID, so nothing is silently lost.
-      { id: "f3", criteria: { to: "me@x.example" }, addLabels: ["Label_gone"], removeLabels: [] },
+      // A label that no longer exists keeps its ID, with no name, so nothing is silently lost.
+      { id: "f3", criteria: { to: "me@x.example" }, addLabels: [{ id: "Label_gone" }], removeLabels: [] },
     ]);
   });
 
