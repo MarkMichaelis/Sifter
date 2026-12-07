@@ -168,7 +168,8 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
     return reply(deps, command, "not-available", `Reply "yes" to take ${what}, or send a new command for anything else. Nothing was changed.`, change.id);
   }
   if (change.status !== "pending") {
-    return reply(deps, command, "not-pending", 'That rule was already applied, so it can\'t be revised here. Send a new command to change it, or reply just "undo" to reverse it.');
+    // With the change ID, so "undo" in answer to it reaches the change.
+    return reply(deps, command, "not-pending", 'That rule was already applied, so it can\'t be revised here. Send a new command to change it, or reply just "undo" to reverse it.', change.id);
   }
 
   // An answer to Sifter's question about this change is read with the commands that led to it since the preview.
@@ -193,12 +194,14 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
     return preview(deps, command, await deps.app.revise(ctx, change.id, interpretation.rule));
   } catch (error) {
     if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300), change.id);
-    if (error instanceof ChangeConflictError) {
+    if (error instanceof ChangeConflictError || error instanceof ChangeNotPendingError) {
       // An apply (or another revise) took the change meanwhile: answer from where it is now.
       const current = await deps.app.getChange(ctx, change.id);
       if (current?.status === "pending") return preview(deps, command, current, "The rule changed while your reply was read, so your reply wasn't used. Here is the current preview; reply again to change it.");
-    }
-    if (error instanceof ChangeNotPendingError || error instanceof ChangeConflictError) {
+      if (current?.status === "applying" || current?.status === "applied") {
+        // Sending the command again would make a second rule, so point to undo instead.
+        return reply(deps, command, "not-pending", 'That rule was applied while your reply was read, so your reply wasn\'t used. Send a new command to change it, or reply just "undo" to reverse it.', change.id);
+      }
       return reply(deps, command, "not-pending", "That preview is no longer pending. Send the command again for a new preview.");
     }
     return failedToPlan(deps, command, error, change.id);
@@ -306,11 +309,11 @@ function isPermanent(error: unknown): boolean {
 }
 
 /** Answers a lasting failure while planning, as applying does; anything else is thrown for a retry. */
-async function failedToPlan(deps: EmailAdapterDeps, command: Command, error: unknown, changeId?: string): Promise<CommandOutcome> {
+async function failedToPlan(deps: EmailAdapterDeps, command: Command, error: unknown, changeId?: string, what = "Sifter couldn't plan this change, so nothing was changed"): Promise<CommandOutcome> {
   if (!isPermanent(error)) throw error;
   await deps.mail.applyActions([command.messageId], { addLabels: [ERROR_LABEL] });
   const reason = clean(error instanceof Error ? error.message : String(error), 300);
-  return reply(deps, command, "failed", `Sifter couldn't plan this change, so nothing was changed: ${reason}`, changeId);
+  return reply(deps, command, "failed", `${what}: ${reason}`, changeId);
 }
 
 /**
@@ -478,9 +481,19 @@ export function renderPreview(change: Change): string {
  * is planned (decision 34).
  */
 async function planDelete(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, target: string): Promise<CommandOutcome> {
-  const all = await deps.app.listRules(ctx);
+  let all: StoredRule[];
+  let matches: StoredRule[];
+  try {
+    all = await deps.app.listRules(ctx);
+  } catch (error) {
+    return failedToPlan(deps, command, error);
+  }
   const exact = all.filter((r) => r.name.trim().toLowerCase() === target.trim().toLowerCase());
-  const matches = exact.length ? exact : await deps.app.listRules(ctx, target);
+  try {
+    matches = exact.length ? exact : await deps.app.listRules(ctx, target);
+  } catch (error) {
+    return failedToPlan(deps, command, error);
+  }
   if (!matches.length) return reply(deps, command, "refused", `No rule matches "${clean(target, 80)}", so nothing was deleted. Send "list my rules" to see them.`);
   if (matches.length > 1) {
     const names = matches.slice(0, 10).map((r) => `"${clean(r.name)}" (\`${clean(toGmailSearchQuery(r.criteria), 200)}\`)`).join(", ");
@@ -504,7 +517,12 @@ async function planDelete(deps: EmailAdapterDeps, ctx: CallerContext, command: C
 
 /** Adding a sender to an existing group: a rule that joins it, with the group's actions (spec: group changes). */
 async function planJoin(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, groupName: string, member: GroupMember): Promise<CommandOutcome> {
-  const group = await deps.app.getGroup(ctx, groupName);
+  let group: StoredGroup | undefined;
+  try {
+    group = await deps.app.getGroup(ctx, groupName);
+  } catch (error) {
+    return failedToPlan(deps, command, error);
+  }
   if (!group) {
     const name = clean(groupName, 80);
     return reply(deps, command, "refused", `There is no group named "${name}" yet, so nothing was changed. To start one, send a rule that names it, such as "archive these, in a group called ${name}".`);
@@ -648,15 +666,25 @@ export const LIST_LIMIT = 100;
 async function list(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, groupName?: string, query?: string, pendingId?: string): Promise<CommandOutcome> {
   // Asked while a preview is pending: the reply is about that change too, so it is cleaned up with it.
   const answer = (text: string) => reply(deps, command, "listed", text, pendingId);
+  let text: string;
+  try {
+    text = await listText(deps, ctx, groupName, query);
+  } catch (error) {
+    return failedToPlan(deps, command, error, pendingId, "Sifter couldn't read your rules");
+  }
+  return answer(text);
+}
+
+async function listText(deps: EmailAdapterDeps, ctx: CallerContext, groupName?: string, query?: string): Promise<string> {
   if (groupName) {
     const group = await deps.app.getGroup(ctx, groupName);
-    if (!group) return answer(`There is no group named "${clean(groupName, 80)}". Send "list my rules" to see your rules and groups.`);
+    if (!group) return `There is no group named "${clean(groupName, 80)}". Send "list my rules" to see your rules and groups.`;
     const entries = (await deps.app.listRules(ctx)).filter((r) => r.group?.toLowerCase() === group.name.toLowerCase() && r.filterIds.length > 0);
-    return answer(renderGroup(group, entries));
+    return renderGroup(group, entries);
   }
   const rules = await deps.app.listRules(ctx, query);
   const groups = query ? [] : await deps.app.listGroups(ctx);
-  return answer(renderRules(rules, groups, query));
+  return renderRules(rules, groups, query);
 }
 
 export function renderRules(rules: StoredRule[], groups: StoredGroup[], query?: string): string {

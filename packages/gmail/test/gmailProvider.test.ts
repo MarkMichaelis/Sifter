@@ -618,6 +618,16 @@ describe("GmailProvider errors and retries", () => {
     expect((await provider.listAddedMessages("1")).historyId).toBe("5");
   });
 
+  it("counts Gmail's daily and quota limits as rate limits too, so they are retried later, not answered (#56)", async () => {
+    for (const reason of ["dailyLimitExceeded", "quotaExceeded", "rateLimitExceeded"]) {
+      const { provider } = harness([at("GET", "/history", () => json({ error: { code: 403, errors: [{ reason }] } }, 403))]);
+      const error = await provider.listAddedMessages("1").catch((e: unknown) => e);
+      expect((error as { rateLimited?: boolean }).rateLimited, reason).toBe(true);
+    }
+    const { provider } = harness([at("GET", "/history", () => json({ error: { code: 403, errors: [{ reason: "insufficientPermissions" }] } }, 403))]);
+    expect(((await provider.listAddedMessages("1").catch((e: unknown) => e)) as { rateLimited?: boolean }).rateLimited).toBe(false);
+  });
+
   it("retries a read that failed in the network", async () => {
     let calls = 0;
     const provider = new GmailProvider({

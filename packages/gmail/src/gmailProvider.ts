@@ -24,7 +24,7 @@ export class GmailApiError extends Error {
     readonly status: number,
     readonly operation: string,
     detail: string,
-    /** Gmail refused for a rate limit (429, or a 403 whose reason is rateLimitExceeded): a later try may pass. */
+    /** Gmail refused for a rate limit (429, or a 403 whose reason is a rate, daily or quota limit): a later try may pass. */
     readonly rateLimited = false,
   ) {
     super(`Gmail ${operation} failed (${status})${detail ? `: ${detail}` : ""}.`);
@@ -364,7 +364,7 @@ export class GmailProvider implements MailProvider {
         continue;
       }
       // 429 and a 403 rate limit mean Gmail did nothing; a 5xx may have done something.
-      const rateLimited = res.status === 429 || (res.status === 403 && /rateLimitExceeded/i.test(body));
+      const rateLimited = res.status === 429 || (res.status === 403 && /rateLimitExceeded|dailyLimitExceeded|quotaExceeded/i.test(body));
       const retryable = rateLimited || (res.status >= 500 && retryUnsure);
       if (retryable && attempt < MAX_ATTEMPTS) {
         await this.sleep(backoff(attempt));
