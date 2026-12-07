@@ -506,6 +506,36 @@ describe("rule validation without false refusals", () => {
     expect(rule({ from: ["family@example.com"], header: { name: "X-Delivered-To", value: "family@example.com" } }, groupCtx)).toThrow(/your own address/);
   });
 
+  it("reads look-alike and invisible characters as Gmail might fold them before the own-address checks", () => {
+    for (const hasWords of [
+      "acme OR \uff46\uff41\uff4d\uff49\uff4c\uff59",
+      "acme OR fam\u00adily",
+      "acme OR f\u200damily",
+      "acme \uff2f\uff32 family",
+      "acme \uff5c family",
+      "acme\u3164OR\u3164family",
+      "acme\u115fOR\u115ffamily",
+      "acme\uffa0OR\uffa0family",
+      "\uff46\uff41\uff4d\uff49\uff4c\uff59",
+      "acme AROUND 10 family",
+    ]) {
+      expect(rule({ from: ["family@example.com"], hasWords }, groupCtx), JSON.stringify(hasWords)).toThrow(PlanError);
+    }
+    // Fullwidth operators and your own address in fullwidth are refused like the plain ones.
+    expect(rule({ listId: ["news.acme.example"], hasWords: "\uff46\uff52\uff4f\uff4d\uff1aboss" })).toThrow(/search operator/);
+    expect(rule({ listId: ["news.acme.example"], hasWords: "\uff55\uff53\uff45\uff52@example.com" })).toThrow(/your own address/);
+    // Ordinary text in other scripts, and joined emoji, still narrow.
+    for (const hasWords of ["\u65b0\u7740\u60c5\u5831", "Family \u{1F468}\u200D\u{1F469} news", "caf\u00e9 deals"]) {
+      expect(rule({ from: ["family@example.com"], hasWords }, groupCtx)(), hasWords).toBeTruthy();
+    }
+  });
+
+  it("doesn't count a recipient header as the newsletter's own content", () => {
+    for (const name of ["X-Delivered-To", "X-Envelope-To"]) {
+      expect(rule({ from: ["family@example.com"], header: { name, value: "other@example.com" } }, groupCtx), name).toThrow(/your own address/);
+    }
+  });
+
   it("refuses whole public suffixes and sending platforms shared by many senders", () => {
     for (const domain of ["@me.uk", "@uk.com", "@github.io", "@rsgsv.net", "@mailchimpapp.net", "@hubspotemail.net", "@bounce.rsgsv.net"]) {
       expect(rule({ from: [domain] }), domain).toThrow(/shared by many/);
