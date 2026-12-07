@@ -469,6 +469,96 @@ describe("apply when something fails part way", () => {
     expect(t.mail.filters.size).toBe(0);
   });
 
+  describe("leftovers another rule adopted, and rule-store lookups that fail", () => {
+    const labelled = { ...receipts, actions: { addLabels: ["Receipts"] } };
+    /** cmd-1's first apply fails and its rollback can't delete its filter, which stays recorded on it. */
+    async function leftover(t: ReturnType<typeof setup>) {
+      await t.app.planRule(ctx, labelled, { changeId: "cmd-1", processInbox: true });
+      const applyActions = t.mail.applyActions.bind(t.mail);
+      const deleteFilter = t.mail.deleteFilter.bind(t.mail);
+      t.mail.applyActions = async () => {
+        throw new Error("rate limited");
+      };
+      t.mail.deleteFilter = async () => {
+        throw new Error("rate limited");
+      };
+      await expect(t.app.apply(ctx, "cmd-1", 1)).rejects.toThrow(/rate limited/);
+      t.mail.deleteFilter = deleteFilter;
+      return { id: [...t.mail.filters.keys()][0]!, restore: () => (t.mail.applyActions = applyActions) };
+    }
+
+    it("keeps everything recorded when a rollback can't check which filters are in use", async () => {
+      const t = setup();
+      await t.app.planRule(ctx, labelled, { changeId: "cmd-1", processInbox: true });
+      t.mail.applyActions = async () => {
+        throw new Error("rate limited");
+      };
+      t.rules.listRules = async () => {
+        throw new Error("sheet unavailable");
+      };
+      await expect(t.app.apply(ctx, "cmd-1", 1)).rejects.toThrow(/rate limited/);
+      const stored = await t.changes.get(ctx.account, "cmd-1");
+      expect(stored?.status).toBe("pending");
+      expect(stored?.progress?.createdFilterIds).toEqual([...t.mail.filters.keys()]);
+      expect(t.mail.filters.size).toBe(1);
+    });
+
+    it("treats a leftover another rule has adopted as that rule's, on a retry and on its rollback", async () => {
+      const t = setup();
+      const { id, restore } = await leftover(t);
+      await t.app.planRule(ctx, labelled, { changeId: "cmd-2", processInbox: false });
+      expect((await t.app.apply(ctx, "cmd-2", 1)).result?.adoptedFilterIds).toEqual([id]);
+      // Retried unrevised and failing again: the rollback leaves the adopted filter alone and stops claiming it.
+      await expect(t.app.apply(ctx, "cmd-1", 1)).rejects.toThrow(/rate limited/);
+      expect(t.mail.filters.has(id)).toBe(true);
+      expect((await t.changes.get(ctx.account, "cmd-1"))?.progress?.createdFilterIds ?? []).not.toContain(id);
+      restore();
+    });
+
+    it("records a leftover another rule has adopted as adopted when the change is then applied, so undoing it can't delete it", async () => {
+      const t = setup();
+      const { id, restore } = await leftover(t);
+      await t.app.planRule(ctx, labelled, { changeId: "cmd-2", processInbox: false });
+      await t.app.apply(ctx, "cmd-2", 1);
+      restore();
+      expect((await t.app.apply(ctx, "cmd-1", 1)).result?.adoptedFilterIds).toEqual([id]);
+      await t.app.undo(ctx, "cmd-1");
+      expect(t.mail.filters.has(id)).toBe(true);
+    });
+
+    it("keeps a leftover when it can't check, after applying, whether another rule uses it", async () => {
+      const t = setup();
+      const { id, restore } = await leftover(t);
+      restore();
+      await t.app.revise(ctx, "cmd-1", { ...receipts, actions: { addLabels: ["Bills"] } });
+      const listGroups = t.rules.listGroups.bind(t.rules);
+      let calls = 0;
+      t.rules.listGroups = async (account) => {
+        // The take-time check reads fine; the clean-up's lookup fails.
+        if (++calls > 1) throw new Error("sheet unavailable");
+        return listGroups(account);
+      };
+      await t.app.apply(ctx, "cmd-1", 2);
+      expect(t.mail.filters.has(id)).toBe(true);
+    });
+  });
+
+  it("reports busy when the attempt that won the race has already put the change back to pending", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: false });
+    const replace = t.changes.replace.bind(t.changes);
+    let raced = false;
+    t.changes.replace = async (change, version, guard) => {
+      if (!raced) {
+        raced = true;
+        // The winner took it, failed and rolled back between this attempt's take and its second look.
+        throw new ChangeConflictError(change.id);
+      }
+      return replace(change, version, guard);
+    };
+    await expect(t.app.apply(ctx, "cmd-1", 1)).rejects.toThrow(ChangeBusyError);
+  });
+
   it("doesn't undo an apply because marking the original thread read failed", async () => {
     const t = setup();
     await t.app.planRule(ctx, receipts, { changeId: "cmd-1", messageId: t.inbox, processInbox: false });
