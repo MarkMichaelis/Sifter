@@ -135,6 +135,8 @@ describe("finding 9: confirm and apply", () => {
       // Review round 2: a request written as a question, curly quotes, Windows line breaks.
       "Could you archive these, not retroactively?", "Can you archive mail from Acme, but not retroactively?", "Can you make this not retroactive?",
       "Will you archive these - not retroactively?", "Do not apply it retroactively, ok?", "Do not make this retroactive?", 'Archive these “from now on only”', "this is not\r\nretroactive",
+      // Review round 3: "just" with no object or a pronoun still counts; a word ending in "not" isn't a negation.
+      "just apply it to new mail", "just apply to new mail", "just apply this to new mail", "just apply them to new mail", "just apply for new mail", "just apply this on future mail", "Archive mail from Whatnot new mail only",
     ]) {
       expect(readCommandOptions(text).newMailOnly, text).toBe(true);
     }
@@ -156,7 +158,7 @@ describe("finding 9: confirm and apply", () => {
       expect(readCommandOptions(text).newMailOnly, text).toBe(false);
     }
     const started = Date.now();
-    for (const hostile of [`${"not retroactive ".repeat(20_000)}?`, `${"not for ".repeat(20_000)}new mail only`, `${"isnt ".repeat(20_000)}just new mail`, `${"from now on only".repeat(10_000)}x`, `from now on only ${"\"'-".repeat(50_000)} x`, `from now on only${" ".repeat(100_000)}x`, `${"is not retroactive\n".repeat(15_000)}?`]) readCommandOptions(hostile);
+    for (const hostile of [`${"not retroactive ".repeat(20_000)}?`, `${"not for ".repeat(20_000)}new mail only`, `${"isnt ".repeat(20_000)}just new mail`, `${"from now on only".repeat(10_000)}x`, `from now on only ${"\"'-".repeat(50_000)} x`, `from now on only${" ".repeat(100_000)}x`, `${"is not retroactive\n".repeat(15_000)}?`, `only apply the ${"a ".repeat(50_000)}`, `can${" ".repeat(100_000)}you not retroactive?`, `from now on only${"\u201c\u201d".repeat(50_000)}x`]) readCommandOptions(hostile);
     expect(Date.now() - started).toBeLessThan(2000);
   });
 
