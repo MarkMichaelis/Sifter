@@ -427,10 +427,9 @@ async function planLeave(deps: EmailAdapterDeps, ctx: CallerContext, command: Co
   }
   if (!command.options.applyWithoutPreview) return preview(deps, command, change);
   // A removal can delete rules, so, as for a delete, confirm skips the preview only when
-  // your own words name the sender and the group, and no other group (decision 36).
-  const named = change.rule.group!.toLowerCase();
+  // your own words name the sender on its own and the group, and no other group (decision 36).
   const groups = await deps.app.listGroups(ctx);
-  if (senderInText(command.text, change.member!) && sameNames(groupsNamedIn(command.text, groups.map((g) => g.name)), [named])) {
+  if (senderInText(command.text, change.member!) && onlyGroupNamed(command.text, change.rule.group!, groups.map((g) => g.name), change.member!.value)) {
     return applyAndConfirm(deps, ctx, command, change);
   }
   return preview(deps, command, change, "Your command didn't name the sender and the group exactly, so nothing was changed yet. Here is the preview.");
@@ -449,45 +448,61 @@ async function planAndAnswer(deps: EmailAdapterDeps, ctx: CallerContext, command
   return preview(deps, command, change);
 }
 
-/**
- * The groups the text names as whole words, in lower case. Addresses and domains are
- * taken out first, so "news@shop.example" doesn't name a group "News", and a name
- * found only inside a longer one ("Archive" in "Auto-archive") doesn't count.
- */
-function groupsNamedIn(text: string, names: string[]): string[] {
-  const squash = (x: string) => x.toLowerCase().replace(/\s+/g, " ").trim();
-  const t = ` ${squash(text).replace(/\S*(@|[\p{L}\p{N}]\.[\p{L}\p{N}])\S*/gu, " ")} `;
-  const found: { name: string; start: number; end: number }[] = [];
-  for (const name of new Set(names.map(squash).filter(Boolean))) {
-    for (let i = t.indexOf(name); i >= 0; i = t.indexOf(name, i + 1)) {
-      if (!/[\p{L}\p{N}]/u.test(t[i - 1] ?? " ") && !/[\p{L}\p{N}]/u.test(t[i + name.length] ?? " ")) found.push({ name, start: i, end: i + name.length });
-    }
+/** Lower case, one kind of dash and apostrophe, single spaces, and a line wrapped after a hyphen joined up. */
+function foldText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[\u2010-\u2015\u2212]/g, "-")
+    .replace(/[\u2018\u2019\u02bc]/g, "'")
+    .replace(/(\p{L})-\s+/gu, "$1-")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Every whole-word place the name appears in already folded text, as [start, end). */
+function placesOf(t: string, name: string): [number, number][] {
+  const places: [number, number][] = [];
+  if (!name) return places;
+  for (let i = t.indexOf(name); i >= 0; i = t.indexOf(name, i + 1)) {
+    if (!/[\p{L}\p{N}]/u.test(t[i - 1] ?? " ") && !/[\p{L}\p{N}]/u.test(t[i + name.length] ?? " ")) places.push([i, i + name.length]);
   }
-  const inside = (a: (typeof found)[number]) => found.some((b) => b !== a && b.end - b.start > a.end - a.start && b.start <= a.start && a.end <= b.end);
-  return [...new Set(found.filter((f) => !inside(f)).map((f) => f.name))];
-}
-
-function sameNames(a: string[], b: string[]): boolean {
-  return a.length === b.length && a.every((x) => b.includes(x));
+  return places;
 }
 
 /**
- * The sender appears in the text on its own, not as part of a longer address or
- * domain: "news@shop.example" doesn't name "@shop.example", and neither does
- * "big-news@shop.example" name "news@shop.example".
+ * The text names the chosen group, outside any address, and names no other
+ * group, except inside the chosen name itself ("Archive" in "Auto-archive") or
+ * inside the sender's own address.
+ * Anything doubtful counts against it, so the worst case is a preview.
+ */
+function onlyGroupNamed(text: string, chosen: string, groups: string[], sender: string): boolean {
+  // The sender's own address is blanked, so a group "News" isn't named by news@shop.example.
+  const t = ` ${foldText(text)} `.split(sender.toLowerCase()).join(" ".repeat(sender.length));
+  const name = foldText(chosen);
+  // Addresses blanked to spaces of the same length, so places still line up.
+  const noAddresses = t.replace(/\S*@\S*/g, (m) => " ".repeat(m.length));
+  const mine = placesOf(noAddresses, name);
+  if (!mine.length) return false;
+  return groups
+    .map(foldText)
+    .filter((g) => g !== name)
+    .every((g) => placesOf(t, g).every(([s, e]) => mine.some(([ms, me]) => ms <= s && e <= me)));
+}
+
+/**
+ * The sender is a word of the text on its own: the whole of one space-separated
+ * word, once brackets, quotes and punctuation around it are taken off. So
+ * "news@shop.example" doesn't name "@shop.example", nor "bounce=news@shop.example"
+ * "news@shop.example".
  */
 function senderInText(text: string, member: GroupMember): boolean {
-  const t = ` ${text.toLowerCase()} `;
   const value = member.value.toLowerCase();
   const forms = member.kind === "domain" ? [value.startsWith("@") ? value : `@${value}`, value.replace(/^@/, "")] : [value];
-  return forms.some((form) => {
-    for (let i = t.indexOf(form); i >= 0; i = t.indexOf(form, i + 1)) {
-      const before = t[i - 1] ?? " ";
-      const after = t.slice(i + form.length, i + form.length + 2);
-      if (!/[\p{L}\p{N}@._+%-]/u.test(before) && !/^([\p{L}\p{N}@]|[.-][\p{L}\p{N}])/u.test(after)) return true;
-    }
-    return false;
-  });
+  const words = text
+    .toLowerCase()
+    .split(/\s+/)
+    .map((w) => w.replace(/^mailto:/, "").replace(/^[<(\["'`]+|[>)\]"'`,;:.!?]+$/g, "").replace(/^[<(\["'`]+/, ""));
+  return words.some((w) => forms.includes(w));
 }
 
 /** The name appears in the text as whole words (not inside a longer word), ignoring case and spacing. */
