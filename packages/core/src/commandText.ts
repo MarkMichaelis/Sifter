@@ -91,6 +91,21 @@ function trimChars(text: string, chars: string): string {
 /** Any of these in a sentence means it isn't asking for the inbox. */
 const NEGATION = /\b(no|not|never|without|nothing|none|neither|nor|cannot|except|excluding|avoid|unless|rather|instead|stop|dont|cant|wont|doesnt|didnt|shouldnt|wouldnt|couldnt|isnt|arent|wasnt|werent|hasnt|havent|hadnt|mustnt|aint)\b|n't\b/;
 
+const NEW_MAIL = String.raw`(new|future|incoming|upcoming)\s+(mail|messages|emails)`;
+const FROM_NOW = String.raw`(from\s+now\s+on|going\s+forward|from\s+here\s+on(\s+out)?)`;
+/**
+ * Other ways of saying "new mail only". "From now on" and "going forward" count only with "only" or "just" beside them,
+ * since on their own they usually say what the rule does ("from now on, archive these"), not that the inbox is left alone.
+ */
+const NEW_MAIL_ONLY = [
+  new RegExp(String.raw`\b${NEW_MAIL}\s+only\b`),
+  new RegExp(String.raw`\b(only|just)\s+(for\s+|to\s+)?${NEW_MAIL}\b`),
+  new RegExp(String.raw`\b${FROM_NOW}\s+only\b`),
+  new RegExp(String.raw`\b(only|just)\s+${FROM_NOW}`),
+  /\b(not|non-?|never)\s*retroactive(ly)?\b/,
+  /\b(don'?t|do\s+not)\s+apply\s+(it\s+|this\s+|that\s+|them\s+)?retroactively\b/,
+];
+
 // "Apply now" is deliberately absent: it is a common marketing call to action.
 const STANDALONE_APPLY = /^(please\s+|yes,?\s+)?(confirm(ed)?|apply)(\s+(it|this|that|them))?$/;
 
@@ -107,8 +122,7 @@ export function readCommandOptions(commandText: string, options: ReadOptions = {
   const text = commandText.toLowerCase().replace(/[‘’ʼ´`′＇ʹ]/g, "'");
   const newMailOnly =
     /\b(don'?t|do not|no)\s+(process|touch|apply\s+to)(ing)?\s+(the\s+|my\s+)?(inbox|existing(\s+(mail|messages|emails))?|old\s+(mail|messages|emails))\b/.test(text) ||
-    /\bnew\s+(mail|messages|emails)\s+only\b/.test(text) ||
-    /\bonly\s+(for\s+|to\s+)?new\s+(mail|messages|emails)\b/.test(text);
+    NEW_MAIL_ONLY.some((pattern) => pattern.test(text));
   // Only a clause that is nothing but the request counts ("and do the inbox too"), in a sentence with no negation that
   // isn't a question, so "don't include the inbox", "skip the inbox too" and "do the inbox?" never do. Line breaks and
   // ellipses are read as spaces, since mail is wrapped and an ellipsis doesn't end the thought; a blank line ends a
