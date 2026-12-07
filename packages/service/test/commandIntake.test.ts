@@ -514,6 +514,14 @@ describe("readCommand", () => {
       { "Reply-To": "user+sift⠀@example.com" },
       { "Reply-To": "user+sif́t@example.com" },
       { "Reply-To": "user+SİFT@example.com" },
+      { "Reply-To": "=?utf-7?q?user+ACs-sift+AEA-example.com?=" },
+      { "Reply-To": "=?utf-7?b?dXNlcitBQ3Mtc2lmdCtBRUEtZXhhbXBsZS5jb20=?=" },
+      { "Reply-To": "=?cp037?b?pKKFmU6iiYajfA==?=example.com" },
+      { "Reply-To": "=?utf-8?b?dXNlcitzaW?= =?utf-8?b?Z0QGV4YW1wbGUuY29t?=" },
+      { "List-Post": "<mailto:=?utf-8?b?dXNlciUyQnNpZnQ=?=@example.com>" },
+      { "List-Post": "<mailto:=?x-u?b?dXNlciUyQnNpZnQlNDBleGFtcGxlLmNvbQ==?=>" },
+      { "Reply-To": "user+sift" },
+      { "Reply-To": "X <user+sifter>" },
     ];
     for (const originalHeaders of cases) {
       const mail = mailbox();
@@ -529,7 +537,7 @@ describe("readCommand", () => {
   it("previews, quickly, when a header of the original is too long to check cheaply", async () => {
     const mail = mailbox();
     const { command } = replyScenario(mail, {
-      originalHeaders: { "X-Junk": "(".repeat(40_000), "X-Near": `${"(".repeat(7_000)}${"a".repeat(8_000)}` },
+      originalHeaders: { "X-Junk": "(".repeat(40_000), "X-Near": `${"(".repeat(7_000)}${"a".repeat(8_000)}`, "X-Dots": `a@b${".".repeat(15_900)}x` },
       text: "Confirmed.\n\nOn Mon, 1 Dec 2026 at 09:00, Acme News <news@acme.example> wrote:\n> Big sale!\n",
     });
     const started = Date.now();
