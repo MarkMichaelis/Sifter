@@ -72,8 +72,8 @@ const KNOWN_OPERATOR =
 const ANY_OPERATOR = /[A-Za-z_]:\S/;
 /** A negated term outside a quoted phrase (`-word`, `NOT word`): that is what doesNotHave is for. */
 const NEGATED = /(?:^|[^\p{L}\p{N}])-(?=[^\s-])|\bNOT\b/u;
-/** A real word: two letters or digits in a row. */
-const WORD = /[\p{L}\p{N}]{2}/u;
+/** A real word: two letters or digits in a row, with any marks between them (as in Hindi or Thai). */
+const WORD = /[\p{L}\p{N}]\p{M}*[\p{L}\p{N}]/u;
 /** Characters a reader can't see, which Gmail may drop when it indexes words. */
 const IGNORABLE = /[\p{Default_Ignorable_Code_Point}\p{Cf}]/gu;
 /** Hangul fillers look like letters but show as blanks, and a soft hyphen hides inside a word: neither has a use in a rule. */
@@ -90,8 +90,15 @@ const INVISIBLE_BY_LATIN = new RegExp(`[A-Za-z0-9]${INVISIBLE}|${INVISIBLE}[A-Za
 const LATIN_LOOKALIKES: Record<string, string> = {
   "\u0131": "i", "\u0142": "l", "\u0141": "L", "\u00f8": "o", "\u00d8": "O", "\u0111": "d", "\u0110": "D", "\u0127": "h", "\u0126": "H", "\u017f": "s",
   "\u0167": "t", "\u0166": "T", "\u019a": "l", "\u0192": "f", "\u0268": "i", "\u0180": "b",
+  "\u00df": "ss", "\u1e9e": "SS", "\u00e6": "ae", "\u00c6": "AE", "\u0153": "oe", "\u0152": "OE",
 };
 const LOOKALIKE = new RegExp(`[${Object.keys(LATIN_LOOKALIKES).join("")}]`, "gu");
+/** An emoji, with its variation selector, or a keycap. */
+const EMOJI = /[0-9#*]\ufe0f?\u20e3|\p{Extended_Pictographic}[\ufe0e\ufe0f]?/gu;
+/** Ideographic and halfwidth full stops, which may be read as a dot in an address. */
+const FULL_STOPS = /[\u3002\uff61\uff0e]/g;
+/** Look-alike colons NFKC leaves alone (the modifier letter colon, the ratio). */
+const COLONS = /[\ua789\u2236]/g;
 const OPERATOR_HINT = 'put a phrase with a colon in double quotes, or use the rule\'s own fields';
 /** Quoted phrases, kept as an empty `""` so what surrounds them (a minus, a colon) is still seen. */
 const blankQuotes = (text: string) => text.replace(/"[^"]*"/g, '""');
@@ -359,10 +366,19 @@ function everyAlternativeHasWord(text: string, own: Owned): boolean {
  * A check that must hold holds for each.
  */
 function foldings(text: string): string[] {
-  const folded = text.normalize("NFKC");
-  // Without accents and other marks too (Gmail's search may ignore them).
-  const unmarked = skeleton(text);
-  return [...new Set([text, folded.replace(IGNORABLE, ""), folded.replace(IGNORABLE, " "), unmarked.replace(IGNORABLE, ""), unmarked.replace(IGNORABLE, " ")])];
+  const readings = new Set<string>();
+  // Also with emoji read as a space, since an emoji glued to a word may not be part of it, and with ideographic full stops
+  // and look-alike colons read as plain ones.
+  for (const source of [text, text.replace(EMOJI, " ")]) {
+    const folded = source.normalize("NFKC");
+    // Without accents and other marks too (Gmail's search may ignore them).
+    const unmarked = skeleton(source);
+    for (const reading of [source, folded.replace(IGNORABLE, ""), folded.replace(IGNORABLE, " "), unmarked.replace(IGNORABLE, ""), unmarked.replace(IGNORABLE, " ")]) {
+      readings.add(reading);
+      readings.add(reading.replace(FULL_STOPS, ".").replace(COLONS, ":"));
+    }
+  }
+  return [...readings];
 }
 
 /**
@@ -427,6 +443,6 @@ function hasPositiveWord(text: string | undefined, own: Owned): boolean {
   if (!text) return false;
   // Words of two letters or digits that aren't OR, AND or a piece of your own address.
   return withoutOwn(text, own)
-    .split(/[^\p{L}\p{N}]+/u)
+    .split(/[^\p{L}\p{N}\p{M}]+/u)
     .some((word) => WORD.test(word) && word !== "or" && word !== "and" && !own.parts.has(word));
 }

@@ -573,6 +573,26 @@ describe("rule validation without false refusals", () => {
     }
   });
 
+  it("reads an emoji glued to a word, ideographic full stops, the modifier colon and ß or æ as Gmail might (#79)", () => {
+    for (const hasWords of ["family\u2139\ufe0f", "acme OR1\ufe0f\u20e3 family", "acme OR\u2764\ufe0f family"]) {
+      expect(rule({ from: ["family@example.com"], hasWords }, groupCtx), JSON.stringify(hasWords)).toThrow(PlanError);
+    }
+    for (const hasWords of ["user@example\u3002com", "user@example\uff61com"]) {
+      expect(rule({ listId: ["news.acme.example"], hasWords }), JSON.stringify(hasWords)).toThrow(/your own address/);
+    }
+    expect(rule({ listId: ["news.acme.example"], hasWords: "from\ua789boss" })).toThrow(/search operator/);
+    const jess: CallerContext = { ...ctx, ownerAddresses: ["jess@example.com", "aesop@example.com"] };
+    for (const hasWords of ["acme OR je\u00df", "acme OR \u00e6sop"]) {
+      expect(rule({ from: ["jess@example.com"], hasWords }, jess), JSON.stringify(hasWords)).toThrow(PlanError);
+    }
+    // Words in scripts that write marks between letters are real words.
+    for (const hasWords of ["\u0939\u093f\u0902\u0926\u0940", "\u0e14\u0e35\u0e25", "\u0dc3\u0dd2\u0d82\u0dc4\u0dbd"]) {
+      expect(rule({ from: ["family@example.com"], hasWords }, groupCtx)(), JSON.stringify(hasWords)).toBeTruthy();
+    }
+    // An emoji beside a word still leaves the word to narrow.
+    expect(rule({ from: ["family@example.com"], hasWords: "Sale\u2764\ufe0fnow" }, groupCtx)()).toBeTruthy();
+  });
+
   it("doesn't count a recipient header as the newsletter's own content", () => {
     for (const name of ["X-Delivered-To", "X-Envelope-To"]) {
       expect(rule({ from: ["family@example.com"], header: { name, value: "other@example.com" } }, groupCtx), name).toThrow(/your own address/);
