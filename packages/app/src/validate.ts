@@ -69,18 +69,22 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
     if (!LIST_ID.test(id)) throw new PlanError(`"${id}" isn't a mailing-list ID.`);
     // A group stamps its own List-ID (group@domain -> group.domain) on everything sent through it.
     if (isOwnListId(id.toLowerCase(), own)) {
-      throw new PlanError(`${id} is your group's own list ID, which matches everything sent through the group; use the newsletter's own list ID or name.`);
+      throw new PlanError(
+        `${id} is your group's own list ID (or the list ID of a group whose mail reaches you through it), which matches everything sent through the group; use the newsletter's own list ID or name.`,
+      );
     }
   }
   for (const entry of [...(criteria.to ?? []), ...(criteria.cc ?? []), ...(criteria.deliveredTo ?? [])]) {
     if (!ADDRESS.test(entry) && !DOMAIN.test(entry)) throw new PlanError(`"${entry}" isn't a plain address or domain.`);
+  }
+  if (criteria.header && /^list-/i.test(criteria.header.name) && isOwnListId(criteria.header.value.replace(/[<>]/g, "").toLowerCase(), own)) {
+    throw new PlanError(`${criteria.header.value} is your group's own list ID, which matches everything sent through the group.`);
   }
   for (const value of [criteria.filename, criteria.header?.value]) {
     if (value && (value.includes(",") || KNOWN_OPERATOR.test(value) || ANY_OPERATOR.test(value))) {
       throw new PlanError(`"${value}" can't contain a comma or a Gmail search operator.`);
     }
   }
-
 
   const senderHeader = criteria.header && SENDER_HEADERS.has(criteria.header.name.toLowerCase()) ? criteria.header : undefined;
   const from = [...(criteria.from ?? []), ...(senderHeader ? [senderHeader.value] : [])];
@@ -144,8 +148,14 @@ interface Owned {
   domains: Set<string>;
 }
 
+/** A group's own List-ID (group@domain -> group.domain), a leading part of one, or one under an owner domain. */
 function isOwnListId(id: string, own: Owned): boolean {
-  return [...own.addresses].some((a) => a.replace("@", ".") === id) || [...own.domains].some((d) => id === d || id.endsWith(`.${d}`));
+  return (
+    [...own.addresses].some((a) => {
+      const groupId = a.replace("@", ".");
+      return groupId === id || groupId.startsWith(`${id}.`);
+    }) || [...own.domains].some((d) => id === d || id.endsWith(`.${d}`))
+  );
 }
 
 function hasContentTerm(criteria: Criteria, own: Owned): boolean {
@@ -157,7 +167,8 @@ function hasContentTerm(criteria: Criteria, own: Owned): boolean {
 /** Text with the owner's addresses and domains taken out: Gmail matches bare words against address headers too. */
 function withoutOwn(text: string, own: Owned): string {
   let result = text.toLowerCase();
-  for (const term of [...own.addresses, ...own.domains].sort((a, b) => b.length - a.length)) result = result.split(term).join(" ");
+  const terms = [...own.addresses, ...[...own.addresses].map((a) => a.replace("@", ".")), ...own.domains];
+  for (const term of terms.sort((a, b) => b.length - a.length)) result = result.split(term).join(" ");
   return result;
 }
 
