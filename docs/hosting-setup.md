@@ -2,7 +2,7 @@
 
 Sifter runs as one private Google Cloud Run service that serves every configured Google Workspace account. This guide sets it up from scratch. Most of it is one script, run twice.
 
-Nothing here is tied to particular domains: the accounts Sifter manages are configuration, set in step 5 and changeable at any time.
+Nothing here is tied to particular domains: the accounts Sifter manages are configuration, in a settings file kept in Secret Manager, set in step 5 and changeable at any time.
 
 ## What gets created
 
@@ -16,6 +16,7 @@ Nothing here is tied to particular domains: the accounts Sifter manages are conf
 | Artifact Registry repository `sifter` | Holds the service's container images. Keeps the 10 newest and deletes images older than 30 days. |
 | Pub/Sub topic `sifter-gmail` and push subscription `sifter-gmail-push` | Gmail publishes new-mail notifications to the topic; the subscription delivers them to the service within seconds. Failed deliveries are retried with back-off for up to a day. |
 | Firestore database `(default)` (Native mode) | Holds each mailbox's history cursor and which messages are being or have been handled, shared by every instance of the service. `sifter-runtime` can read and write it. Records of handled messages are deleted automatically about 30 days later. It is created in the service's region, which must be a [Firestore location](https://cloud.google.com/firestore/docs/locations); a database can't be moved later. |
+| Secret Manager secret `sifter-config` | The settings file: the accounts Sifter manages, their aliases and rules Sheets, and the AI model. Only `sifter-runtime` can read it, and the service sees it as the file `/etc/sifter/config.json`. |
 | Cloud Scheduler job `sifter-daily` | Calls the service once a day to renew each mailbox's Gmail watch (watches expire after 7 days) and catch up on anything missed. Retried up to 5 times if it fails. |
 
 At personal volume all of this stays within Google Cloud's free tiers. A billing account must still be linked, so setting a small budget alert is a good idea.
@@ -56,16 +57,28 @@ These are identifiers, not secrets. Until they exist, the Deploy workflow skips 
 
 Run the **Deploy** workflow from the repository's **Actions** tab on the `main` branch (or merge anything to `main`). Deploys only work from `main`; Google Cloud rejects any other branch. It builds the container, pushes it to Artifact Registry and deploys it to Cloud Run.
 
-## 5. Connect notifications, the daily job and the accounts
+## 5. Add the settings file, then connect notifications and the daily job
 
-Back in Cloud Shell:
+Write the settings file, `sifter-config.json`, on your own machine or in Cloud Shell. Start from [`sifter-config.example.json`](sifter-config.example.json). Never commit it: it holds your addresses.
+
+| Field | What it is |
+| --- | --- |
+| `projectId` | Your Google Cloud project ID. Firestore and Vertex AI are used there. |
+| `firestoreDatabase` | Optional. The Firestore database ID; default `(default)`. |
+| `ai` | `provider` (`gemini` or `claude`), the Vertex AI `model` ID, and its Vertex AI `location` (such as `us-central1`, or `global`). |
+| `context` | Optional. What the AI is told about you: `accounts`, `organizations` (a name and its domains), `commonSenders` and `notes`. At most 8 KB. |
+| `accounts` | One entry per Workspace mailbox: its `address`, any `aliases` you send from in it (send-as addresses), and `spreadsheetId`, its rules Sheet's ID once Sifter has made one. No address may contain `+`. |
+
+Then, in Cloud Shell:
 
 ```sh
-pwsh ./infra/Setup-GoogleCloud.ps1 -ProjectId <your-project-id> -GitHubRepository MarkMichaelis/Sifter `
-  -AfterDeploy -Accounts 'you@first-domain.example','you@second-domain.example'
+gcloud secrets versions add sifter-config --data-file=sifter-config.json
+pwsh ./infra/Setup-GoogleCloud.ps1 -ProjectId <your-project-id> -GitHubRepository MarkMichaelis/Sifter -AfterDeploy
 ```
 
-This connects the Pub/Sub subscription and the Cloud Scheduler job to the service and sets the mailboxes Sifter manages. Run it again with a different `-Accounts` list whenever the accounts change.
+This mounts the settings file into the service and connects the Pub/Sub subscription and the Cloud Scheduler job to it. A settings file that isn't valid stops the service from starting, and the log says which field is wrong without quoting it. Without one, the service runs but manages no accounts.
+
+To change the accounts or the model later, add a new version of the secret with the same `gcloud secrets versions add` command. Instances that start after that read it; Cloud Run scales to zero when idle, so that is usually within minutes, or run the Deploy workflow to apply it at once.
 
 ## 6. Authorize Sifter in each Workspace domain
 

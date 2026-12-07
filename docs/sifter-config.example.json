@@ -1,0 +1,16 @@
+{
+  "projectId": "my-sifter",
+  "ai": { "provider": "gemini", "model": "<a Gemini model ID on Vertex AI>", "location": "us-central1" },
+  "context": {
+    "organizations": [{ "name": "First Company", "domains": ["first-domain.example"] }],
+    "notes": "Mail from first-domain.example is work mail."
+  },
+  "accounts": [
+    {
+      "address": "you@first-domain.example",
+      "aliases": ["you.alias@first-domain.example"],
+      "spreadsheetId": "<the rules Sheet's ID, once Sifter has made it>"
+    },
+    { "address": "you@second-domain.example" }
+  ]
+}

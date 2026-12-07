@@ -1,15 +1,18 @@
+import { loadConfig } from "./config.js";
 import { createServer, log } from "./server.js";
 
 /**
- * Configuration comes from environment variables set on the Cloud Run service:
- *   SIFTER_ACCOUNTS  comma-separated Workspace mailboxes Sifter manages
- *   PORT             set by Cloud Run (default 8080)
- *   K_REVISION       set by Cloud Run; reported as the version
+ * The accounts and the AI come from the settings file (config.ts, decision 57).
+ * Cloud Run sets the rest:
+ *   PORT             default 8080
+ *   K_REVISION       reported as the version
  */
-const accounts = (process.env.SIFTER_ACCOUNTS ?? "")
-  .split(",")
-  .map((a) => a.trim().toLowerCase())
-  .filter(Boolean);
+const config = await loadConfig().catch((error: unknown) => {
+  log("ERROR", "Sifter couldn't read its settings file.", { error: error instanceof Error ? error.message : String(error) });
+  process.exit(1);
+});
+if (!config) log("WARNING", "No settings file: Sifter manages no accounts.", {});
+const accounts = config?.accounts.map((a) => a.address) ?? [];
 const port = Number(process.env.PORT ?? 8080);
 const version = process.env.K_REVISION ?? "local";
 

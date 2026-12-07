@@ -13,7 +13,11 @@
          GitHub Actions access (Workload Identity Federation). It prints the
          GitHub repository variables to set.
       2. After the first deploy, with -AfterDeploy: connects Pub/Sub and Cloud
-         Scheduler to the deployed Cloud Run service and sets the accounts.
+         Scheduler to the deployed Cloud Run service and mounts the settings file.
+
+    The accounts Sifter manages and its AI model are in a settings file kept in
+    Secret Manager (secret 'sifter-config'; see docs/hosting-setup.md). Add a
+    version of it before the second run: it is mounted into the service then.
 
     Nothing here is specific to any person or domain: the project, region,
     repository and mailboxes are all parameters.
@@ -22,8 +26,7 @@
     ./infra/Setup-GoogleCloud.ps1 -ProjectId my-sifter -GitHubRepository me/Sifter
 
 .EXAMPLE
-    ./infra/Setup-GoogleCloud.ps1 -ProjectId my-sifter -GitHubRepository me/Sifter -AfterDeploy `
-        -Accounts 'me@company-one.example','me@company-two.example'
+    ./infra/Setup-GoogleCloud.ps1 -ProjectId my-sifter -GitHubRepository me/Sifter -AfterDeploy
 #>
 [CmdletBinding()]
 param(
@@ -32,7 +35,6 @@ param(
     [string] $Region = 'us-west1',
     [string] $ServiceName = 'sifter',
     [switch] $AfterDeploy,
-    [string[]] $Accounts = @(),
     [string] $DailySchedule = '17 5 * * *',
     [string] $TimeZone = 'Etc/UTC'
 )
@@ -66,6 +68,7 @@ $invokerSa = "sifter-invoker@$ProjectId.iam.gserviceaccount.com"
 $topic = 'sifter-gmail'
 $subscription = 'sifter-gmail-push'
 $schedulerJob = 'sifter-daily'
+$configSecret = 'sifter-config'
 $registry = 'sifter'
 $pool = 'github'
 $provider = 'github-actions'
@@ -94,6 +97,14 @@ if (-not $AfterDeploy) {
         --member "serviceAccount:$runtimeSa" --role roles/iam.serviceAccountTokenCreator | Out-Null
     Invoke-Gcloud projects add-iam-policy-binding $ProjectId `
         --member "serviceAccount:$runtimeSa" --role roles/aiplatform.user --condition None | Out-Null
+
+    Write-Host 'Creating the secret for the settings file...'
+    # It holds the owner's addresses, so it lives in Secret Manager and only the runtime account reads it.
+    if (-not (Test-Gcloud secrets describe $configSecret)) {
+        Invoke-Gcloud secrets create $configSecret --replication-policy automatic | Out-Null
+    }
+    Invoke-Gcloud secrets add-iam-policy-binding $configSecret `
+        --member "serviceAccount:$runtimeSa" --role roles/secretmanager.secretAccessor | Out-Null
 
     Write-Host 'Creating the Firestore database for processing state...'
     # Native mode, in the service's region (which must be a Firestore location; it can't be changed later). The history cursors and message
@@ -240,11 +251,15 @@ if (Test-Gcloud iam service-accounts remove-iam-policy-binding $runtimeSa `
     Write-Host 'Removed Pub/Sub''s old token grant on the runtime account.'
 }
 
-if ($Accounts.Count -gt 0) {
-    Write-Host 'Setting the managed accounts...'
-    $list = ($Accounts | ForEach-Object { $_.Trim().ToLowerInvariant() }) -join ','
-    # ^;^ switches gcloud's list delimiter so the commas inside the value aren't split.
-    Invoke-Gcloud run services update $ServiceName --region $Region --update-env-vars "^;^SIFTER_ACCOUNTS=$list" | Out-Null
+Write-Host 'Mounting the settings file...'
+$versions = Invoke-Gcloud secrets versions list $configSecret --filter 'state=ENABLED' --format 'value(name)'
+if ($versions) {
+    # A fixed path (packages/service/src/config.ts), replacing the first version's SIFTER_ACCOUNTS variable.
+    Invoke-Gcloud run services update $ServiceName --region $Region `
+        --update-secrets "/etc/sifter/config.json=${configSecret}:latest" --remove-env-vars SIFTER_ACCOUNTS | Out-Null
+}
+else {
+    Write-Warning "The secret '$configSecret' has no version yet, so Sifter manages no accounts. Add the settings file (docs/hosting-setup.md, step 5) and run this again."
 }
 
 Write-Host "Done. Service: $url" -ForegroundColor Green
