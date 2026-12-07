@@ -148,6 +148,14 @@ export class NotificationProcessor {
     return this.enqueue(account, () => this.handleInOrder(account, messageIds, deadline));
   }
 
+  /**
+   * Runs `work` in the account's queue, as a message would be handled: after
+   * earlier work for the account on this instance, and before later work.
+   */
+  exclusive<T>(account: string, work: () => Promise<T>): Promise<T> {
+    return this.enqueue(account, work);
+  }
+
   /** Runs `work` after any earlier work for the same account has finished. */
   private enqueue<T>(account: string, work: () => Promise<T>): Promise<T> {
     const previous = this.queues.get(account) ?? Promise.resolve();

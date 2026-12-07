@@ -31,6 +31,8 @@ export const SIFTER_CHANGE_HEADER = "X-Sifter-Change";
 export const SIFTER_PREVIEW_HEADER = "X-Sifter-Preview";
 /** On every Sifter reply: what kind of answer it is, so a repeat knows what followed it. */
 export const SIFTER_KIND_HEADER = "X-Sifter-Kind";
+/** On Sifter's consolidation plan email: the import plan it shows, which a "yes" applies and an "undo" undoes. */
+export const SIFTER_IMPORT_HEADER = "X-Sifter-Import";
 /** On Sifter's question, refusal or request to rephrase (about a pending change too): the command it answered, so an answer is read with it (spec step 4). */
 export const SIFTER_ASKED_HEADER = "X-Sifter-Asked";
 /** How far back an answer to Sifter's question is followed, both when it is read and when the exchange is cleaned up. */

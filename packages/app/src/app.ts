@@ -277,17 +277,19 @@ export function createApp(deps: AppDependencies) {
      * and consolidating existing filters, steps 1-4): backs them up, imports
      * them as rules, analyzes them and stores a numbered consolidation plan.
      * Touches no filter. While a plan is pending (7 days), planning again
-     * returns it rather than making another backup. Applying it is a
-     * separate call, on approval.
+     * returns it rather than making another backup. Given `backupFileIds`,
+     * it uses that backup instead of making one. Applying it is a separate
+     * call, on approval.
      */
-    async planImport(ctx: CallerContext, options: { changeId: string }): Promise<ImportPlan> {
+    async planImport(ctx: CallerContext, options: { changeId: string; backupFileIds?: readonly string[] }): Promise<ImportPlan> {
       if (!deps.importPlans) throw new Error("No import plan store is configured, so a plan can't be kept.");
       // A change ID already used names its plan, whatever its state; the adapter answers from the status.
       const existing = await deps.importPlans.get(ctx.account, options.changeId);
       if (existing) return existing;
       const pending = await deps.importPlans.getPending(ctx.account, now());
       if (pending) return pending;
-      const backup = await this.backupFilters(ctx);
+      // A backup the caller already made (the first run makes one, so a planning run cut short makes no second).
+      const backup = options.backupFileIds ? { fileIds: [...options.backupFileIds] } : await this.backupFilters(ctx);
       await this.importFilters(ctx);
       const { findings } = await this.analyzeImport(ctx);
       const [rules, groups, unmanaged, filters] = await Promise.all([

@@ -383,7 +383,8 @@ export class FirestoreImportPlanStore extends FirestoreJsonStore<ImportPlan> imp
 
 /**
  * What Sifter keeps about each account in Firestore: the ID of the rules
- * Sheet it made in the account's Drive (decision 58).
+ * Sheet it made in the account's Drive (decision 58), and whether its first
+ * import was offered (decision 62).
  */
 export class FirestoreAccountSettingsStore extends FirestoreDocuments {
   async getSpreadsheetId(account: string): Promise<string | undefined> {
@@ -401,8 +402,39 @@ export class FirestoreAccountSettingsStore extends FirestoreDocuments {
     });
   }
 
+  /** Whether Sifter's first import was offered in the account (decision 62). */
+  async wasOffered(account: string): Promise<boolean> {
+    const [doc] = await this.batchGet([this.firstImportDoc(account)]);
+    return doc?.offeredAt !== undefined;
+  }
+
+  async markOffered(account: string): Promise<void> {
+    await this.updateFirstImport(account, { offeredAt: { timestampValue: new Date().toISOString() } });
+  }
+
+  /** The backup files the first import made, kept so a planning run cut short makes no second backup. */
+  async backupOf(account: string): Promise<string[] | undefined> {
+    const [doc] = await this.batchGet([this.firstImportDoc(account)]);
+    const json = doc?.backupFileIds?.stringValue;
+    return json === undefined ? undefined : (JSON.parse(json) as string[]);
+  }
+
+  async recordBackup(account: string, fileIds: readonly string[]): Promise<void> {
+    await this.updateFirstImport(account, { backupFileIds: { stringValue: JSON.stringify(fileIds) } });
+  }
+
+  /** Sets fields of the first-import document, keeping the others. */
+  private async updateFirstImport(account: string, fields: Fields): Promise<void> {
+    const name = this.firstImportDoc(account);
+    await this.transaction([name], ([doc]) => ({ writes: [{ update: { name, fields: { ...doc, ...fields } } }], result: undefined }));
+  }
+
   private rulesDoc(account: string): string {
     return `${this.accountDoc(account)}/${SETTINGS_COLLECTION}/rules`;
+  }
+
+  private firstImportDoc(account: string): string {
+    return `${this.accountDoc(account)}/${SETTINGS_COLLECTION}/firstImport`;
   }
 }
 
