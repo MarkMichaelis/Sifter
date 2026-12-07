@@ -204,6 +204,24 @@ describe("respondToCommand", () => {
     expect(t.applied).toEqual([]);
   });
 
+  it("doesn't offer the AI a group's own List-ID as the newsletter's", async () => {
+    const t = setup([createRule]);
+    const group = t.mail.addMessage({
+      threadId: "t1",
+      headers: {
+        From: "'Acme News' via Family <family@example.com>",
+        To: "family@example.com",
+        "X-Original-From": "Acme News <news@acme.example>",
+        "List-Id": "<family.example.com>",
+        "Message-ID": "<group-1@example.com>",
+        Subject: "News",
+      },
+    });
+    expect(group).toBeTruthy();
+    await t.run(t.command("Label these.\n\nOn Mon, Acme wrote:\n> x\n", { inReplyTo: "<group-1@example.com>" }));
+    expect(t.requests[0]?.repliedTo?.listId).toBeUndefined();
+  });
+
   it("doesn't pass Sifter's own reply to the AI as the email the command is about", async () => {
     const t = setup([{ intent: "unclear", question: "Which label?" }, createRule]);
     const asked = await t.run(t.command("Label these.\n\nOn Mon, Acme wrote:\n> x\n"));

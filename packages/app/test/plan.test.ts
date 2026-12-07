@@ -205,6 +205,14 @@ describe("planRule", () => {
       { header: { name: "X-Received", value: "by" } },
       { header: { name: "Subject", value: "*" } },
       { header: { name: "X-Mailer", value: "*" } },
+      { hasWords: '-"zzqq"' },
+      { subjectWords: 'ab OR -"zz"' },
+      { hasWords: '"ab" -"cd"' },
+      { hasWords: "-+zzz" },
+      { hasWords: "-_zzz" },
+      { hasWords: "user@example.com" },
+      { hasWords: '"example.com"' },
+      { header: { name: "X-OriginatorOrg", value: "example.com" } },
       { hasWords: "-zzzqqq" },
       { subjectWords: "(-zzzqqq)" },
       { hasWords: "a OR -a" },
@@ -228,6 +236,7 @@ describe("planRule", () => {
     }
     expect(words('"from:user" news')()).toBeTruthy();
     expect(words("Order:1234")).toThrow(/double quotes/);
+    expect(words('foo:"bar"')).toThrow(/search operator/);
     expect(words("Meeting at 10:30")()).toBeTruthy();
   });
 
@@ -300,6 +309,27 @@ describe("planRule", () => {
     await expect(
       app.planRule(ctx, { name: "Group", criteria: { from: ["family@example.com"] }, actions: { skipInbox: true } }, { changeId: "g", messageId: viaGroup, processInbox: false }),
     ).rejects.toThrow(/own address/);
+  });
+
+  it("never takes a group's own List-ID as the newsletter's", async () => {
+    const { app, mail } = setup();
+    const viaGroup = mail.addMessage({
+      headers: {
+        From: "'Acme News' via Family <family@example.com>",
+        To: "family@example.com",
+        "X-Original-From": "Acme News <news@acme.example>",
+        "List-Id": "<family.example.com>",
+      },
+    });
+    const plan = (criteria: object, changeId: string) =>
+      app.planRule(ctx, { name: "Acme", criteria, actions: { skipInbox: true } }, { changeId, messageId: viaGroup, processInbox: false });
+    await expect(plan({ listId: ["family.example.com"] }, "a")).rejects.toThrow(/group's own/);
+    await expect(plan({ from: ["family@example.com"], listId: ["family.example.com"] }, "b")).rejects.toThrow(PlanError);
+    await expect(plan({ from: ["news@acme.example"], listId: ["family.example.com"] }, "c")).rejects.toThrow(PlanError);
+    // A list ID under your own domain is yours too.
+    expect(() =>
+      validateRuleInput({ name: "S", criteria: { listId: ["staff.example.com"] }, actions: { skipInbox: true } }, ctx),
+    ).toThrow(/group's own/);
   });
 
   it("refuses a from list that includes a group message's original sender, unless the group narrows it", async () => {
