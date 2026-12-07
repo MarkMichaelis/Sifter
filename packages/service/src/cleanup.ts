@@ -37,7 +37,8 @@ export async function cleanUpAfterApply(mail: MailProvider, owner: OwnerConfig, 
   const replies = thread.filter((m) => sentByOwner(m, owner) && header(m, SIFTER_CHANGE_HEADER) === changeId && header(m, SIFTER_COMMAND_HEADER));
   const commands = new Set([changeId, commandId, ...replies.map((m) => header(m, SIFTER_COMMAND_HEADER)!)]);
   const ids = [
-    ...replies.filter((m) => header(m, SIFTER_KIND_HEADER) !== "applied").map((m) => m.id),
+    // The confirmation, and the record of an undo, stay.
+    ...replies.filter((m) => !["applied", "undone"].includes(header(m, SIFTER_KIND_HEADER) ?? "")).map((m) => m.id),
     ...thread.filter((m) => commands.has(m.id) && sentByOwner(m, owner) && !header(m, SIFTER_COMMAND_HEADER)).map((m) => m.id),
   ].filter((id) => !thread.find((m) => m.id === id)?.labelIds.includes("TRASH"));
   if (ids.length) await mail.trash(ids);

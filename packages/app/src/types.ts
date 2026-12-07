@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Actions, Criteria, type Enforcement, type GroupMember } from "@sifter/core";
+import { Actions, Criteria, type Enforcement } from "@sifter/core";
 
 /** Who is calling and for which mailbox. Every use case acts on this account only. */
 export interface CallerContext {
@@ -92,8 +92,6 @@ export interface ApplyProgress {
   createdFilterIds: string[];
   /** Recording the rule has started, so no attempt may roll the change back, only finish it. */
   commitStarted?: boolean;
-  /** The senders this change adds to its group, fixed when recording starts so a retry can't lose them. */
-  addedMembers?: GroupMember[];
 }
 
 export interface ApplyResult {
@@ -105,8 +103,6 @@ export interface ApplyResult {
   processed: number;
   /** The group the rule joined as a sender, when it did. */
   group?: string;
-  /** The senders the change added to that group (not those already in it), which undo takes out again. */
-  addedMembers?: GroupMember[];
 }
 
 /** The request can't be planned as given; the message says why, for the person. */
@@ -128,7 +124,7 @@ export class ChangeNotAppliedError extends Error {
 /** Another attempt is applying the change right now; try again later. */
 export class ChangeBusyError extends Error {
   constructor(id: string) {
-    super(`Change ${id} is being applied by another attempt.`);
+    super(`Change ${id} is being applied or undone by another attempt.`);
     this.name = "ChangeBusyError";
   }
 }

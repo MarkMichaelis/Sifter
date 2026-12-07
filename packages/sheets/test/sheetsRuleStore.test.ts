@@ -70,6 +70,16 @@ for (const [kind, make] of [
       expect(await store.getRule(ACCOUNT, "cmd-1")).toEqual(rule);
     });
 
+    it("lists the account's rules and groups, skipping deleted rules", async () => {
+      const { store } = await make();
+      await store.putRule(ACCOUNT, rule);
+      await store.putRule(ACCOUNT, { ...rule, id: "cmd-2", changeId: "cmd-2" });
+      await store.deleteRule(ACCOUNT, "cmd-1");
+      expect((await store.listRules(ACCOUNT)).map((r) => r.id)).toEqual(["cmd-2"]);
+      await store.putGroup(ACCOUNT, { name: "Auto-archive", actions: { skipInbox: true }, members: [], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] });
+      expect((await store.listGroups(ACCOUNT)).map((g) => g.name)).toEqual(["Auto-archive"]);
+    });
+
     it("stores groups by name, whatever its case", async () => {
       const { store } = await make();
       await store.putGroup(ACCOUNT, group);

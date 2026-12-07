@@ -37,6 +37,10 @@ export interface RuleStore {
   putRule(account: string, rule: StoredRule): Promise<void>;
   /** Removes a rule's record; removing one that isn't there does nothing. */
   deleteRule(account: string, id: string): Promise<void>;
+  /** Every rule of the account. */
+  listRules(account: string): Promise<StoredRule[]>;
+  /** Every group of the account. */
+  listGroups(account: string): Promise<StoredGroup[]>;
   getGroup(account: string, name: string): Promise<StoredGroup | undefined>;
   putGroup(account: string, group: StoredGroup): Promise<void>;
   /** Adds a log row, once per change and action: logging the same again adds nothing. */
@@ -71,6 +75,14 @@ export class InMemoryRuleStore implements RuleStore {
 
   async deleteRule(account: string, id: string): Promise<void> {
     this.rules.delete(key(account, id));
+  }
+
+  async listRules(account: string): Promise<StoredRule[]> {
+    return [...this.rules.entries()].filter(([k]) => k.startsWith(key(account, ""))).map(([, r]) => structuredClone(r));
+  }
+
+  async listGroups(account: string): Promise<StoredGroup[]> {
+    return [...this.groups.entries()].filter(([k]) => k.startsWith(key(account, ""))).map(([, g]) => structuredClone(g));
   }
 
   async getGroup(account: string, name: string): Promise<StoredGroup | undefined> {

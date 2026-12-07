@@ -102,7 +102,25 @@ export class SheetsRuleStore implements RuleStore {
     ]);
   }
 
-  /** Clears the rule's row, so rows below keep their numbers; a new rule is appended below. */
+  async listRules(account: string): Promise<StoredRule[]> {
+    return this.parseAll(account, "Rules", ruleFromRow);
+  }
+
+  async listGroups(account: string): Promise<StoredGroup[]> {
+    return this.parseAll(account, "Groups", groupFromRow);
+  }
+
+  /** Every data row of a tab, skipping blank ones (a deleted rule, or a row cleared by hand). */
+  private async parseAll<T>(account: string, tab: Tab, parse: (r: string[]) => T): Promise<T[]> {
+    const rows = await this.rows(account, tab);
+    return rows
+      .map((values, i) => ({ values, row: i + 1 }))
+      .slice(1)
+      .filter(({ values }) => values.some((c) => c.trim() !== ""))
+      .map(({ values, row }) => parseRow(tab, row, values, parse));
+  }
+
+  /** Clears the rule's row; blank rows are skipped when reading, and an append may fill one later. */
   async deleteRule(account: string, id: string): Promise<void> {
     const found = await this.find(account, "Rules", (key) => key === id);
     if (!found) return;

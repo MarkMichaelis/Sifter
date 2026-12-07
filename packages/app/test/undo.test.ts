@@ -72,7 +72,7 @@ describe("undo", () => {
     expect((await t.rules.getGroup(ctx.account, "Auto-archive"))?.members).toEqual([]);
   });
 
-  it("remembers which senders were added even when the apply was finished by a retry", async () => {
+  it("takes a sender out again after an apply that was finished by a retry", async () => {
     const t = setup();
     await t.app.planRule(ctx, archive("a@one.example"), { changeId: "c1", processInbox: false });
     const putRule = t.rules.putRule.bind(t.rules);
@@ -85,9 +85,61 @@ describe("undo", () => {
       return putRule(account, rule);
     };
     await expect(t.app.apply(ctx, "c1", 1)).rejects.toThrow(/sheet unavailable/);
-    expect((await t.app.apply(ctx, "c1", 1)).result?.addedMembers).toEqual([{ kind: "address", value: "a@one.example" }]);
+    expect((await t.app.apply(ctx, "c1", 1)).status).toBe("applied");
     await t.app.undo(ctx, "c1");
     expect((await t.rules.getGroup(ctx.account, "Auto-archive"))?.members).toEqual([]);
+  });
+
+  it("doesn't report a group undo done until the filter still holding the removed sender is gone", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, archive("a@one.example"), { changeId: "c1", processInbox: false });
+    await t.app.apply(ctx, "c1", 1);
+    await t.app.planRule(ctx, archive("b@two.example"), { changeId: "c2", processInbox: false });
+    await t.app.apply(ctx, "c2", 1);
+    const deleteFilter = t.mail.deleteFilter.bind(t.mail);
+    t.mail.deleteFilter = async () => {
+      throw new Error("rate limited");
+    };
+    await expect(t.app.undo(ctx, "c2")).rejects.toThrow(/rate limited/);
+    expect((await t.changes.get(ctx.account, "c2"))?.status).toBe("undoing");
+    t.mail.deleteFilter = deleteFilter;
+    await t.app.undo(ctx, "c2");
+    expect([...t.mail.filters.values()].map((f) => f.criteria)).toEqual([{ from: ["a@one.example"] }]);
+  });
+
+  it("keeps a sender in the group while another rule still names it, whichever is undone", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, archive("a@one.example"), { changeId: "c1", processInbox: false });
+    await t.app.apply(ctx, "c1", 1);
+    await t.app.planRule(ctx, { ...archive("b@two.example"), criteria: { from: ["a@one.example", "b@two.example"] } }, { changeId: "c2", processInbox: false });
+    await t.app.apply(ctx, "c2", 1);
+    await t.app.planRule(ctx, archive("b@two.example"), { changeId: "c3", processInbox: false });
+    await t.app.apply(ctx, "c3", 1);
+    const members = async () => (await t.rules.getGroup(ctx.account, "Auto-archive"))?.members.map((m) => m.value);
+
+    await t.app.undo(ctx, "c1");
+    expect(await members()).toEqual(["a@one.example", "b@two.example"]);
+    await t.app.undo(ctx, "c2");
+    expect(await members()).toEqual(["b@two.example"]);
+    await t.app.undo(ctx, "c3");
+    expect(await members()).toEqual([]);
+    expect(t.mail.filters.size).toBe(0);
+  });
+
+  it("leaves a filter another rule adopted, handing it over to that rule", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, receipts, { changeId: "c1", processInbox: false });
+    await t.app.apply(ctx, "c1", 1);
+    await t.app.planRule(ctx, { ...receipts, name: "Acme again" }, { changeId: "c2", processInbox: false });
+    await t.app.apply(ctx, "c2", 1);
+    expect((await t.rules.getRule(ctx.account, "c2"))?.adoptedFilterIds).toHaveLength(2);
+
+    await t.app.undo(ctx, "c1");
+    expect(t.mail.filters.size).toBe(2);
+    const c2 = await t.rules.getRule(ctx.account, "c2");
+    expect(c2?.adoptedFilterIds).toEqual([]);
+    await t.app.undo(ctx, "c2");
+    expect(t.mail.filters.size).toBe(0);
   });
 
   it("refuses a change that was never applied, and can't apply one that was undone", async () => {

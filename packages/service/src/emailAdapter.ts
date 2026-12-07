@@ -106,7 +106,7 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
     return preview(deps, command, change, why);
   }
   if (change.status !== "pending") {
-    return reply(deps, command, "not-pending", "That rule was already applied, so it can't be revised here. Send a new command to change it.");
+    return reply(deps, command, "not-pending", 'That rule was already applied, so it can\'t be revised here. Send a new command to change it, or reply just "undo" to reverse it.');
   }
 
   let interpretation;
@@ -167,11 +167,18 @@ async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comma
 async function undoAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, changeId: string, change: Change | undefined): Promise<CommandOutcome> {
   const never = "There's nothing to undo: that change was never applied. Nothing was changed.";
   if (!change || change.status === "pending") return reply(deps, command, "not-pending", never);
+  if (change.status === "undone") return reply(deps, command, "undone", `"${clean(change.rule.name)}" was already undone. Nothing was changed.`, change.id);
   let undone: Change;
   try {
     undone = await deps.app.undo(ctx, changeId);
   } catch (error) {
     if (error instanceof ChangeNotAppliedError) return reply(deps, command, "not-pending", never);
+    if (isPermanent(error)) {
+      // Left undoing; another "undo" finishes it once the cause is fixed (spec: When something goes wrong).
+      await deps.mail.applyActions([command.messageId], { addLabels: [ERROR_LABEL] });
+      const reason = clean(error instanceof Error ? error.message : String(error), 300);
+      return reply(deps, command, "failed", `Sifter couldn't finish undoing this rule: ${reason}. Reply "undo" again to finish it.`, changeId);
+    }
     throw error;
   }
   return reply(deps, command, "undone", renderUndone(undone), undone.id);
@@ -311,20 +318,19 @@ export function renderPreview(change: Change): string {
   return lines.join("\n");
 }
 
-/** The confirmation email. */
+/** The reply to an undo. */
 export function renderUndone(change: Change): string {
   const result = change.result;
   const name = `Undid "${clean(change.rule.name)}"`;
+  const sorted = "Messages it already sorted stay where they are.";
   if (result?.group) {
-    const added = result.addedMembers?.length ?? 0;
-    return `${name}: took ${added} sender${added === 1 ? "" : "s"} out of the group ${clean(result.group, 80)}, and rebuilt its filters.\nMessages it already sorted stay where they are.`;
+    return `${name}: its senders are out of the group ${clean(result.group, 80)}, except any another rule still names, and the group's filters were rebuilt.\n${sorted}`;
   }
-  const removed = (result?.filterIds ?? []).filter((id) => !result?.adoptedFilterIds.includes(id)).length;
-  const kept = result?.adoptedFilterIds.length ?? 0;
-  const keptNote = kept ? ` ${kept} filter${kept === 1 ? "" : "s"} that existed before Sifter stay${kept === 1 ? "s" : ""}.` : "";
-  return `${name}: ${removed} Gmail filter${removed === 1 ? "" : "s"} removed.${keptNote}\nMessages it already sorted stay where they are.`;
+  const made = (result?.filterIds ?? []).filter((id) => !result?.adoptedFilterIds.includes(id)).length;
+  return `${name}: the rule and the ${made} Gmail filter${made === 1 ? "" : "s"} Sifter made for it are removed. Filters that existed before Sifter, or that another rule also uses, stay.\n${sorted}`;
 }
 
+/** The confirmation email. */
 export function renderApplied(change: Change): string {
   const result = change.result;
   const filters = result?.filterIds.length ?? 0;
