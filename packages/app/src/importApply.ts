@@ -15,14 +15,16 @@ export interface ImportApplyDependencies {
 /**
  * Applies an approved consolidation plan (spec: Importing and consolidating
  * existing filters, step 5): every proposed item, or only `numbers`.
- * Conflicts are never applied. Each item is checked against the rules as they
- * are now and skipped, with why, if a rule it names has changed since the
- * plan or a merge's group name is taken. A merge's new filters are created and
- * its group recorded before the old filters are deleted, so nothing goes
- * unfiltered in between. A filter another rule or group adopted is handed
- * over, not deleted. Applying once more returns the result; an apply that
- * stopped partway is finished by the next call, with the items chosen first.
- * Runs one at a time with the account's other commands.
+ * Conflicts are never applied. Each item is checked against the rules and
+ * Gmail's filters as they are now and skipped, with why, if a rule it names
+ * has changed or gone, a filter it relies on is gone from Gmail, or a merge's
+ * group name is taken. A merge's new filters are created and its group
+ * recorded before the old filters are deleted, so nothing goes unfiltered in
+ * between. A filter another rule or group adopted is handed over, not
+ * deleted. Every step is recorded on the plan before the next, so an apply
+ * that stopped partway is finished by the next call, with the items chosen
+ * first; applying once more returns the result. Runs one at a time with the
+ * account's other commands.
  */
 export async function applyImportPlan(deps: ImportApplyDependencies, ctx: CallerContext, planId: string, numbers?: readonly number[]): Promise<ImportPlan> {
   let plan = await deps.plans.get(ctx.account, planId);
@@ -34,24 +36,37 @@ export async function applyImportPlan(deps: ImportApplyDependencies, ctx: Caller
     if (newest && newest.id !== plan.id) throw new PlanError("A newer plan has replaced that one; answer the newest plan.");
     const proposed = plan.plan.items.filter((i) => i.approvable).map((i) => i.number);
     const selected = numbers ? [...new Set(numbers)].sort((a, b) => a - b) : proposed;
+    if (!selected.length) throw new PlanError("No change was chosen, so nothing was applied.");
     const wrong = selected.filter((n) => !proposed.includes(n));
     if (wrong.length) throw new PlanError(`${wrong.join(", ")} ${wrong.length === 1 ? "isn't a proposed change" : "aren't proposed changes"} in that plan; nothing was applied.`);
-    plan = await save(deps, plan, { status: "applying", progress: { selected, applied: [], skipped: [], removedRules: [], groupsCreated: [] } });
+    plan = await save(deps, plan, { status: "applying", progress: { selected, applied: [], skipped: [], removedRules: [], groupsCreated: [], createdFilterIds: [] } });
   }
 
-  const createFilter = async (filter: PlannedFilter) => deps.mail.createFilter(filter.criteria, filter.actions);
+  const update = async (changes: Partial<ImportProgress>) => {
+    plan = await save(deps, plan!, { progress: { ...plan!.progress!, ...changes } });
+  };
+  const createFilter = async (filter: PlannedFilter) => {
+    const result = await deps.mail.createFilter(filter.criteria, filter.actions);
+    const mine = plan!.progress!.createdFilterIds;
+    if (!result.existed && !mine.includes(result.id)) await update({ createdFilterIds: [...mine, result.id] });
+    // One this apply made before a retry is its own, not one that existed before.
+    return mine.includes(result.id) ? { id: result.id, existed: false } : result;
+  };
+  const inGmail = new Set((await deps.mail.listFilters()).map((f) => f.id));
+
   for (const number of plan.progress!.selected) {
-    const progress = plan.progress!;
-    if (progress.applied.includes(number) || progress.skipped.some((s) => s.number === number)) continue;
+    if (plan.progress!.applied.includes(number) || plan.progress!.skipped.some((s) => s.number === number)) continue;
     const item = plan.plan.items.find((i) => i.number === number)!;
-    const why = await staleReason(deps, ctx, plan, item.number);
+    const why = await staleReason(deps, ctx, plan, number, inGmail);
     if (why) {
-      plan = await save(deps, plan, { progress: { ...progress, skipped: [...progress.skipped, { number, reason: why }] } });
+      await update({ skipped: [...plan.progress!.skipped, { number, reason: why }] });
       continue;
     }
-    if (item.group && !progress.groupsCreated.includes(number)) {
-      const empty: StoredGroup = { ...item.group, filterIds: [], adoptedFilterIds: [], staleFilterIds: [] };
-      const group = await rebuildGroup(empty, item.group.members, createFilter);
+    if (item.group && !plan.progress!.groupsCreated.includes(number)) {
+      if (plan.progress!.groupStarted !== number) await update({ groupStarted: number });
+      const found = await deps.rules.getGroup(ctx.account, item.group.name);
+      const base: StoredGroup = found ?? { ...item.group, filterIds: [], adoptedFilterIds: [], staleFilterIds: [] };
+      const group = await rebuildGroup(base, item.group.members, createFilter);
       await deps.rules.putGroup(ctx.account, group);
       await deps.rules.logChange(ctx.account, {
         time: deps.now(),
@@ -64,13 +79,17 @@ export async function applyImportPlan(deps: ImportApplyDependencies, ctx: Caller
         actions: item.group.actions,
         filterIds: group.filterIds,
       });
-      plan = await save(deps, plan, { progress: { ...plan.progress!, groupsCreated: [...plan.progress!.groupsCreated, number] } });
+      const { groupStarted: _, ...rest } = plan.progress!;
+      plan = await save(deps, plan, { progress: { ...rest, groupsCreated: [...rest.groupsCreated, number] } });
     }
     for (const ruleId of item.remove) {
       if (plan.progress!.removedRules.includes(ruleId)) continue;
+      if (plan.progress!.removing !== ruleId) await update({ removing: ruleId });
       const before = plan.snapshot[ruleId]!;
       const name = plan.ruleNames[ruleId] ?? ruleId;
-      const removed = await removeRule(deps, ctx, ruleId, { name, criteria: before.criteria, actions: before.actions }, undefined, createFilter);
+      // The snapshot stands in for a record already deleted by an attempt that stopped.
+      const fallback = { filterIds: before.filterIds, adoptedFilterIds: [], processed: 0 };
+      const removed = await removeRule(deps, ctx, ruleId, { name, criteria: before.criteria, actions: before.actions }, fallback, createFilter);
       await deps.rules.logChange(ctx.account, {
         time: deps.now(),
         changeId: `${plan.id}#${number}#${ruleId}`,
@@ -81,19 +100,22 @@ export async function applyImportPlan(deps: ImportApplyDependencies, ctx: Caller
         actions: before.actions,
         filterIds: removed.filterIds,
       });
-      plan = await save(deps, plan, { progress: { ...plan.progress!, removedRules: [...plan.progress!.removedRules, ruleId] } });
+      const { removing: _, ...rest } = plan.progress!;
+      plan = await save(deps, plan, { progress: { ...rest, removedRules: [...rest.removedRules, ruleId] } });
     }
-    plan = await save(deps, plan, { progress: { ...plan.progress!, applied: [...plan.progress!.applied, number] } });
+    await update({ applied: [...plan.progress!.applied, number] });
   }
   return save(deps, plan, { status: "applied" });
 }
 
 /** Why an item can no longer be applied as planned, or undefined when it still can. */
-async function staleReason(deps: ImportApplyDependencies, ctx: CallerContext, plan: ImportPlan, number: number): Promise<string | undefined> {
+async function staleReason(deps: ImportApplyDependencies, ctx: CallerContext, plan: ImportPlan, number: number, inGmail: ReadonlySet<string>): Promise<string | undefined> {
   const item = plan.plan.items.find((i) => i.number === number)!;
   const progress = plan.progress!;
+  // Rules this item already removed, or is removing, are its own work; a kept or broader rule must always still be there.
+  const done = (ruleId: string) => item.remove.includes(ruleId) && (progress.removedRules.includes(ruleId) || progress.removing === ruleId);
   for (const ruleId of [...item.remove, ...item.related]) {
-    if (progress.removedRules.includes(ruleId)) continue;
+    if (done(ruleId)) continue;
     const now = await deps.rules.getRule(ctx.account, ruleId);
     const then = plan.snapshot[ruleId];
     const same =
@@ -105,8 +127,9 @@ async function staleReason(deps: ImportApplyDependencies, ctx: CallerContext, pl
       JSON.stringify(now.actions) === JSON.stringify(then.actions) &&
       JSON.stringify(now.filterIds) === JSON.stringify(then.filterIds);
     if (!same) return `"${plan.ruleNames[ruleId] ?? ruleId}" has changed or gone since the plan was made.`;
+    if (!then.filterIds.every((id) => inGmail.has(id))) return `A Gmail filter of "${plan.ruleNames[ruleId] ?? ruleId}" has changed or gone since the plan was made.`;
   }
-  if (item.group && !progress.groupsCreated.includes(number) && (await deps.rules.getGroup(ctx.account, item.group.name))) {
+  if (item.group && !progress.groupsCreated.includes(number) && progress.groupStarted !== number && (await deps.rules.getGroup(ctx.account, item.group.name))) {
     return `A group named "${item.group.name}" now exists.`;
   }
   return undefined;

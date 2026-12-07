@@ -96,14 +96,16 @@ export function readCommandOptions(commandText: string, options: ReadOptions = {
 export type PlanApproval = { all: true } | { numbers: number[] };
 
 /**
- * Reads the first line of the owner's answer to a consolidation plan
+ * Reads the first paragraph of the owner's answer to a consolidation plan
  * (spec: Importing and consolidating existing filters, step 5): exactly
  * "yes", or "yes" followed by item numbers (spaces, commas or "and"
  * between them). Anything else, a range or extra words included, is no
  * approval, so nothing is applied on a guess.
  */
 export function readPlanApproval(answer: string): PlanApproval | undefined {
-  const line = answer.trim().split(/\r?\n/)[0]!.trim().toLowerCase().replace(/[.!]+$/, "");
+  // The whole first paragraph, so "yes" with "but not 2" on the next line is not read as everything.
+  const paragraph = answer.trim().split(/\r?\n\s*\r?\n/)[0]!;
+  const line = paragraph.replace(/\s+/g, " ").trim().toLowerCase().replace(/[.!]+$/, "");
   const match = /^yes((?:[\s,]+(?:and\s+)?\d+)*)$/.exec(line);
   if (!match) return undefined;
   const numbers = [...new Set((match[1]!.match(/\d+/g) ?? []).map(Number))].sort((a, b) => a - b);
