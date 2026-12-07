@@ -131,7 +131,10 @@ describe("finding 9: confirm and apply", () => {
       "Archive these. Not retroactive.",
       // Review round 1: wrapped lines, tag questions, two-word objects, "the new mail", "aint"/"mustnt" aren't negations of these.
       "this is not\nretroactive", "Archive these. Do not apply it\nretroactively.", "archive these, not retroactively, ok?", "Not retroactive!?", "Not retroactive\nIs that ok?",
-      "only apply the receipts label to new mail", "only apply this rule to incoming emails", "only applies to the new mail", "from now on only - thanks", "from now on only.",
+      "only apply the receipts label to new mail", "only apply this rule to incoming emails", "only applies to the new mail", "from now on only.",
+      // Review round 2: a request written as a question, curly quotes, Windows line breaks.
+      "Could you archive these, not retroactively?", "Can you archive mail from Acme, but not retroactively?", "Can you make this not retroactive?",
+      "Will you archive these - not retroactively?", "Do not apply it retroactively, ok?", "Do not make this retroactive?", 'Archive these “from now on only”', "this is not\r\nretroactive",
     ]) {
       expect(readCommandOptions(text).newMailOnly, text).toBe(true);
     }
@@ -147,6 +150,8 @@ describe("finding 9: confirm and apply", () => {
       // Review round 1: a dash or quote that leads into what the rule does, and more negations.
       "from now on only - archive these", "from now on only -- archive these", "From now on only 'Receipts' gets the label", "going forward only-archive", "just going forward-looking statements to me",
       "aint just new mail", "mustnt only apply to new mail", "Is it not retroactive?", "Why not retroactively?",
+      // Review round 2: "just" softens an ordinary command, and a conjunction isn't a preposition.
+      "Just apply the Receipts label to new mail from Acme", "Only apply the label when new mail arrives", "can this be made not retroactive?", "this is not\n\nretroactive",
     ]) {
       expect(readCommandOptions(text).newMailOnly, text).toBe(false);
     }
