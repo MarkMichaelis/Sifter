@@ -194,16 +194,6 @@ $url = (Invoke-Gcloud run services describe $ServiceName --region $Region --form
 # account that can do nothing else, never as the mailbox-capable runtime account.
 Invoke-Gcloud run services add-iam-policy-binding $ServiceName --region $Region `
     --member "serviceAccount:$invokerSa" --role roles/run.invoker | Out-Null
-# The first version of this script used the runtime account for these calls; take back what it was given, if it was.
-if (Test-Gcloud run services remove-iam-policy-binding $ServiceName --region $Region `
-        --member "serviceAccount:$runtimeSa" --role roles/run.invoker) {
-    Write-Host 'Removed the runtime account''s old invoker grant.'
-}
-if (Test-Gcloud iam service-accounts remove-iam-policy-binding $runtimeSa `
-        --member "serviceAccount:service-$projectNumber@gcp-sa-pubsub.iam.gserviceaccount.com" `
-        --role roles/iam.serviceAccountTokenCreator) {
-    Write-Host 'Removed Pub/Sub''s old token grant on the runtime account.'
-}
 # Pub/Sub's own agent mints the OIDC tokens for authenticated push, as the invoker account.
 Invoke-Gcloud iam service-accounts add-iam-policy-binding $invokerSa `
     --member "serviceAccount:service-$projectNumber@gcp-sa-pubsub.iam.gserviceaccount.com" `
@@ -231,6 +221,18 @@ if (Test-Gcloud scheduler jobs describe $schedulerJob --location $Region) {
 }
 else {
     Invoke-Gcloud scheduler jobs create http $schedulerJob @jobArgs | Out-Null
+}
+
+# The first version of this script used the runtime account for these calls; now that push and the daily job
+# call as the invoker account, take back what it was given, if it was.
+if (Test-Gcloud run services remove-iam-policy-binding $ServiceName --region $Region `
+        --member "serviceAccount:$runtimeSa" --role roles/run.invoker) {
+    Write-Host 'Removed the runtime account''s old invoker grant.'
+}
+if (Test-Gcloud iam service-accounts remove-iam-policy-binding $runtimeSa `
+        --member "serviceAccount:service-$projectNumber@gcp-sa-pubsub.iam.gserviceaccount.com" `
+        --role roles/iam.serviceAccountTokenCreator) {
+    Write-Host 'Removed Pub/Sub''s old token grant on the runtime account.'
 }
 
 if ($Accounts.Count -gt 0) {

@@ -14,15 +14,19 @@ export const GmailCategory = z.enum([
 /** Linked Google content a filter can match with `has:`. */
 export const LinkedContent = z.enum(["drive", "document", "spreadsheet", "presentation", "youtube"]);
 
-/** An address, domain (`@example.com`) or list ID: one token, no spaces, quotes, grouping or leading minus. */
-/** An attachment name: spaces allowed (the query quotes it), but no quotes, brackets, leading dash or control character. */
+/**
+ * An attachment name: letters, digits, marks, single spaces (the query quotes the name) and a little plain punctuation.
+ * Nothing that could end the quotes or group (no quote, bracket or backslash of any kind, look-alikes included),
+ * and nothing invisible.
+ */
 const FileName = z
   .string()
   .trim()
   .min(1)
   .max(200)
-  .regex(/^[^\s"(){}-][^"(){}\p{Cc}]*$/u, "Must be a file name without quotes, brackets or control characters, not starting with a dash.");
+  .regex(/^[\p{L}\p{N}\p{M}._'&+!#@$%=~](?:[\p{L}\p{N}\p{M}._'&+!#@$%=~-]| (?! ))*$/u, "Must be a file name of letters, digits, spaces and . _ ' & + ! # @ $ % = ~ - only, not starting with a dash.");
 
+/** An address, domain (`@example.com`) or list ID: one token, no spaces, quotes, grouping or leading minus. */
 const Token = z
   .string()
   .trim()

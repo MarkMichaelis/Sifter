@@ -563,7 +563,7 @@ describe("rule validation without false refusals", () => {
     expect(rule({ listId: ["news.acme.example"], hasWords: "from\u20e3:boss" })).toThrow(/search operator/);
     expect(rule({ listId: ["news.acme.example"], hasWords: "sale \uff0dspam" })).toThrow(/exclude/);
     expect(rule({ listId: ["news.acme.example"], hasWords: "sale \uff2e\uff2f\uff34 spam" })).toThrow(/exclude/);
-    expect(rule({ listId: ["news.acme.example"], filename: "a\uff0cb" })).toThrow(/comma/);
+    expect(rule({ listId: ["news.acme.example"], filename: "a\uff0cb" })).toThrow(PlanError);
     expect(rule({ from: ["family@example.com"], header: { name: "X-Campaign", value: "\uff46\uff41\uff4d\uff49\uff4c\uff59" } }, groupCtx)).toThrow(/your own address/);
     expect(rule({ from: ["family@example.com"], doesNotHave: "\uff46\uff52\uff4f\uff4d\uff1aboss", hasWords: "acme" }, groupCtx)).toThrow(/search operator/);
     // Fullwidth operators and your own address in fullwidth are refused like the plain ones.
