@@ -265,7 +265,7 @@ describe("respondToCommand", () => {
   });
 
   it("points to undo when an applied rule is answered in other words, and keeps the undo reply when a yes is repeated", async () => {
-    const t = setup([createRule]);
+    const t = setup([createRule, { intent: "undo" }]);
     const preview = sentIdOf(await t.run(t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n")));
     const yes = t.command("yes", { inReplyTo: await t.messageIdOf(preview) });
     const confirmation = sentIdOf(await t.run(yes));
@@ -316,10 +316,35 @@ describe("respondToCommand", () => {
     expect(outcome.kind).toBe("listed");
     const text = t.mail.sent.at(-1)!.text;
     expect(text).toMatch(/1 rule/);
-    expect(text).toMatch(/Acme billing: list:billing\.acme\.example → label Receipts, skip inbox/);
+    expect(text).toContain('"Acme billing": `list:billing.acme.example` → label Receipts, skip inbox');
     expect(t.mail.filters.size).toBe(1);
     await t.run(t.command("List my rules for nothing like it."));
     expect(t.mail.sent.at(-1)!.text).toMatch(/No rules match "nothing like it"/);
+  });
+
+  it("answers a list sent in reply to a confirmation, and shows rules that joined a group, up to 100", async () => {
+    const t = setup([createRule, { intent: "list" }]);
+    const preview = sentIdOf(await t.run(t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n")));
+    const confirmation = sentIdOf(await t.run(t.command("yes", { inReplyTo: await t.messageIdOf(preview) })));
+    for (let i = 0; i < 120; i++) {
+      await t.rules.putRule(ctx.account, {
+        id: `j${String(i).padStart(3, "0")}`,
+        name: `Joined ${String(i).padStart(3, "0")}`,
+        criteria: { from: [`n${i}@shop.example`] },
+        actions: { skipInbox: true },
+        enforcement: "gmail",
+        group: "Auto-archive",
+        filterIds: [],
+        adoptedFilterIds: [],
+        changeId: `j${i}`,
+      });
+    }
+    const outcome = await t.run(t.command("list my rules", { inReplyTo: await t.messageIdOf(confirmation) }));
+    expect(outcome.kind).toBe("listed");
+    const text = t.mail.sent.at(-1)!.text;
+    expect(text).toMatch(/^121 rules:/);
+    expect(text).toContain('"Joined 000": `from:(n0@shop.example)` → in the group "Auto-archive"');
+    expect(text).toMatch(/…and 21 more\./);
   });
 
   it("lists the senders in one group, and says when there is no such group", async () => {
@@ -334,7 +359,7 @@ describe("respondToCommand", () => {
     });
     expect((await t.run(t.command("List auto-archive."))).kind).toBe("listed");
     const text = t.mail.sent.at(-1)!.text;
-    expect(text).toMatch(/Auto-archive: skip inbox\. 2 senders, 2 Gmail filters\./);
+    expect(text).toContain('"Auto-archive": skip inbox. 2 senders, 2 Gmail filters.');
     expect(text).toMatch(/news@shop\.example/);
     expect(text).toMatch(/list:deals\.acme\.example/);
     await t.run(t.command("List Nope."));

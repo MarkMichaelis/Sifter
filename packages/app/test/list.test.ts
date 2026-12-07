@@ -32,6 +32,9 @@ describe("listing", () => {
     expect((await t.app.listRules(ctx, "receipts")).map((r) => r.id)).toEqual(["c1"]);
     expect((await t.app.listRules(ctx, "auto-archive shop")).map((r) => r.id)).toEqual(["c2"]);
     expect(await t.app.listRules(ctx, "nothing-matches")).toEqual([]);
+    // Field names aren't words of the rule: "list" doesn't find every list rule, nor "from" every sender rule.
+    expect(await t.app.listRules(ctx, "listid")).toEqual([]);
+    expect(await t.app.listRules(ctx, "from")).toEqual([]);
   });
 
   it("finds a group by name whatever the case", async () => {

@@ -102,6 +102,14 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
 async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, changeId: string): Promise<CommandOutcome> {
   const change = await deps.app.getChange(ctx, changeId);
   if (UNDO.test(command.text.trim())) return undoAndConfirm(deps, ctx, command, changeId, change);
+  if ((!change || change.status !== "pending") && !YES.test(command.text.trim())) {
+    // Nothing left to revise, but a list asked for in reply is still answered.
+    const asked = await deps.ai.interpret({ command: command.text }).catch((error: unknown) => {
+      if (error instanceof AiOutputError) return undefined;
+      throw error;
+    });
+    if (asked?.intent === "list") return list(deps, ctx, command, asked.group, asked.target);
+  }
   if (!change || change.status === "undoing" || change.status === "undone") {
     return reply(deps, command, "not-pending", "That preview is no longer pending (it expired after 7 days, or was undone). Send the command again for a new preview.");
   }
@@ -129,7 +137,7 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
   }
   if (interpretation.intent === "unclear") return reply(deps, command, "asked", clean(interpretation.question, 500), change.id);
   if (interpretation.intent === "undo") return reply(deps, command, "not-available", UNDO_HOW, change.id);
-  if (interpretation.intent === "list") return list(deps, ctx, command, interpretation.group, interpretation.target);
+  if (interpretation.intent === "list") return list(deps, ctx, command, interpretation.group, interpretation.target, change.id);
   if (interpretation.intent !== "create" && interpretation.intent !== "revise") {
     return reply(deps, command, "not-available", notAvailable(interpretation.intent), change.id);
   }
@@ -334,54 +342,61 @@ export function renderPreview(change: Change): string {
 export const LIST_LIMIT = 100;
 
 /** Answers a list command: one group's senders, or the rules (narrowed by words) and the groups. Changes nothing. */
-async function list(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, groupName?: string, query?: string): Promise<CommandOutcome> {
+async function list(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, groupName?: string, query?: string, pendingId?: string): Promise<CommandOutcome> {
+  // Asked while a preview is pending: the reply is about that change too, so it is cleaned up with it.
+  const answer = (text: string) => reply(deps, command, "listed", text, pendingId);
   if (groupName) {
     const group = await deps.app.getGroup(ctx, groupName);
-    if (!group) return reply(deps, command, "listed", `There is no group named "${clean(groupName, 80)}". Send "list my rules" to see your rules and groups.`);
+    if (!group) return answer(`There is no group named "${clean(groupName, 80)}". Send "list my rules" to see your rules and groups.`);
     const entries = (await deps.app.listRules(ctx)).filter((r) => r.group?.toLowerCase() === group.name.toLowerCase() && r.filterIds.length > 0);
-    return reply(deps, command, "listed", renderGroup(group, entries));
+    return answer(renderGroup(group, entries));
   }
   const rules = await deps.app.listRules(ctx, query);
   const groups = query ? [] : await deps.app.listGroups(ctx);
-  return reply(deps, command, "listed", renderRules(rules, groups, query));
+  return answer(renderRules(rules, groups, query));
 }
 
 export function renderRules(rules: StoredRule[], groups: StoredGroup[], query?: string): string {
   const q = query ? clean(query, 80) : undefined;
   if (!rules.length && !groups.length) return q ? `No rules match "${q}".` : "You have no rules yet.";
-  const lines = [`${rules.length} rule${rules.length === 1 ? "" : "s"}${q ? ` matching "${q}"` : ""}:`];
-  for (const rule of rules.slice(0, LIST_LIMIT)) lines.push(`- ${describeRule(rule)}`);
-  if (rules.length > LIST_LIMIT) lines.push(`…and ${rules.length - LIST_LIMIT} more. Send "list" with a few words, such as a sender, to narrow it.`);
+  const lines = [rules.length ? `${rules.length} rule${rules.length === 1 ? "" : "s"}${q ? ` matching "${q}"` : ""}:` : "You have no rules of your own yet."];
+  lines.push(...capped(rules, (rule) => `- ${describeRule(rule)}`, 'Send "list" with a few words, such as a sender, to narrow it.'));
   if (groups.length) {
-    lines.push("", "Groups:");
-    for (const g of groups) lines.push(`- ${groupSummary(g)} Send "list ${clean(g.name, 80)}" to see its senders.`);
+    lines.push("", "Groups (send \"list\" and a group's name to see its senders):");
+    lines.push(...capped(groups, (g) => `- ${groupSummary(g)}`));
   }
   return lines.join("\n");
 }
 
 export function renderGroup(group: StoredGroup, entries: StoredRule[]): string {
   const lines = [groupSummary(group)];
-  for (const m of group.members.slice(0, LIST_LIMIT)) lines.push(`- ${clean(m.kind === "listId" ? `list:${m.value}` : m.value, 200)}`);
-  if (group.members.length > LIST_LIMIT) lines.push(`…and ${group.members.length - LIST_LIMIT} more.`);
+  lines.push(...capped(group.members, (m) => `- ${clean(m.kind === "listId" ? `list:${m.value}` : m.value, 200)}`));
   if (entries.length) {
     lines.push("", "Rules in the group with conditions of their own:");
-    for (const rule of entries.slice(0, LIST_LIMIT)) lines.push(`- ${clean(rule.name)}: \`${clean(toGmailSearchQuery(rule.criteria), 300)}\``);
+    lines.push(...capped(entries, (rule) => `- "${clean(rule.name)}": \`${clean(toGmailSearchQuery(rule.criteria), 300)}\``));
   }
   return lines.join("\n");
+}
+
+/** At most LIST_LIMIT lines, then how many more there are. */
+function capped<T>(items: T[], line: (item: T) => string, hint = ""): string[] {
+  const lines = items.slice(0, LIST_LIMIT).map(line);
+  if (items.length > LIST_LIMIT) lines.push(`…and ${items.length - LIST_LIMIT} more.${hint ? ` ${hint}` : ""}`);
+  return lines;
 }
 
 function groupSummary(group: StoredGroup): string {
   const n = group.members.length;
   const f = group.filterIds.length;
-  return `${clean(group.name, 80)}: ${describeActions(group.actions)}. ${n} sender${n === 1 ? "" : "s"}, ${f} Gmail filter${f === 1 ? "" : "s"}.`;
+  return `"${clean(group.name, 80)}": ${describeActions(group.actions)}. ${n} sender${n === 1 ? "" : "s"}, ${f} Gmail filter${f === 1 ? "" : "s"}.`;
 }
 
-/** One rule on one line: its name, its match and what it does, or the group it joined. */
+/** One rule on one line: its name (quoted, as it is someone's wording), its match and what it does, or the group it joined. */
 function describeRule(rule: StoredRule): string {
   const query = clean(toGmailSearchQuery(rule.criteria), 300);
-  const joined = rule.group && rule.filterIds.length === 0;
-  const does = joined ? `in the group ${clean(rule.group!, 80)}` : `${describeActions(rule.actions)}${rule.group ? ` (in the group ${clean(rule.group, 80)})` : ""}`;
-  return `${clean(rule.name)}: ${query} → ${does}`;
+  const group = rule.group ? `the group "${clean(rule.group, 80)}"` : "";
+  const does = rule.group && rule.filterIds.length === 0 ? `in ${group}` : `${describeActions(rule.actions)}${group ? ` (in ${group})` : ""}`;
+  return `"${clean(rule.name)}": \`${query}\` → ${does}`;
 }
 
 /** The reply to an undo. */
