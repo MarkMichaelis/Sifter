@@ -129,6 +129,9 @@ describe("finding 9: confirm and apply", () => {
     for (const text of [
       "only applies to new mail", "only apply the label to new mail", "only affect new mail", "from now on only - thanks", "from now on only thanks", 'Archive these "from now on only"',
       "Archive these. Not retroactive.",
+      // Review round 1: wrapped lines, tag questions, two-word objects, "the new mail", "aint"/"mustnt" aren't negations of these.
+      "this is not\nretroactive", "Archive these. Do not apply it\nretroactively.", "archive these, not retroactively, ok?", "Not retroactive!?", "Not retroactive\nIs that ok?",
+      "only apply the receipts label to new mail", "only apply this rule to incoming emails", "only applies to the new mail", "from now on only - thanks", "from now on only.",
     ]) {
       expect(readCommandOptions(text).newMailOnly, text).toBe(true);
     }
@@ -141,11 +144,14 @@ describe("finding 9: confirm and apply", () => {
       "rather than just new mail, do the inbox too", "more than just new mail", "never just new mail", "not really just new mail",
       // F6: questions.
       "is this not retroactive?", "why is it not retroactive?", "why not retroactively apply it",
+      // Review round 1: a dash or quote that leads into what the rule does, and more negations.
+      "from now on only - archive these", "from now on only -- archive these", "From now on only 'Receipts' gets the label", "going forward only-archive", "just going forward-looking statements to me",
+      "aint just new mail", "mustnt only apply to new mail", "Is it not retroactive?", "Why not retroactively?",
     ]) {
       expect(readCommandOptions(text).newMailOnly, text).toBe(false);
     }
     const started = Date.now();
-    for (const hostile of [`${"not retroactive ".repeat(20_000)}?`, `${"not for ".repeat(20_000)}new mail only`, `${"isnt ".repeat(20_000)}just new mail`, `${"from now on only".repeat(10_000)}x`]) readCommandOptions(hostile);
+    for (const hostile of [`${"not retroactive ".repeat(20_000)}?`, `${"not for ".repeat(20_000)}new mail only`, `${"isnt ".repeat(20_000)}just new mail`, `${"from now on only".repeat(10_000)}x`, `from now on only ${"\"'-".repeat(50_000)} x`, `from now on only${" ".repeat(100_000)}x`, `${"is not retroactive\n".repeat(15_000)}?`]) readCommandOptions(hostile);
     expect(Date.now() - started).toBeLessThan(2000);
   });
 
