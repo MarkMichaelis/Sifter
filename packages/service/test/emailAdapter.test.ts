@@ -347,6 +347,21 @@ describe("respondToCommand", () => {
     expect(text).toMatch(/…and 21 more\./);
   });
 
+  it("cleans up a list asked while a preview is pending with that change, and answers a list in reply to an undo", async () => {
+    const t = setup([createRule, { intent: "list" }, { intent: "list" }]);
+    const preview = sentIdOf(await t.run(t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n")));
+    const listCommand = t.command("list my rules", { inReplyTo: await t.messageIdOf(preview) });
+    const listReply = sentIdOf(await t.run(listCommand));
+    const changeHeader = (await t.mail.getMessage(listReply, { headers: ["X-Sifter-Change"] })).headers[0]?.value;
+    expect(changeHeader).toBeTruthy();
+    const confirmation = sentIdOf(await t.run(t.command("yes", { inReplyTo: await t.messageIdOf(preview) })));
+    expect((await t.mail.getMessage(listReply)).labelIds).toContain("TRASH");
+    expect((await t.mail.getMessage(listCommand)).labelIds).toContain("TRASH");
+
+    const undone = sentIdOf(await t.run(t.command("undo", { inReplyTo: await t.messageIdOf(confirmation) })));
+    expect((await t.run(t.command("list my rules", { inReplyTo: await t.messageIdOf(undone) }))).kind).toBe("listed");
+  });
+
   it("lists the senders in one group, and says when there is no such group", async () => {
     const t = setup([{ intent: "list", group: "auto-archive" }, { intent: "list", group: "Nope" }]);
     await t.rules.putGroup(ctx.account, {
