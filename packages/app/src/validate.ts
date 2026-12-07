@@ -131,7 +131,9 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
   // Sifter checks a header and the From together, so your own address in From narrowed by
   // a sender header naming someone else is the group-and-original-sender rule (spec: mail that appears to be from you).
   const namesOther = (v: string) => (isAddress(v) ? !owners.has(canonicalAddress(v)) : !ownerDomains.has(v.replace(/^@/, "").toLowerCase()));
-  const narrowedBySender = sifter && !!senderHeader && namesOther(senderHeader.value);
+  // Only a header that names who sent the message, not a recipient or any header that merely holds an address.
+  const realSenderHeader = !!senderHeader && SENDER_HEADERS.has(senderHeader.name.toLowerCase()) && senderHeader.name.toLowerCase() !== "from";
+  const narrowedBySender = sifter && realSenderHeader && namesOther(senderHeader!.value);
   const ownAddress = !narrowedBySender && from.some((f) => isAddress(f) && owners.has(canonicalAddress(f)));
   const ownDomain = !narrowedBySender && from.some((f) => !isAddress(f) && ownerDomains.has(f.replace(/^@/, "").toLowerCase()));
   // An OR alternative made only of pieces of your own address would match all of your own mail.
@@ -159,7 +161,13 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
   if (evidence?.via && evidence.address) {
     const original = canonicalAddress(evidence.address);
     const via = canonicalAddress(evidence.via.address);
-    const namesOriginal = from.some((f) => isAddress(f) && canonicalAddress(f) === original);
+    const originalDomain = original.slice(original.lastIndexOf("@") + 1);
+    // The original address, or a whole domain that covers it.
+    const namesOriginal = from.some((f) => {
+      if (isAddress(f)) return canonicalAddress(f) === original;
+      const domain = f.replace(/^@/, "").toLowerCase();
+      return originalDomain === domain || originalDomain.endsWith(`.${domain}`);
+    });
     // From is a list of alternatives, so it narrows only when it is the group alone and Sifter checks the header with it.
     const fromIsGroup = sifter && !!criteria.from?.length && criteria.from.every((a) => isAddress(a) && canonicalAddress(a) === via);
     const narrowedByGroup =
@@ -174,6 +182,11 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
     // Sifter acts only on inbox mail, so it can never rescue a message from spam.
     if (rule.actions.neverSpam) throw new PlanError("A rule that matches a header is checked by Sifter on inbox mail, so it can't keep mail out of spam.");
     if (rule.group) throw new PlanError("A rule that matches a header is checked by Sifter itself, so it can't join a group, whose senders become Gmail filters. Send it without the group.");
+    // Sifter matches a whole domain only when written @domain, so a bare one would match nothing.
+    const bare = [...(criteria.from ?? []), ...(criteria.to ?? []), ...(criteria.cc ?? []), ...(criteria.deliveredTo ?? []), ...(senderHeader ? [senderHeader.value] : [])].find(
+      (v) => !v.includes("@"),
+    );
+    if (bare) throw new PlanError(`Write the whole domain as @${bare.toLowerCase()} in a rule that matches a header.`);
     // Sifter checks these rules from headers alone, and finds their mail with a Gmail search on the rest.
     const unchecked = Object.keys(criteria).filter((k) => criteria[k as keyof typeof criteria] !== undefined && !SIFTER_CRITERIA.has(k as keyof typeof criteria));
     if (unchecked.length) {

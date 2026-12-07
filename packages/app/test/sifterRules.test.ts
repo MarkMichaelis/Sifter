@@ -103,5 +103,56 @@ describe("rules Sifter enforces itself", () => {
     expect(change.preview.total).toBe(200);
     expect(change.preview.checkedNewest).toBe(200);
   });
+
+  it("doesn't let your own From be narrowed by a recipient header", async () => {
+    const t = setup();
+    for (const name of ["To", "Cc"]) {
+      await expect(
+        t.app.planRule(ctx, { ...rule, criteria: { from: ["user@example.com"], header: { name, value: "friend@x.example" } } }, { changeId: `c-${name}`, processInbox: false }),
+      ).rejects.toThrow(/your own address/);
+    }
+  });
+
+  it("refuses the original sender's domain alone for mail that came through a group", async () => {
+    const t = setup();
+    const evidence = t.mail.addMessage({
+      headers: {
+        From: "'Shop' via Family <family@example.org>",
+        To: "family@example.org",
+        "X-Original-From": "news@shop.example",
+        Subject: "Sale",
+        "Authentication-Results": "mx.google.com; dkim=pass header.i=@shop.example header.s=s1 header.b=abc",
+      },
+      labelIds: ["INBOX"],
+    });
+    await expect(
+      t.app.planRule(ctx, { ...rule, criteria: { to: ["user@example.com"], header: { name: "X-Original-From", value: "@shop.example" } } }, { changeId: "c1", messageId: evidence, processInbox: false }),
+    ).rejects.toThrow(/came through the group/);
+  });
+
+  it("asks for a whole domain to be written with @, since Sifter matches it only that way", async () => {
+    const t = setup();
+    await expect(t.app.planRule(ctx, { ...rule, criteria: { ...rule.criteria, to: ["example.org"] } }, { changeId: "c1", processInbox: false })).rejects.toThrow(/@example\.org/);
+  });
+
+  it("goes on to the other rules when one fails on a message, and reports the failure after", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, rule, { changeId: "c1", processInbox: false });
+    await t.app.apply(ctx, "c1", 1);
+    await t.app.planRule(ctx, { ...rule, name: "Star it", actions: { star: true } }, { changeId: "c2", processInbox: false });
+    await t.app.apply(ctx, "c2", 1);
+    const sale = t.viaGroup("news@shop.example", "Sale");
+    const real = t.mail.applyActions.bind(t.mail);
+    let first = true;
+    t.mail.applyActions = async (ids, actions) => {
+      if (first) {
+        first = false;
+        throw new Error("boom");
+      }
+      return real(ids, actions);
+    };
+    await expect(t.app.enforceRules(ctx, sale)).rejects.toThrow("boom");
+    expect((await t.mail.getMessage(sale)).labelIds).toContain("STARRED");
+  });
 });
 

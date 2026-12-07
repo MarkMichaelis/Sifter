@@ -32,5 +32,13 @@ describe("handling one new message", () => {
     const passing = createMessageHandler(async () => {}, async () => { throw busy; });
     await expect(passing("user@example.com", "m1", new AbortController().signal)).rejects.toThrow("Gmail busy");
   });
+
+  it("retries Gmail's 403 rate limit and a network failure, but not a programming error", async () => {
+    const handler = (error: unknown) => createMessageHandler(async () => {}, async () => { throw error; })("user@example.com", "m1", new AbortController().signal);
+    await expect(handler(Object.assign(new Error("Gmail messages.modify failed (403): userRateLimitExceeded."), { status: 403 }))).rejects.toThrow();
+    await expect(handler(new TypeError("fetch failed"))).rejects.toThrow();
+    await expect(handler(new TypeError("Cannot read properties of undefined (reading 'id')"))).resolves.toBeUndefined();
+    await expect(handler(Object.assign(new Error("Forbidden"), { status: 403 }))).resolves.toBeUndefined();
+  });
 });
 
