@@ -45,7 +45,7 @@ export function matchesHeaders(criteria: Criteria, headers: HeaderMap): boolean 
     const values = allHeaders(headers, name);
     const bare = (v: string) => v.trim().replace(/^<(.*)>$/, "$1").toLowerCase();
     const ok = values.some(
-      (v) => bare(v) === bare(value) || (/[@.]/.test(value) && parseAddressList(v).some((a) => sameSender(value, a.address.toLowerCase()))),
+      (v) => bare(v) === bare(value) || (/[@.]/.test(value) && parseAddressList(v).some((a) => sameSender(bare(value), a.address.toLowerCase()))),
     );
     if (!ok) return false;
   }

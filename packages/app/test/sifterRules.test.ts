@@ -199,5 +199,40 @@ describe("rules Sifter enforces itself", () => {
     expect(labels).toContain("STARRED");
     expect(labels).not.toContain("INBOX");
   });
+
+  it("trashes in a single call when a rule both archives and trashes, so a retry after a failure still trashes", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, { ...rule, actions: { skipInbox: true, trash: true } }, { changeId: "c1", processInbox: false });
+    await t.app.apply(ctx, "c1", 1);
+    const sale = t.viaGroup("news@shop.example", "Sale");
+    const calls: unknown[] = [];
+    const real = t.mail.applyActions.bind(t.mail);
+    t.mail.applyActions = async (ids, actions) => {
+      calls.push(actions);
+      return real(ids, actions);
+    };
+    await t.app.enforceRules(ctx, sale);
+    expect(calls).toEqual([{ trash: true }]);
+  });
+
+  it("narrows your own From only by the original sender of the message it came through", async () => {
+    const t = setup();
+    const evidence = t.mail.addMessage({
+      headers: { From: "'Shop' via Family <family@example.org>", To: "family@example.org", "X-Original-From": "news@shop.example", Subject: "Sale" },
+      labelIds: ["INBOX"],
+    });
+    const viaCtx = { ...ctx, ownerAddresses: [...ctx.ownerAddresses, "family@example.org"] };
+    await expect(
+      t.app.planRule(viaCtx, { ...rule, criteria: { from: ["family@example.org"], header: { name: "X-Original-From", value: "someone@else.example" } } }, { changeId: "c1", messageId: evidence, processInbox: false }),
+    ).rejects.toThrow(/your own address/);
+  });
+
+  it("matches a bracketed header value as the address inside, display name or not", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, { ...rule, criteria: { from: ["family@example.org"], header: { name: "X-Original-From", value: "<news@shop.example>" } } }, { changeId: "c1", processInbox: false });
+    await t.app.apply(ctx, "c1", 1);
+    const sale = t.viaGroup("Shop <news@shop.example>", "Sale");
+    expect(await t.app.enforceRules(ctx, sale)).toEqual(["c1"]);
+  });
 });
 

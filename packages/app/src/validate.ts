@@ -139,7 +139,9 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
   const via = evidence?.via ? canonicalAddress(evidence.via.address) : undefined;
   const fromIsVia = !!via && !!criteria.from?.length && criteria.from.every((a) => isAddress(a) && canonicalAddress(a) === via);
   const originalHeader = !!senderHeader && ORIGINAL_SENDER_HEADERS.has(senderHeader.name.toLowerCase());
-  const narrowedBySender = sifter && fromIsVia && originalHeader && namesOther(senderHeader!.value);
+  // And the header names the message's own original sender, not anyone else.
+  const namesEvidenceOriginal = !!evidence?.address && isAddress(senderHeader?.value ?? "") && canonicalAddress(senderHeader!.value) === canonicalAddress(evidence.address);
+  const narrowedBySender = sifter && fromIsVia && originalHeader && namesEvidenceOriginal && namesOther(senderHeader!.value);
   const ownAddress = !narrowedBySender && from.some((f) => isAddress(f) && owners.has(canonicalAddress(f)));
   const ownDomain = !narrowedBySender && from.some((f) => !isAddress(f) && ownerDomains.has(f.replace(/^@/, "").toLowerCase()));
   // An OR alternative made only of pieces of your own address would match all of your own mail.
