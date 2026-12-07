@@ -220,4 +220,31 @@ describe("SheetsRuleStore retries", () => {
     await store.logChange(ACCOUNT, entry);
     expect(await store.readLog(ACCOUNT)).toHaveLength(1);
   });
+
+  it("waits for Sheets' per-minute quota on a rate limit, honouring Retry-After", async () => {
+    const sheets = new FakeSheets();
+    const id = await createRuleSpreadsheet({ account: ACCOUNT, tokens, fetch: sheets.fetch, title: "Sifter rules" });
+    let failures = 2;
+    const waits: number[] = [];
+    const limited: typeof fetch = async (input, init) => {
+      if (failures-- > 0) {
+        return new Response(JSON.stringify({ error: { message: "quota" } }), { status: 429, headers: failures === 1 ? { "retry-after": "7" } : {} });
+      }
+      return sheets.fetch(input as string, init);
+    };
+    const store = new SheetsRuleStore({ tokens, fetch: limited, sleep: async (ms) => void waits.push(ms), spreadsheetFor: () => id });
+    await store.putRule(ACCOUNT, rule);
+    expect(waits[0]).toBe(7000);
+    // Without Retry-After, a rate limit waits seconds, not the half-second a server error does.
+    expect(waits[1]).toBeGreaterThanOrEqual(5000);
+    expect(waits.reduce((a, b) => a + b, 0)).toBeLessThan(60_000);
+  });
+});
+
+describe("the rule spreadsheet's size limits", () => {
+  it("tells the app how long a group's member list may be, under Sheets' 50,000-character cell limit", () => {
+    const store = new SheetsRuleStore({ tokens, spreadsheetFor: () => "x" });
+    expect(store.maxGroupMembersLength).toBeLessThan(50_000);
+    expect(store.maxGroupMembersLength).toBeGreaterThan(40_000);
+  });
 });

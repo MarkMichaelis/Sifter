@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { splitGroup, type Actions, type Criteria, type GroupMember } from "@sifter/core";
+import { groupMembersLength, splitGroup, type Actions, type Criteria, type GroupMember } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
 import { ChangeConflictError, type ChangeStore } from "./changeStore.js";
 import { getIfExists, sifterMatches } from "./preview.js";
@@ -202,7 +202,10 @@ export async function enforce(
   if (rule.group && members) {
     // A plain sender or list joins the group's sender list, and the group's filters are rebuilt.
     const group: StoredGroup = existingGroup ?? { name: rule.group, actions: rule.actions, members: [], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] };
-    const rebuilt = await rebuildGroup(group, mergeMembers(group.members, members), createFilter);
+    const merged = mergeMembers(group.members, members);
+    // Checked before any filter is made, so the group's record can always be saved afterwards.
+    checkGroupFits(deps.rules, group.name, merged);
+    const rebuilt = await rebuildGroup(group, merged, createFilter);
     return {
       result: { filterIds: rebuilt.filterIds, adoptedFilterIds: rebuilt.adoptedFilterIds, group: group.name },
       async commit() {
@@ -253,6 +256,18 @@ export function groupMembers(criteria: Criteria): GroupMember[] | undefined {
   }
   if (criteria.listId) return criteria.listId.map((value) => ({ kind: "listId", value: value.toLowerCase() }));
   return undefined;
+}
+
+/** Whether the rule store can record a group with these members. */
+export function groupFits(rules: RuleStore, members: readonly GroupMember[]): boolean {
+  return rules.maxGroupMembersLength === undefined || groupMembersLength(members) <= rules.maxGroupMembersLength;
+}
+
+/** Refuses a group the rule store couldn't record (spec: Groups). */
+export function checkGroupFits(rules: RuleStore, name: string, members: readonly GroupMember[]): void {
+  if (!groupFits(rules, members)) {
+    throw new PlanError(`The group "${name}" would have ${members.length} senders, more than the rule spreadsheet can hold in one group. Start a second group for the rest.`);
+  }
 }
 
 export function mergeMembers(existing: GroupMember[], added: GroupMember[]): GroupMember[] {

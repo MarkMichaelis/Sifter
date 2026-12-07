@@ -159,6 +159,14 @@ export const GroupMember = z
   .strict();
 export type GroupMember = z.infer<typeof GroupMember>;
 
+/**
+ * The length of a group's member list as stored (JSON), which a rule store
+ * may limit: a Google Sheets cell holds at most 50,000 characters.
+ */
+export function groupMembersLength(members: readonly GroupMember[]): number {
+  return JSON.stringify(members).length;
+}
+
 /** A named group such as "Auto-archive": one set of actions applied to many senders. */
 export const Group = z
   .object({

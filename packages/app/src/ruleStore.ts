@@ -40,6 +40,12 @@ export interface UnmanagedFilter {
 
 /** Rules, groups and the log, per account. A Google Sheet per account in production (`@sifter/sheets`). */
 export interface RuleStore {
+  /**
+   * The longest member list one group can have, as `groupMembersLength`
+   * measures it, or undefined for no limit. Planning refuses a group that
+   * would pass it, so recording an apply never fails on it after Gmail changed.
+   */
+  readonly maxGroupMembersLength?: number;
   getRule(account: string, id: string): Promise<StoredRule | undefined>;
   putRule(account: string, rule: StoredRule): Promise<void>;
   /** Removes a rule's record; removing one that isn't there does nothing. */
@@ -61,10 +67,16 @@ export interface RuleStore {
 }
 
 export class InMemoryRuleStore implements RuleStore {
+  maxGroupMembersLength?: number;
   private readonly rules = new Map<string, StoredRule>();
   private readonly groups = new Map<string, StoredGroup>();
   private readonly log = new Map<string, LogEntry[]>();
   private readonly unmanaged = new Map<string, UnmanagedFilter>();
+
+  /** `maxGroupMembersLength` stands in for a real store's limit in tests. */
+  constructor(options: { maxGroupMembersLength?: number } = {}) {
+    if (options.maxGroupMembersLength !== undefined) this.maxGroupMembersLength = options.maxGroupMembersLength;
+  }
 
   async putUnmanaged(account: string, entry: UnmanagedFilter): Promise<void> {
     this.unmanaged.set(key(account, entry.filterId), structuredClone(entry));

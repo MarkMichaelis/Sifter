@@ -13,7 +13,7 @@ import {
 
 const ctx: CallerContext = { account: "user@example.com", ownerAddresses: ["user@example.com"], channel: "email" };
 
-function setup() {
+function setup(options: { maxGroupMembersLength?: number } = {}) {
   const mail = new FakeMailProvider("user@example.com");
   const news = (from: string, labelIds: string[], threadId?: string) =>
     mail.addMessage({
@@ -26,7 +26,7 @@ function setup() {
   const reply = mail.addMessage({ threadId: "t-news", headers: { From: "user@example.com", Subject: "Re: hi" }, labelIds: ["SENT", "UNREAD"] });
   let now = Date.UTC(2026, 11, 1);
   const changes = new InMemoryChangeStore();
-  const rules = new InMemoryRuleStore();
+  const rules = new InMemoryRuleStore(options);
   const app = createApp({ mail, changes, rules, now: () => now });
   return { mail, app, changes, rules, inbox, archived, reply, advance: (ms: number) => (now += ms) };
 }
@@ -158,6 +158,27 @@ describe("apply to a group", () => {
     expect([...t.mail.filters.values()]).toEqual([{ criteria: { from: ["a@one.example", "b@two.example"] }, actions: { skipInbox: true, markRead: true } }]);
     expect(group?.filterIds).toEqual([...t.mail.filters.keys()]);
     expect(t.mail.filters.has(first[0]!)).toBe(false);
+  });
+
+  it("refuses, at the preview, a sender that would make the group too big for the rule spreadsheet", async () => {
+    const t = setup({ maxGroupMembersLength: 60 });
+    await t.app.planRule(ctx, archive("a@one.example"), { changeId: "c1", processInbox: false });
+    await t.app.apply(ctx, "c1", 1);
+    await expect(t.app.planRule(ctx, archive("b@two.example"), { changeId: "c2", processInbox: false })).rejects.toThrow(PlanError);
+    await expect(t.app.planRule(ctx, archive("b@two.example"), { changeId: "c2", processInbox: false })).rejects.toThrow(/second group/);
+  });
+
+  it("refuses to apply, before touching Gmail, a sender that no longer fits because the group grew since the preview", async () => {
+    const t = setup({ maxGroupMembersLength: 100 });
+    await t.app.planRule(ctx, archive("a@one.example"), { changeId: "c1", processInbox: false });
+    await t.app.apply(ctx, "c1", 1);
+    await t.app.planRule(ctx, archive("b@two.example"), { changeId: "c2", processInbox: false });
+    await t.app.planRule(ctx, archive("c@three.example"), { changeId: "c3", processInbox: false });
+    await t.app.apply(ctx, "c2", 1);
+    const before = [...t.mail.filters.keys()];
+    await expect(t.app.apply(ctx, "c3", 1)).rejects.toThrow(/second group/);
+    expect([...t.mail.filters.keys()]).toEqual(before);
+    expect((await t.rules.getGroup(ctx.account, "Auto-archive"))?.members).toHaveLength(2);
   });
 
   it("plans a new member with the group's own actions", async () => {

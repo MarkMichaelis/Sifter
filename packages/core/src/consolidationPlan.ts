@@ -1,6 +1,6 @@
 import type { AnalysisFinding, AnalyzedRule } from "./filterAnalysis.js";
 import { splitGroup } from "./groupSplitting.js";
-import type { Actions, GroupMember } from "./rules.js";
+import { groupMembersLength, type Actions, type GroupMember } from "./rules.js";
 
 /** A rule as the plan sees it: what analysis needs, plus its name and filters. */
 export interface PlanRule extends AnalyzedRule {
@@ -54,6 +54,10 @@ export function buildConsolidationPlan(
   groupNames: readonly string[],
   /** The account's other Gmail filters (unmanaged, Sifter's own), which the plan leaves alone but counts. */
   otherFilters = 0,
+  options: {
+    /** The longest member list (as stored, see groupMembersLength) the rule store can hold for one group. */
+    maxGroupMembersLength?: number;
+  } = {},
 ): ConsolidationPlan {
   const byId = new Map(rules.map((r) => [r.id, r]));
   const taken = new Set(groupNames.map((n) => n.toLowerCase()));
@@ -91,6 +95,8 @@ export function buildConsolidationPlan(
         const count = groupFilterCount(group);
         // A merge must leave fewer filters, and a sender too long for one filter can't go in a group.
         if (count === undefined || count >= new Set(merged.flatMap((id) => byId.get(id)!.filterIds)).size) break;
+        // A merge the rule store couldn't record as one group isn't proposed.
+        if (options.maxGroupMembersLength !== undefined && groupMembersLength(members) > options.maxGroupMembersLength) break;
         taken.add(name.toLowerCase());
         items.push({ kind: "merge", remove: merged, related: [], approvable: true, group });
         break;

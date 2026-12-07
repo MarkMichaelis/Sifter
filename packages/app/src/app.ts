@@ -1,6 +1,6 @@
 import { type Actions, type AnalysisFinding, analyzeRules, buildConsolidationPlan, criteriaLength, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, type GroupMember, type SenderIdentity } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
-import { applyChange, filtersFor, sameMember } from "./apply.js";
+import { applyChange, checkGroupFits, filtersFor, groupMembers, mergeMembers, sameMember } from "./apply.js";
 import { memberCriteria, normalMember } from "./members.js";
 import { undoChange } from "./undo.js";
 import type { ChangeStore } from "./changeStore.js";
@@ -78,6 +78,8 @@ export function createApp(deps: AppDependencies) {
     // A rule joining an existing group takes the group's actions, so the preview shows what will happen.
     const group = rule.group ? await deps.rules.getGroup(ctx.account, rule.group) : undefined;
     if (group) rule = { ...rule, actions: group.actions };
+    const joining = rule.group ? groupMembers(rule.criteria) : undefined;
+    if (rule.group && joining) checkGroupFits(deps.rules, group?.name ?? rule.group, mergeMembers(group?.members ?? [], joining));
     if (criteriaLength(rule.criteria) > DEFAULT_MAX_FILTER_CHARS) {
       throw new PlanError(`That filter is too long for Gmail (over ${DEFAULT_MAX_FILTER_CHARS} characters); split it or use a group.`);
     }
@@ -296,7 +298,9 @@ export function createApp(deps: AppDependencies) {
       const imported = rules.filter((r) => r.id.startsWith(IMPORT_PREFIX) && !r.group);
       const importedFilters = new Set(imported.flatMap((r) => r.filterIds));
       const others = filters.filter((f) => !importedFilters.has(f.id)).length;
-      const plan = buildConsolidationPlan(imported, findings, groups.map((g) => g.name), others);
+      const plan = buildConsolidationPlan(imported, findings, groups.map((g) => g.name), others, {
+        ...(deps.rules.maxGroupMembersLength === undefined ? {} : { maxGroupMembersLength: deps.rules.maxGroupMembersLength }),
+      });
       const named = new Set(plan.items.flatMap((i) => [...i.remove, ...i.related]));
       const created = now();
       return deps.importPlans.createIfAbsent({

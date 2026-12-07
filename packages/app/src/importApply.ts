@@ -1,5 +1,5 @@
 import type { MailProvider } from "@sifter/gmail";
-import { rebuildGroup, sameActions, sameMember } from "./apply.js";
+import { groupFits, rebuildGroup, sameActions, sameMember } from "./apply.js";
 import { removeRule } from "./remove.js";
 import type { ImportPlan, ImportPlanStore, ImportProgress } from "./importPlanStore.js";
 import type { RuleStore, StoredGroup } from "./ruleStore.js";
@@ -60,6 +60,11 @@ export async function applyImportPlan(deps: ImportApplyDependencies, ctx: Caller
     const why = await staleReason(deps, ctx, plan, number, inGmail);
     if (why) {
       await update({ skipped: [...plan.progress!.skipped, { number, reason: why }] });
+      continue;
+    }
+    if (item.group && !plan.progress!.groupsCreated.includes(number) && plan.progress!.groupStarted !== number && !groupFits(deps.rules, item.group.members)) {
+      // Checked before any filter is made (a merge already started goes on), so the group's record can always be saved.
+      await update({ skipped: [...plan.progress!.skipped, { number, reason: `The group "${item.group.name}" has too many senders for one group in the rule spreadsheet.` }] });
       continue;
     }
     if (item.group && !plan.progress!.groupsCreated.includes(number)) {
