@@ -1,4 +1,4 @@
-import { type Actions, criteriaLength, filtersToJson, filtersToXml, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, type GroupMember, type SenderIdentity } from "@sifter/core";
+import { type Actions, criteriaLength, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, type GroupMember, type SenderIdentity } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
 import { applyChange, filtersFor, sameMember } from "./apply.js";
 import { memberCriteria, normalMember } from "./members.js";
@@ -183,6 +183,56 @@ export function createApp(deps: AppDependencies) {
       const json = await deps.backups.save(ctx.account, `${name}.json`, "application/json", filtersToJson(filters, exportedAt));
       const xml = await deps.backups.save(ctx.account, `${name}.xml`, "application/xml", filtersToXml(filters, exportedAt));
       return { filters: filters.length, forwarding: filters.filter((f) => f.forward).length, fileIds: [json, xml] };
+    },
+
+    /**
+     * Takes over the mailbox's existing filters as rules (spec: Importing and
+     * consolidating existing filters, step 2), after backupFilters. Each
+     * filter Sifter doesn't already manage becomes a rule that matches and
+     * does the same and owns that filter (deleting the rule removes it); one
+     * Sifter can't manage is recorded as unmanaged, with why, and left alone.
+     * Touches no filter, and importing again changes nothing.
+     */
+    async importFilters(ctx: CallerContext): Promise<{ imported: string[]; alreadyManaged: number; unmanaged: Array<{ filterId: string; reason: string }> }> {
+      const [filters, rules, groups, unmanaged] = await Promise.all([
+        deps.mail.listFilters(),
+        deps.rules.listRules(ctx.account),
+        deps.rules.listGroups(ctx.account),
+        deps.rules.listUnmanaged(ctx.account),
+      ]);
+      const managed = new Set([
+        ...rules.flatMap((r) => r.filterIds),
+        ...groups.flatMap((g) => [...g.filterIds, ...g.staleFilterIds]),
+        ...unmanaged.map((u) => u.filterId),
+      ]);
+      const result = { imported: [] as string[], alreadyManaged: 0, unmanaged: [] as Array<{ filterId: string; reason: string }> };
+      for (const filter of filters) {
+        if (managed.has(filter.id)) {
+          result.alreadyManaged++;
+          continue;
+        }
+        const taken = importFilter(filter);
+        if ("reason" in taken) {
+          await deps.rules.putUnmanaged(ctx.account, { filterId: filter.id, reason: taken.reason, filter });
+          result.unmanaged.push({ filterId: filter.id, reason: taken.reason });
+          continue;
+        }
+        const id = `import-${filter.id}`;
+        const rule: StoredRule = { id, ...taken.rule, enforcement: "gmail", filterIds: [filter.id], adoptedFilterIds: [], changeId: id };
+        await deps.rules.putRule(ctx.account, rule);
+        await deps.rules.logChange(ctx.account, {
+          time: now(),
+          changeId: id,
+          action: "created",
+          ruleId: id,
+          name: rule.name,
+          criteria: rule.criteria,
+          actions: rule.actions,
+          filterIds: [filter.id],
+        });
+        result.imported.push(filter.id);
+      }
+      return result;
     },
 
     /** Applies a change at the version the caller saw; see applyChange. */
