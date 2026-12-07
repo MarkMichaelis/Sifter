@@ -291,12 +291,16 @@ describe("planRule", () => {
     await expect(plan("@example", "d")).rejects.toThrow(PlanError);
     await expect(plan("me", "e")).rejects.toThrow(PlanError);
     // A public suffix or a sending platform is never matched whole, signed or not.
-    for (const [domain, signer] of [["co.uk", "co.uk"], ["sendgrid.net", "sendgrid.net"], ["amazonses.com", "amazonses.com"]]) {
+    for (const [domain, signer] of [
+      ["co.uk", "co.uk"], ["sendgrid.net", "sendgrid.net"], ["amazonses.com", "amazonses.com"],
+      // On the Public Suffix List only (a wildcard rule among them), and on the hand-kept list only.
+      ["myshopify.com", "myshopify.com"], ["k12.ca.us", "k12.ca.us"], ["foo.kawasaki.jp", "foo.kawasaki.jp"], ["amazonaws.com", "amazonaws.com"],
+    ]) {
       const msg = mail.addMessage({ headers: { From: `x@${domain}`, "Authentication-Results": `mx.example.com; dkim=pass header.d=${signer}` } });
       await expect(
         app.planRule(ctx, { name: "S", criteria: { from: [`@${domain}`] }, actions: { skipInbox: true } }, { changeId: `s-${domain}`, messageId: msg, processInbox: false }),
         domain,
-      ).rejects.toThrow(PlanError);
+      ).rejects.toThrow(/shared by many/);
     }
     // Any address header counts as a sender, not only the usual ones.
     await expect(
@@ -625,8 +629,10 @@ describe("rule validation without false refusals", () => {
     for (const domain of ["@myshopify.com", "@s3.amazonaws.com", "@ltd.co.im", "@k12.ca.us"]) {
       expect(rule({ from: [domain] }), domain).toThrow(/shared by many/);
     }
-    // A name under a public suffix is someone's own domain: it needs DKIM evidence, as any domain does.
+    // A name under a public suffix is someone's own domain: it needs DKIM evidence, as any domain does,
+    // and so does an exception to a wildcard rule.
     expect(rule({ from: ["@shop.myshopify.com"] })).toThrow(/DKIM/);
+    expect(rule({ from: ["@city.kawasaki.jp"] })).toThrow(/DKIM/);
   });
 });
 
