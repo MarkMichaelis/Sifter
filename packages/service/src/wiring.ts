@@ -1,12 +1,12 @@
 import { createVertexAiClient, type AiClient } from "@sifter/ai";
-import { createApp, type BackupStore, type CallerContext, type ChangeStore, type RuleStore } from "@sifter/app";
+import { createApp, type BackupStore, type CallerContext, type ChangeStore, type ImportPlanStore, type RuleStore } from "@sifter/app";
 import { DelegatedTokenSource, GmailProvider, RuntimeTokenSource, type MailProvider } from "@sifter/gmail";
 import { createRuleSpreadsheet, DriveBackupStore, SheetsRuleStore } from "@sifter/sheets";
 import { createCommandHandler } from "./commandIntake.js";
 import { ownerFor, type SifterConfig } from "./config.js";
 import { runDailyJob } from "./dailyJob.js";
 import { respondToCommand } from "./emailAdapter.js";
-import { FirestoreAccountSettingsStore, FirestoreChangeStore, FirestoreProcessingStateStore } from "./firestoreStore.js";
+import { FirestoreAccountSettingsStore, FirestoreChangeStore, FirestoreImportPlanStore, FirestoreProcessingStateStore } from "./firestoreStore.js";
 import { createMessageHandler } from "./messageHandler.js";
 import { NotificationProcessor, type ProcessingStateStore } from "./notifications.js";
 import { log, type ServiceHandlers } from "./server.js";
@@ -35,6 +35,7 @@ export interface WiringDependencies {
   changes: ChangeStore;
   rules: RuleStore;
   backups?: BackupStore;
+  importPlans?: ImportPlanStore;
   processing: ProcessingStateStore;
   /** Makes an account ready before its mail is handled (its rules Sheet exists). */
   prepareAccount?(account: string): Promise<void>;
@@ -67,7 +68,7 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
   function appFor(account: string) {
     const key = account.toLowerCase();
     let app = apps.get(key);
-    if (!app) apps.set(key, (app = createApp({ mail: mailFor(key), changes: deps.changes, rules: deps.rules, ...(deps.backups ? { backups: deps.backups } : {}), now })));
+    if (!app) apps.set(key, (app = createApp({ mail: mailFor(key), changes: deps.changes, rules: deps.rules, ...(deps.backups ? { backups: deps.backups } : {}), ...(deps.importPlans ? { importPlans: deps.importPlans } : {}), now })));
     return app;
   }
   function ctxFor(account: string): CallerContext {
@@ -176,6 +177,7 @@ export function productionDependencies(config: SifterConfig, options: { fetch?: 
       timeoutMs: AI_TIMEOUT_MS,
     }),
     changes: new FirestoreChangeStore(firestore),
+    importPlans: new FirestoreImportPlanStore(firestore),
     rules: new SheetsRuleStore({ tokens, fetch: fetchFn, spreadsheetFor: sheets.spreadsheetFor }),
     backups: new DriveBackupStore({ tokens, fetch: fetchFn }),
     processing: new FirestoreProcessingStateStore(firestore),

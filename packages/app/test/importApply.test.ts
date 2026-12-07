@@ -76,7 +76,10 @@ describe("applying an approved import plan", () => {
     await t.rules.putRule(ctx.account, { ...rule!, actions: { skipInbox: true, markRead: true } });
     await t.rules.putGroup(ctx.account, { name: "imported: LABEL News", actions: { star: true }, members: [], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] });
     const result = await t.app.applyImport(ctx, "imp-1");
-    expect(result).toMatchObject({ status: "applied", progress: { applied: [], skipped: [{ number: 1, reason: expect.stringMatching(/changed/) }, { number: 2, reason: expect.stringMatching(/group/) }] } });
+    expect(result).toMatchObject({ status: "applied", progress: { applied: [], skipped: [{ number: 1, reason: expect.stringMatching(/changed/), ruleId: `import-${dup}` }, { number: 2, reason: expect.stringMatching(/group/) }] } });
+    // A reason never quotes a name, so recording skips can't outgrow the stored plan; the rule's ID says which rule.
+    const named = Object.values(result.ruleNames).concat(result.plan.items.flatMap((i) => (i.group ? [i.group.name] : [])));
+    for (const { reason } of result.progress!.skipped) for (const name of named) expect(reason).not.toContain(name);
     expect(t.mail.existingFilters.has(dup)).toBe(true);
     expect(t.mail.existingFilters.has(m1)).toBe(true);
   });
@@ -113,7 +116,7 @@ describe("applying an approved import plan", () => {
     const { keep, dup } = await planned(t);
     t.mail.existingFilters.delete(keep);
     const result = await t.app.applyImport(ctx, "imp-1", [1]);
-    expect(result).toMatchObject({ progress: { applied: [], skipped: [{ number: 1, reason: expect.stringMatching(/Gmail/) }] } });
+    expect(result).toMatchObject({ progress: { applied: [], skipped: [{ number: 1, reason: expect.stringMatching(/Gmail/), ruleId: `import-${keep}` }] } });
     expect(t.mail.existingFilters.has(dup)).toBe(true);
   });
 

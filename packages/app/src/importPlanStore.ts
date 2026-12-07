@@ -52,8 +52,8 @@ export interface ImportProgress {
   selected: number[];
   /** Items finished. */
   applied: number[];
-  /** Items left alone, with why. */
-  skipped: Array<{ number: number; reason: string }>;
+  /** Items left alone, with why, and the rule it is about where one is; a reason never quotes a name, so it stays short. */
+  skipped: Array<{ number: number; reason: string; ruleId?: string }>;
   /** Rules already removed, by item, so a retry doesn't take their absence for a change. */
   removedRules: string[];
   /** Merge items whose group is already recorded. */
@@ -66,10 +66,14 @@ export interface ImportProgress {
   removing?: string;
 }
 
-/** Import plans, per account. Firestore in production (#39). */
+/** Import plans, per account. Firestore in production (decision 61). */
 export interface ImportPlanStore {
   get(account: string, id: string): Promise<ImportPlan | undefined>;
-  /** The account's newest plan that is still pending and not expired at `now`. */
+  /**
+   * The account's newest plan, if it is still pending and not expired at
+   * `now`. An older pending plan is not looked for: planning returns a pending
+   * plan rather than making another, so a newer plan replaced it.
+   */
   getPending(account: string, now: number): Promise<ImportPlan | undefined>;
   /** Stores the plan unless one with its ID exists; returns whichever is stored. */
   createIfAbsent(plan: ImportPlan): Promise<ImportPlan>;
@@ -86,10 +90,10 @@ export class InMemoryImportPlanStore implements ImportPlanStore {
   }
 
   async getPending(account: string, now: number): Promise<ImportPlan | undefined> {
-    const pending = [...this.plans.values()]
-      .filter((p) => p.account.toLowerCase() === account.toLowerCase() && p.status === "pending" && p.expiresAt > now)
-      .sort((a, b) => b.createdAt - a.createdAt);
-    return pending[0] && structuredClone(pending[0]);
+    const newest = [...this.plans.values()]
+      .filter((p) => p.account.toLowerCase() === account.toLowerCase())
+      .sort((a, b) => b.createdAt - a.createdAt)[0];
+    return newest && newest.status === "pending" && newest.expiresAt > now ? structuredClone(newest) : undefined;
   }
 
   async createIfAbsent(plan: ImportPlan): Promise<ImportPlan> {
