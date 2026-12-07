@@ -8,13 +8,38 @@ import { PlanError, RuleInput, type CallerContext } from "./types.js";
 
 /** Headers that name a sender; matching one of them is matching a sender, not content. */
 const SENDER_HEADERS = new Set(["from", "sender", "reply-to", "return-path", "x-original-from", "x-original-sender"]);
+/** Headers that every message to you carries, or that the mail system adds: never a content term. */
+const NOT_CONTENT_HEADERS = new Set([
+  ...SENDER_HEADERS,
+  "to",
+  "cc",
+  "bcc",
+  "delivered-to",
+  "x-original-to",
+  "received",
+  "date",
+  "message-id",
+  "mime-version",
+  "content-type",
+  "authentication-results",
+]);
+
+const ADDRESS = /^[A-Za-z0-9.!#$%&+/=?^_`|~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+const DOMAIN = /^@?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+const LIST_ID = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+$/;
 
 /**
  * Gmail search operators. In free text they would change what the filter
- * matches rather than add words to it, so they are refused there.
+ * matches rather than add words to it, so they are refused there: a known
+ * operator with or without spaces before its colon, and any word directly
+ * followed by a colon and a value. Quoted phrases are left alone.
  */
-const OPERATOR =
-  /(?:^|[\s("'{-])(?:from|to|cc|bcc|subject|list|label|deliveredto|has|is|in|category|filename|larger|smaller|size|after|before|older|newer|older_than|newer_than|rfc822msgid|around)\s*:/i;
+const KNOWN_OPERATOR =
+  /(?:^|[^A-Za-z])(?:from|to|cc|bcc|subject|list|label|deliveredto|has|is|in|category|filename|larger|smaller|size|after|before|older|newer|older_than|newer_than|rfc822msgid|around|header|replyto|header_name)\s*:/i;
+const ANY_OPERATOR = /[A-Za-z_]:\S/;
+/** A word negated outside a quoted phrase: that is what doesNotHave is for. */
+const NEGATED = /(?:^|[\s(])-/;
+const CONTROL = /[\p{Cc}\p{Zl}\p{Zp}\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/u;
 
 /**
  * Checks a rule against the schema and the sender invariants the schema
@@ -28,9 +53,19 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
   const { criteria } = rule;
 
   for (const field of ["subjectWords", "hasWords", "doesNotHave"] as const) {
-    if (criteria[field] && OPERATOR.test(criteria[field])) {
+    const text = criteria[field];
+    if (!text) continue;
+    if (CONTROL.test(text)) throw new PlanError(`The ${field} words must be on one line, without control characters.`);
+    const unquoted = text.replace(/"[^"]*"/g, " ");
+    if (KNOWN_OPERATOR.test(unquoted) || ANY_OPERATOR.test(unquoted)) {
       throw new PlanError(`The ${field} words can't contain a Gmail search operator such as "from:"; use the rule's own fields instead.`);
     }
+    if (field !== "doesNotHave" && NEGATED.test(unquoted)) {
+      throw new PlanError(`The ${field} words can't exclude words; use "doesn't have" for that.`);
+    }
+  }
+  for (const id of criteria.listId ?? []) {
+    if (!LIST_ID.test(id)) throw new PlanError(`"${id}" isn't a mailing-list ID.`);
   }
 
   const owners = new Set(ctx.ownerAddresses.map(canonicalAddress));
@@ -40,6 +75,9 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
 
   const senderHeader = criteria.header && SENDER_HEADERS.has(criteria.header.name.toLowerCase()) ? criteria.header : undefined;
   const from = [...(criteria.from ?? []), ...(senderHeader ? [senderHeader.value] : [])];
+  for (const entry of from) {
+    if (!ADDRESS.test(entry) && !DOMAIN.test(entry)) throw new PlanError(`"${entry}" isn't a plain sender address or domain.`);
+  }
   const narrowedByContent = hasContentTerm(criteria);
 
   const ownAddress = from.some((f) => isAddress(f) && owners.has(canonicalAddress(f)));
@@ -51,13 +89,10 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
   }
 
   for (const domain of from.filter((f) => !isAddress(f)).map((f) => f.replace(/^@/, "").toLowerCase())) {
-    if (!domain.includes(".") || domain.startsWith(".") || domain.endsWith(".")) {
-      throw new PlanError(`"${domain}" isn't a sender address or domain a rule can match.`);
-    }
-    if (ownerDomains.has(domain)) continue; // Already narrowed by content, above.
     if (isSharedDomain(domain)) {
       throw new PlanError(`${domain} is shared by many unrelated senders, so a rule can't match all of it.`);
     }
+    if (ownerDomains.has(domain)) continue; // Already narrowed by content, above.
     if (!coveredBy(domain, evidence)) {
       throw new PlanError(
         `Matching everything from ${domain} needs a message DKIM-signed by ${domain} as evidence; reply to one of its messages, or match the exact address.`,
@@ -92,10 +127,10 @@ function isAddress(entry: string): boolean {
  */
 function coveredBy(domain: string, evidence: SenderIdentity | undefined): boolean {
   if (!evidence) return false;
-  return evidence.signingDomains.some((d) => domain === d || domain.endsWith(`.${d}`));
+  return evidence.signingDomains.some((d) => d.includes(".") && (domain === d || domain.endsWith(`.${d}`)));
 }
 
 function hasContentTerm(criteria: Criteria): boolean {
-  const contentHeader = !!criteria.header && !SENDER_HEADERS.has(criteria.header.name.toLowerCase());
+  const contentHeader = !!criteria.header && !NOT_CONTENT_HEADERS.has(criteria.header.name.toLowerCase());
   return !!(criteria.listId || criteria.subjectWords || criteria.hasWords || contentHeader);
 }

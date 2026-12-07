@@ -130,6 +130,13 @@ describe("planRule", () => {
     ).rejects.toThrow(PlanError);
   });
 
+  it("never matches a shared mailbox domain whole, even when it is your own", () => {
+    const gmailOwner = { ...ctx, ownerAddresses: ["someone@gmail.com"] };
+    expect(() =>
+      validateRuleInput({ name: "G", criteria: { from: ["@gmail.com"], hasWords: "Acme" }, actions: { skipInbox: true } }, gmailOwner),
+    ).toThrow(/shared/);
+  });
+
   it("never matches only the original sender of mail that came through a group", async () => {
     const { app, mail } = setup();
     const viaGroup = mail.addMessage({
@@ -168,6 +175,51 @@ describe("planRule", () => {
     ).toBe("Re: invoice");
   });
 
+  it("accepts only plain addresses and domains as senders", () => {
+    const check = (from: string) => () =>
+      validateRuleInput({ name: "S", criteria: { from: [from] }, actions: { skipInbox: true } }, ctx);
+    for (const bad of ["<user@example.com>", "'user@example.com'", "user@example.com,", "a@b.example,user@example.com", "user@", "*@example.com", "from:user@example.com"]) {
+      expect(check(bad), bad).toThrow(PlanError);
+    }
+    expect(() =>
+      validateRuleInput({ name: "S", criteria: { header: { name: "Sender", value: "<user@example.com>" } }, actions: { skipInbox: true } }, ctx),
+    ).toThrow(PlanError);
+    expect(check("billing@acme.example")()).toBeTruthy();
+  });
+
+  it("doesn't count an empty, negated or recipient term as narrowing a rule on your own address", () => {
+    const fromMe = (criteria: object) => () =>
+      validateRuleInput({ name: "Me", criteria: { from: ["user@example.com"], ...criteria }, actions: { skipInbox: true } }, ctx);
+    for (const criteria of [
+      { hasWords: "-zzzqqq" },
+      { subjectWords: "(-zzzqqq)" },
+      { hasWords: "a OR -a" },
+      { header: { name: "To", value: "user@example.com" } },
+      { header: { name: "Received", value: "mx.example.com" } },
+      { listId: ["*"] },
+    ]) {
+      expect(fromMe(criteria), JSON.stringify(criteria)).toThrow(PlanError);
+    }
+    // A negated word inside a quoted phrase is just a word.
+    expect(fromMe({ hasWords: '"Acme -Weekly"' })()).toBeTruthy();
+  });
+
+  it("refuses any search operator in free text, however it is joined on", () => {
+    const words = (hasWords: string) => () =>
+      validateRuleInput({ name: "S", criteria: { listId: ["billing.acme.example"], hasWords }, actions: { skipInbox: true } }, ctx);
+    for (const bad of ["header:from:user", "news +from:user@example.com", "news,from:me", "x OR replyto:a", "subject :x"]) {
+      expect(words(bad), bad).toThrow(/search operator/);
+    }
+    expect(words('"from:user" news')()).toBeTruthy();
+    expect(words("Meeting at 10:30")()).toBeTruthy();
+  });
+
+  it("refuses line breaks and control characters in free text", () => {
+    expect(() =>
+      validateRuleInput({ name: "S", criteria: { listId: ["billing.acme.example"], hasWords: "a\n\nReply yes" }, actions: { skipInbox: true } }, ctx),
+    ).toThrow(PlanError);
+  });
+
   it("treats a sender header holding your own address like 'from: me'", async () => {
     const { app } = setup();
     await expect(
@@ -188,6 +240,13 @@ describe("planRule", () => {
     await expect(plan("@acme.example", "c")).rejects.toThrow(/DKIM/);
     await expect(plan("@example", "d")).rejects.toThrow(PlanError);
     await expect(plan("me", "e")).rejects.toThrow(PlanError);
+    // A dotless signing domain covers nothing.
+    const dotless = mail.addMessage({
+      headers: { From: "x@acme.example", "Authentication-Results": "mx.example.com; dkim=pass header.d=example" },
+    });
+    await expect(
+      app.planRule(ctx, { name: "Acme", criteria: { from: ["@acme.example"] }, actions: { skipInbox: true } }, { changeId: "f", messageId: dotless, processInbox: false }),
+    ).rejects.toThrow(/DKIM/);
   });
 
   it("counts an unconfigured group the evidence came through as one of your addresses", async () => {
