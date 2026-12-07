@@ -58,6 +58,20 @@ describe("apply", () => {
     expect(rule?.filterIds).toEqual([...t.mail.filters.keys()]);
     expect(rule?.adoptedFilterIds).toEqual([]);
     expect(applied.result).toMatchObject({ filterIds: rule?.filterIds, processed: 1 });
+    // One log row for the change, which a repeat doesn't add again.
+    await t.app.apply(ctx, "cmd-1", 1);
+    expect(await t.rules.readLog(ctx.account)).toEqual([
+      {
+        time: Date.UTC(2026, 11, 1),
+        changeId: "cmd-1",
+        action: "created",
+        ruleId: "cmd-1",
+        name: "Acme billing",
+        criteria: { listId: ["billing.acme.example"] },
+        actions: { addLabels: ["Receipts", "Acme"], skipInbox: true },
+        filterIds: rule?.filterIds,
+      },
+    ]);
   });
 
   it("leaves existing mail alone for new-mail-only rules", async () => {

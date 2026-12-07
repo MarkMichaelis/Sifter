@@ -3,7 +3,7 @@ import { splitGroup, type Actions, type Criteria, type GroupMember } from "@sift
 import type { MailProvider } from "@sifter/gmail";
 import { ChangeConflictError, type ChangeStore } from "./changeStore.js";
 import { getIfExists } from "./preview.js";
-import type { RuleStore, StoredGroup, StoredRule } from "./ruleStore.js";
+import type { LogEntry, RuleStore, StoredGroup, StoredRule } from "./ruleStore.js";
 import { ChangeBusyError, ChangeNotPendingError, PlanError, type ApplyResult, type CallerContext, type Change, type PlannedFilter } from "./types.js";
 
 /** At most this many inbox messages are processed when a rule is applied. */
@@ -122,6 +122,17 @@ async function enforce(
     adoptedFilterIds,
     changeId: change.id,
   });
+  const logEntry = (filterIds: string[]): LogEntry => ({
+    time: deps.now(),
+    changeId: change.id,
+    action: "created",
+    ruleId: change.id,
+    name: rule.name,
+    ...(rule.group ? { group: rule.group } : {}),
+    criteria: rule.criteria,
+    actions: rule.actions,
+    filterIds,
+  });
   const existingGroup = rule.group ? await deps.rules.getGroup(ctx.account, rule.group) : undefined;
   if (existingGroup && !sameActions(existingGroup.actions, rule.actions)) {
     throw new PlanError(`The group ${existingGroup.name} has changed since the preview. Send the command again for a new preview.`);
@@ -148,6 +159,7 @@ async function enforce(
       async commit() {
         await deps.rules.putGroup(ctx.account, rebuilt);
         await deps.rules.putRule(ctx.account, record([], []));
+        await deps.rules.logChange(ctx.account, logEntry(filterIds));
       },
       async afterCommit() {
         const left: string[] = [];
@@ -172,6 +184,7 @@ async function enforce(
         await deps.rules.putGroup(ctx.account, { name: rule.group, actions: rule.actions, members: [], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] });
       }
       await deps.rules.putRule(ctx.account, record(filterIds, adopted));
+      await deps.rules.logChange(ctx.account, logEntry(filterIds));
     },
     async afterCommit() {},
   };
