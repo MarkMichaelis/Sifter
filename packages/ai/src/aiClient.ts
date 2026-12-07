@@ -1,0 +1,36 @@
+import type { DeploymentContext } from "./context.js";
+import type { Interpretation, ProposedRule } from "./interpretation.js";
+
+/** A summary of the message the command replied to. Untrusted: someone else wrote it. */
+export interface RepliedToSummary {
+  from?: string;
+  sender?: string;
+  replyTo?: string;
+  to?: string;
+  listId?: string;
+  subject?: string;
+  /** What core's match selection suggests matching on, such as "list:news.example". */
+  suggestedMatch?: string;
+}
+
+export interface InterpretRequest {
+  /** The person's own words, with the quoted original removed. */
+  command: string;
+  repliedTo?: RepliedToSummary;
+  /** The pending rule a revise command changes. */
+  pendingRule?: ProposedRule;
+}
+
+export interface AiClient {
+  /**
+   * Turns a command into a validated interpretation. Throws AiOutputError when
+   * the answer can't be used (the caller asks the person to rephrase); other
+   * errors are the provider's and may be retried.
+   */
+  interpret(request: InterpretRequest, options?: { signal?: AbortSignal }): Promise<Interpretation>;
+}
+
+export interface AiClientOptions {
+  model: string;
+  context: DeploymentContext;
+}

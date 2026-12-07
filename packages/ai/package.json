@@ -1,0 +1,21 @@
+{
+  "name": "@sifter/ai",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
+    "@anthropic-ai/vertex-sdk": "^1.1.5",
+    "@google/genai": "^3.7.0",
+    "@sifter/core": "0.1.0",
+    "zod": "^4.6.7"
+  }
+}

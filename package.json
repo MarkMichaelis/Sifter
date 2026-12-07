@@ -6,8 +6,8 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "tsc -b packages/core packages/gmail packages/service",
-    "typecheck": "tsc -b packages/core packages/gmail packages/service --pretty",
+    "build": "tsc -b packages/core packages/gmail packages/ai packages/service",
+    "typecheck": "tsc -b packages/core packages/gmail packages/ai packages/service --pretty",
     "test": "vitest run",
     "test:watch": "vitest"
   },

