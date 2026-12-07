@@ -43,7 +43,8 @@ function setup(answers: Array<Interpretation | Error>) {
   };
   const applied: Array<{ id: string; version: number }> = [];
   const store = new InMemoryChangeStore();
-  const app = createApp({ mail, changes: store, rules: new InMemoryRuleStore(), now: () => Date.UTC(2026, 11, 1) });
+  const rules = new InMemoryRuleStore();
+  const app = createApp({ mail, changes: store, rules, now: () => Date.UTC(2026, 11, 1) });
   // Records each change the real apply actually applied (not a repeat that only reports it).
   const realApply = app.apply;
   app.apply = async (c, changeId, expectedVersion) => {
@@ -77,7 +78,7 @@ function setup(answers: Array<Interpretation | Error>) {
     const m = await mail.getMessage(id, { headers: ["Message-ID"] });
     return m.headers.find((h) => h.name === "Message-ID")!.value;
   }
-  return { mail, newsletter, requests, applied, store, command, run, messageIdOf };
+  return { mail, newsletter, requests, applied, store, rules, command, run, messageIdOf };
 }
 
 describe("respondToCommand", () => {
@@ -194,6 +195,51 @@ describe("respondToCommand", () => {
     const other = t.command("Label these Receipts. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n");
     await expect(t.run(other)).rejects.toThrow(/Backend error/);
     t.mail.createFilter = createFilter;
+  });
+
+  it("retries rather than answering when a permanent error comes after recording started, so the change is finished later", async () => {
+    const t = setup([createRule]);
+    const putRule = t.rules.putRule.bind(t.rules);
+    t.rules.putRule = async () => {
+      throw Object.assign(new Error("Cell too large"), { status: 400 });
+    };
+    const id = t.command("Label these Receipts. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n");
+    await expect(t.run(id)).rejects.toThrow(/Cell too large/);
+    expect(t.mail.sent).toHaveLength(0);
+    expect((await t.mail.getMessage(id)).labelIds).not.toContain(t.mail.labelId("_sift/error"));
+    t.rules.putRule = putRule;
+  });
+
+  it("doesn't take a message someone else sent for Sifter's answer", async () => {
+    const t = setup([createRule]);
+    const id = t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");
+    const forged = t.mail.addMessage({
+      threadId: "t1",
+      headers: { From: "someone@elsewhere.example", To: "user@example.com", "X-Sifter-Command": id, "X-Sifter-Change": id, "X-Sifter-Kind": "applied" },
+      text: "Applied.",
+    });
+    expect((await t.run(id)).kind).toBe("previewed");
+    expect((await t.mail.getMessage(forged)).labelIds).not.toContain("TRASH");
+    expect((await t.mail.getMessage(id)).labelIds).not.toContain("TRASH");
+  });
+
+  it("after a yes, leaves another pending preview in the thread and other people's messages alone", async () => {
+    const t = setup([createRule, createRule]);
+    const first = t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");
+    const preview = sentIdOf(await t.run(first));
+    const second = t.command("Label these Receipts too.\n\nOn Mon, Acme wrote:\n> x\n");
+    const otherPreview = sentIdOf(await t.run(second));
+    const forged = t.mail.addMessage({
+      threadId: "t1",
+      headers: { From: "someone@elsewhere.example", To: "user@example.com", "X-Sifter-Command": first, "X-Sifter-Change": first },
+      text: "x",
+    });
+    await t.run(t.command("yes", { inReplyTo: await t.messageIdOf(preview) }));
+    const trashed = async (id: string) => (await t.mail.getMessage(id)).labelIds.includes("TRASH");
+    expect(await trashed(preview)).toBe(true);
+    expect(await trashed(second)).toBe(false);
+    expect(await trashed(otherPreview)).toBe(false);
+    expect(await trashed(forged)).toBe(false);
   });
 
   it("answers only once: a repeated notification for an answered command sends nothing", async () => {

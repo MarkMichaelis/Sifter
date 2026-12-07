@@ -10,6 +10,10 @@ describe("the command filter", () => {
     });
   });
 
+  it("refuses an address with no @ rather than building a filter for the wrong address", () => {
+    expect(() => commandFilter({ addresses: ["not-an-address"] })).toThrow(/not-an-address/);
+  });
+
   it("is created once, however often setup runs", async () => {
     const mail = new FakeMailProvider("user@example.com");
     const first = await ensureCommandFilter(mail, { addresses: ["user@example.com"] });

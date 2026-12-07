@@ -9,8 +9,16 @@ import {
 import type { MailMessage, MailProvider } from "@sifter/gmail";
 import { AiOutputError, type AiClient, type RepliedToSummary } from "@sifter/ai";
 import { ChangeConflictError, ChangeNotPendingError, PlanError, type App, type CallerContext, type Change } from "@sifter/app";
-import { cleanUpAfterApply, ERROR_LABEL, SIFTER_KIND_HEADER } from "./cleanup.js";
-import { SIFTER_CHANGE_HEADER, SIFTER_COMMAND_HEADER, SIFTER_PREVIEW_HEADER, type Command, type OwnerConfig } from "./commandIntake.js";
+import { cleanUpAfterApply, ERROR_LABEL } from "./cleanup.js";
+import {
+  SIFTER_CHANGE_HEADER,
+  SIFTER_COMMAND_HEADER,
+  SIFTER_KIND_HEADER,
+  SIFTER_PREVIEW_HEADER,
+  sentByOwner,
+  type Command,
+  type OwnerConfig,
+} from "./commandIntake.js";
 
 export interface EmailAdapterDeps {
   mail: MailProvider;
@@ -33,7 +41,7 @@ const YES = /^(yes|yep|yeah|ok|okay|sure|apply( it)?|confirm(ed)?|go ahead|do it
  * says a standalone "confirm" in the owner's own words.
  */
 export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContext, command: Command): Promise<CommandOutcome> {
-  const answered = await alreadyAnswered(deps.mail, command);
+  const answered = await alreadyAnswered(deps.mail, deps.owner, command);
   if (answered) {
     await finishAnswered(deps, command, answered);
     return { kind: "already-answered" };
@@ -130,11 +138,12 @@ async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comma
     if (error instanceof ChangeNotPendingError || error instanceof ChangeConflictError) {
       return reply(deps, command, "not-pending", "That change can't be applied any more (it expired or changed). Send the command again for a new preview.", change.id);
     }
-    if (isPermanent(error)) {
+    // Only a change put back to pending is answered: one left applying must be finished by a retry (decision 26).
+    if (isPermanent(error) && (await deps.app.getChange(ctx, change.id))?.status === "pending") {
       // The command stays where it is, labelled, and the reply says why (spec: When something goes wrong).
       await deps.mail.applyActions([command.messageId], { addLabels: [ERROR_LABEL] });
       const reason = clean(error instanceof Error ? error.message : String(error), 300);
-      return reply(deps, command, "failed", `Sifter couldn't apply this, and changed nothing: ${reason}`, change.id);
+      return reply(deps, command, "failed", `Sifter couldn't apply this rule, so it isn't in place: ${reason}`, change.id);
     }
     throw error;
   }
@@ -146,10 +155,10 @@ async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comma
   return outcome;
 }
 
-/** Step 6: the command's thread already holds Sifter's reply to it. */
-async function alreadyAnswered(mail: MailProvider, command: Command): Promise<MailMessage | undefined> {
-  const thread = await mail.getThread(command.threadId, [SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_KIND_HEADER]);
-  return thread.find((m) => firstHeader(headersFromList(m.headers), SIFTER_COMMAND_HEADER)?.trim() === command.messageId);
+/** Step 6: the command's thread already holds Sifter's reply to it. Only one you sent counts, since anyone can add the header. */
+async function alreadyAnswered(mail: MailProvider, owner: OwnerConfig, command: Command): Promise<MailMessage | undefined> {
+  const thread = await mail.getThread(command.threadId, ["From", SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_KIND_HEADER]);
+  return thread.find((m) => sentByOwner(m, owner) && firstHeader(headersFromList(m.headers), SIFTER_COMMAND_HEADER)?.trim() === command.messageId);
 }
 
 /**

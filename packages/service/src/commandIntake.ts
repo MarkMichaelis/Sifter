@@ -28,6 +28,8 @@ export const SIFTER_COMMAND_HEADER = "X-Sifter-Command";
 export const SIFTER_CHANGE_HEADER = "X-Sifter-Change";
 /** On Sifter's preview replies only: the version of the change the preview shows. A "yes" applies only that version. */
 export const SIFTER_PREVIEW_HEADER = "X-Sifter-Preview";
+/** On every Sifter reply: what kind of answer it is, so a repeat knows what followed it. */
+export const SIFTER_KIND_HEADER = "X-Sifter-Kind";
 
 /**
  * Headers read from the replied-to message: everything sender identity and
