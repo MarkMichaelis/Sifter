@@ -606,6 +606,28 @@ describe("respondToCommand", () => {
     expect((await t.run(fresh("Take shop.example out of Newsletters. Confirm."))).kind).toBe("applied");
   });
 
+  it("counts another group however it is punctuated, so a confirmed removal from the wrong group previews", async () => {
+    const news = { kind: "address" as const, value: "news@shop.example" };
+    const texts = [
+      "Remove news@shop.example from Promos\u2014not news. Confirm.",
+      "Remove news@shop.example from Promos-\nnot news. Confirm.",
+      "Remove news@shop.example from \u201cPromos\u201d, I still want the news. Confirm.",
+      "Remove news@shop.example from 'Promos', I still want the news. Confirm.",
+      "Remove news@shop.example from Promos/Archive, keep the news. Confirm.",
+    ];
+    const t = setup([
+      ...texts.map(() => ({ intent: "remove_from_group" as const, group: "News", member: news })),
+      { intent: "remove_from_group", group: "Promos", member: news },
+    ]);
+    const group = (name: string) => ({ name, actions: { skipInbox: true }, members: [news], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] });
+    for (const name of ["News", "Archive", "Promos"]) await t.rules.putGroup(ctx.account, group(name));
+    const fresh = (text: string) => t.command(text, { headers: { "In-Reply-To": "", Subject: "Sifter" } });
+    for (const text of texts) expect((await t.run(fresh(text))).kind).toBe("previewed");
+    expect((await t.rules.getGroup(ctx.account, "News"))?.members).toEqual([news]);
+    // Curly quotes around the right group name are fine.
+    expect((await t.run(fresh("Remove news@shop.example from \u201cPromos\u201d. Confirm."))).kind).toBe("applied");
+  });
+
   it("answers anything but yes to a removal preview without asking the AI", async () => {
     const member = { kind: "address" as const, value: "billing@acme.example" };
     const t = setup([{ intent: "remove_from_group", group: "Auto-archive", member }]);

@@ -454,6 +454,7 @@ function foldText(text: string): string {
     .toLowerCase()
     .replace(/[\u2010-\u2015\u2212]/g, "-")
     .replace(/[\u2018\u2019\u02bc]/g, "'")
+    .replace(/[\u201c\u201d]/g, '"')
     .replace(/(\p{L})-\s+/gu, "$1-")
     .replace(/\s+/g, " ")
     .trim();
@@ -463,11 +464,13 @@ function foldText(text: string): string {
  * Every place the name appears in already folded text as words of its own, as
  * [start, end): bounded by a space, the text's ends, or ordinary punctuation. A
  * name glued to anything else ("auto_archive", "auto-archive" for "archive") isn't counted.
+ * `loose` counts any place not inside a longer word, for names that must not appear.
  */
-function placesOf(t: string, name: string): [number, number][] {
+function placesOf(t: string, name: string, loose = false): [number, number][] {
   const places: [number, number][] = [];
   if (!name) return places;
-  const edge = (c: string | undefined) => c === undefined || /[\s,.;:!?"()[\]<>]/.test(c);
+  // Loose, for other groups: anything but a letter or digit ends a word, so more is counted.
+  const edge = (c: string | undefined) => c === undefined || (loose ? !/[\p{L}\p{N}]/u.test(c) : /[\s,.;:!?"'`()[\]<>]/.test(c));
   for (let i = t.indexOf(name); i >= 0; i = t.indexOf(name, i + 1)) {
     if (edge(t[i - 1]) && edge(t[i + name.length])) places.push([i, i + name.length]);
   }
@@ -476,7 +479,7 @@ function placesOf(t: string, name: string): [number, number][] {
 
 /** A space-separated word without the brackets, quotes and punctuation around it, or a mailto: in front. */
 function bareWord(word: string): string {
-  return word.replace(/^[<(\["'`]+/, "").replace(/^mailto:/, "").replace(/[>)\]"'`,;:.!?]+$/, "");
+  return word.replace(/^[<(\["'`\u201c\u201d\u2018\u2019]+/, "").replace(/^mailto:/, "").replace(/[>)\]"'`\u201c\u201d\u2018\u2019,;:.!?]+$/, "");
 }
 
 /** The text with every word that passes the test blanked to spaces of the same length, so places still line up. */
@@ -508,7 +511,7 @@ function onlyGroupNamed(text: string, chosen: string, groups: string[], member: 
   // Where other groups count: everywhere but the sender's own word.
   const forms = senderForms(member);
   const rest = blankWords(t, (w) => forms.includes(w));
-  return folded.filter((g) => g !== name).every((g) => placesOf(rest, g).every(([s, e]) => mine.some(([ms, me]) => ms <= s && e <= me)));
+  return folded.filter((g) => g !== name).every((g) => placesOf(rest, g, true).every(([s, e]) => mine.some(([ms, me]) => ms <= s && e <= me)));
 }
 
 /**
