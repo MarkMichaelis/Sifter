@@ -761,11 +761,33 @@ describe("respondToCommand", () => {
     expect(t.requests[0]?.repliedTo?.listId).toBeUndefined();
   });
 
-  it("doesn't pass Sifter's own reply to the AI as the email the command is about", async () => {
+  it("interprets an answer to Sifter's question with the original command and the email it was about, never Sifter's own reply", async () => {
     const t = setup([{ intent: "unclear", question: "Which label?" }, createRule]);
     const asked = await t.run(t.command("Label these.\n\nOn Mon, Acme wrote:\n> x\n"));
-    await t.run(t.command("Receipts", { inReplyTo: await t.messageIdOf(sentIdOf(asked)) }));
-    expect(t.requests[1]?.repliedTo).toBeUndefined();
+    const answerId = t.command("Receipts", { inReplyTo: await t.messageIdOf(sentIdOf(asked)) });
+    const outcome = await t.run(answerId);
+    expect(outcome.kind).toBe("previewed");
+    expect(t.requests[1]).toMatchObject({ command: "Receipts", earlier: { command: "Label these.", question: "Which label?" } });
+    expect(t.requests[1]?.repliedTo).toMatchObject({ listId: "billing.acme.example", from: expect.stringMatching(/acme/i) });
+    // The newsletter is the change's evidence, as it would have been for the original command.
+    expect((await t.app.getChange(ctx, answerId))?.evidenceMessageId).toBe(t.newsletter);
+  });
+
+  it("keeps the original command through a second question", async () => {
+    const t = setup([{ intent: "unclear", question: "Which label?" }, { intent: "unclear", question: "Archive them too?" }, createRule]);
+    const first = await t.run(t.command("Label these.\n\nOn Mon, Acme wrote:\n> x\n"));
+    const second = await t.run(t.command("Receipts", { inReplyTo: await t.messageIdOf(sentIdOf(first)) }));
+    expect(second.kind).toBe("asked");
+    await t.run(t.command("Yes", { inReplyTo: await t.messageIdOf(sentIdOf(second)) }));
+    expect(t.requests[2]).toMatchObject({ command: "Yes", earlier: { command: "Label these.", question: "Archive them too?" } });
+    expect(t.requests[2]?.repliedTo?.listId).toBe("billing.acme.example");
+  });
+
+  it("previews an answer to a question even when it says confirm", async () => {
+    const t = setup([{ intent: "unclear", question: "Which label?" }, createRule]);
+    const asked = await t.run(t.command("Label these.\n\nOn Mon, Acme wrote:\n> x\n"));
+    expect((await t.run(t.command("Receipts. Confirm", { inReplyTo: await t.messageIdOf(sentIdOf(asked)) }))).kind).toBe("previewed");
+    expect(t.applied).toEqual([]);
   });
 
   it("addresses replies to the command address and puts them in the inbox unread, so answering one reaches Sifter", async () => {
