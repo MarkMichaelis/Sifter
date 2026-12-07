@@ -75,8 +75,17 @@ const NEGATED = /(?:^|[^\p{L}\p{N}])-(?=[^\s-])|\bNOT\b/u;
 /** A real word: two letters or digits in a row. */
 const WORD = /[\p{L}\p{N}]{2}/u;
 /** Characters a reader can't see, which Gmail may drop when it indexes words. */
-const IGNORABLE = /\p{Default_Ignorable_Code_Point}/gu;
-const CONTROL = /[\p{Cc}\p{Zl}\p{Zp}\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\ufeff]/u;
+const IGNORABLE = /[\p{Default_Ignorable_Code_Point}\p{Cf}]/gu;
+/** Hangul fillers look like letters but show as blanks, and a soft hyphen hides inside a word: neither has a use in a rule. */
+const CONTROL = /[\p{Cc}\p{Zl}\p{Zp}\u00ad\u115f\u1160\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u3164\ufeff\uffa0]/u;
+/**
+ * An invisible character (other than a variation selector, which emoji
+ * use) touching a Latin letter or digit: Gmail may drop it or split the word
+ * there, and two such characters read differently could hide an OR or your
+ * own address. Joiners between letters of other scripts, and in emoji, are
+ * left alone.
+ */
+const INVISIBLE_BY_LATIN = /[A-Za-z0-9](?![\ufe00-\ufe0f\u{e0100}-\u{e01ef}])[\p{Default_Ignorable_Code_Point}\p{Cf}]|(?![\ufe00-\ufe0f\u{e0100}-\u{e01ef}])[\p{Default_Ignorable_Code_Point}\p{Cf}][A-Za-z0-9]/u;
 const OPERATOR_HINT = 'put a phrase with a colon in double quotes, or use the rule\'s own fields';
 /** Quoted phrases, kept as an empty `""` so what surrounds them (a minus, a colon) is still seen. */
 const blankQuotes = (text: string) => text.replace(/"[^"]*"/g, '""');
@@ -106,7 +115,7 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
   for (const field of ["subjectWords", "hasWords", "doesNotHave"] as const) {
     const text = criteria[field];
     if (!text) continue;
-    if (CONTROL.test(text)) throw new PlanError(`The ${field} words must be on one line, without control characters.`);
+    if (CONTROL.test(text) || INVISIBLE_BY_LATIN.test(text)) throw new PlanError(`The ${field} words must be on one line, without control or invisible characters.`);
     // Checked as written and as Gmail might fold it, so a look-alike or invisible character can't hide an operator or your address.
     const folded = foldings(text);
     const unquoted = folded.map(blankQuotes);
@@ -335,13 +344,15 @@ function everyAlternativeHasWord(text: string, own: Owned): boolean {
 
 /**
  * The text as Gmail might read it: compatibility forms folded (fullwidth
- * letters and operators to plain ones), and invisible characters dropped,
- * or read as a space where one stands between words (a Hangul filler, say).
+ * letters and operators to plain ones), invisible characters dropped or
+ * read as a space, and accents and other marks dropped.
  * A check that must hold holds for each.
  */
 function foldings(text: string): string[] {
   const folded = text.normalize("NFKC");
-  return [...new Set([text, folded.replace(IGNORABLE, ""), folded.replace(IGNORABLE, " ")])];
+  // Without accents and other marks too (Gmail's search may ignore them), and the dotless i as an i.
+  const unmarked = text.normalize("NFKD").replace(/\p{M}/gu, "").replace(/\u0131/g, "i").normalize("NFKC").replace(IGNORABLE, "");
+  return [...new Set([text, folded.replace(IGNORABLE, ""), folded.replace(IGNORABLE, " "), unmarked])];
 }
 
 /** everyAlternativeHasWord for one folding; `AROUND`, Gmail's proximity operator, counts as not. */

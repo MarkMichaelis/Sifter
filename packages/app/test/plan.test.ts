@@ -521,11 +521,36 @@ describe("rule validation without false refusals", () => {
     ]) {
       expect(rule({ from: ["family@example.com"], hasWords }, groupCtx), JSON.stringify(hasWords)).toThrow(PlanError);
     }
+    // Mixed invisible characters, marks and other format characters can't hide an OR or your address either.
+    for (const hasWords of [
+      "acme\u3164OR\u3164fam\u00adily",
+      "acme\u3164OR\u3164fam\u200dily",
+      "acme\u200cOR\u200cfam\u200dily",
+      "fam\u0336ily",
+      "acme OR f\u00e1mily",
+      "FAM\u0130LY",
+      "fam\u0131ly",
+      "fam\ufff9ily",
+      "acme\u1160OR\u1160family",
+      "fam\u{e0061}ily",
+    ]) {
+      expect(rule({ from: ["family@example.com"], hasWords }, groupCtx), JSON.stringify(hasWords)).toThrow(PlanError);
+      expect(rule({ from: ["family@example.com"], subjectWords: hasWords }, groupCtx), `subject ${JSON.stringify(hasWords)}`).toThrow(PlanError);
+    }
+    for (const hasWords of ["fam\ufff9ily@example.com", "family@exam\u0336ple.com"]) {
+      expect(rule({ listId: ["news.acme.example"], hasWords }, groupCtx), JSON.stringify(hasWords)).toThrow(PlanError);
+    }
+    // Folding applies to negation, file names, header values and the newsletter-header word too.
+    expect(rule({ listId: ["news.acme.example"], hasWords: "sale \uff0dspam" })).toThrow(/exclude/);
+    expect(rule({ listId: ["news.acme.example"], hasWords: "sale \uff2e\uff2f\uff34 spam" })).toThrow(/exclude/);
+    expect(rule({ listId: ["news.acme.example"], filename: "a\uff0cb" })).toThrow(/comma/);
+    expect(rule({ from: ["family@example.com"], header: { name: "X-Campaign", value: "\uff46\uff41\uff4d\uff49\uff4c\uff59" } }, groupCtx)).toThrow(/your own address/);
+    expect(rule({ from: ["family@example.com"], doesNotHave: "\uff46\uff52\uff4f\uff4d\uff1aboss", hasWords: "acme" }, groupCtx)).toThrow(/search operator/);
     // Fullwidth operators and your own address in fullwidth are refused like the plain ones.
     expect(rule({ listId: ["news.acme.example"], hasWords: "\uff46\uff52\uff4f\uff4d\uff1aboss" })).toThrow(/search operator/);
     expect(rule({ listId: ["news.acme.example"], hasWords: "\uff55\uff53\uff45\uff52@example.com" })).toThrow(/your own address/);
     // Ordinary text in other scripts, and joined emoji, still narrow.
-    for (const hasWords of ["\u65b0\u7740\u60c5\u5831", "Family \u{1F468}\u200D\u{1F469} news", "caf\u00e9 deals"]) {
+    for (const hasWords of ["\u65b0\u7740\u60c5\u5831", "Family \u{1F468}\u200D\u{1F469} news", "caf\u00e9 deals", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 news", "\u2764\ufe0f deals", "1\ufe0f\u20e3 deals", "\u0130stanbul haberleri"]) {
       expect(rule({ from: ["family@example.com"], hasWords }, groupCtx)(), hasWords).toBeTruthy();
     }
   });
