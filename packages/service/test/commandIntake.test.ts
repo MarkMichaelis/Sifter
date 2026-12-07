@@ -496,6 +496,24 @@ describe("readCommand", () => {
       { "Reply-To": "user+si​ft@example.com" },
       { "Reply-To": "user＋sift@example.com" },
       { "Reply-To": "user+sift＠example.com" },
+      { "Reply-To": '"(" <"user+sift"@example.com> ")"' },
+      { "Reply-To": '"(" <user+sift@example.com.> ")"' },
+      { "Reply-To": '"Smile :(" <user+sift@example.com.>, "x :)" <y@z.example>' },
+      { "List-Post": '"(" <mailto:user+sift@example.com> ")"' },
+      { "List-Post": "(a <mailto:user+sift@example.com> b)" },
+      { "Mail-Reply-To": "(user+sift@example.com)" },
+      { "Reply-To": "user+sift(\\))@example.com" },
+      { "Reply-To": "user+sift(a\\)b)@example.com" },
+      { "List-Post": "<mailto:user+sift%FF@example.com>" },
+      { "List-Post": "<mailto:user+sift%E2%80%8B%FF@example.com>" },
+      { "Reply-To": "=?cp850?q?user=2Bsift?=@example.com" },
+      { "Reply-To": "=?x-unknown?q?user=2Bsift=40example.com?=" },
+      { "Reply-To": "=?x-unknown?b?dXNlcitzaWZ0QGV4YW1wbGUuY29t?=" },
+      { "Reply-To": "=?utf-8?q?user+sift=FF?=@example.com" },
+      { "Reply-To": "user+sift️@example.com" },
+      { "Reply-To": "user+sift⠀@example.com" },
+      { "Reply-To": "user+sif́t@example.com" },
+      { "Reply-To": "user+SİFT@example.com" },
     ];
     for (const originalHeaders of cases) {
       const mail = mailbox();
@@ -506,6 +524,18 @@ describe("readCommand", () => {
       const result = await readCommand(mail, OWNER, command);
       expect(result.kind === "command" && result.command.options.applyWithoutPreview, JSON.stringify(originalHeaders)).toBe(false);
     }
+  });
+
+  it("previews, quickly, when a header of the original is too long to check cheaply", async () => {
+    const mail = mailbox();
+    const { command } = replyScenario(mail, {
+      originalHeaders: { "X-Junk": "(".repeat(40_000), "X-Near": `${"(".repeat(7_000)}${"a".repeat(8_000)}` },
+      text: "Confirmed.\n\nOn Mon, 1 Dec 2026 at 09:00, Acme News <news@acme.example> wrote:\n> Big sale!\n",
+    });
+    const started = Date.now();
+    const result = await readCommand(mail, OWNER, command);
+    expect(result.kind === "command" && result.command.options.applyWithoutPreview).toBe(false);
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 
   it("checks the thread's copy of the original's headers when the full fetch returns none", async () => {
