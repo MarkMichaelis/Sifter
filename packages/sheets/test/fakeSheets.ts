@@ -24,7 +24,11 @@ export class FakeSheets {
     if (method === "POST" && url.pathname === "/v4/spreadsheets") {
       const id = `sheet-${this.nextId++}`;
       const tabs = new Map<string, string[][]>();
-      for (const sheet of (body as { sheets: { properties: { title: string } }[] }).sheets) tabs.set(sheet.properties.title, []);
+      type CreateSheet = { properties: { title: string }; data?: { rowData?: { values?: { userEnteredValue?: { stringValue?: string } }[] }[] }[] };
+      for (const sheet of (body as { sheets: CreateSheet[] }).sheets) {
+        const rows = (sheet.data?.[0]?.rowData ?? []).map((r) => (r.values ?? []).map((v) => v.userEnteredValue?.stringValue ?? ""));
+        tabs.set(sheet.properties.title, rows);
+      }
       this.spreadsheets.set(id, tabs);
       return json({ spreadsheetId: id });
     }
@@ -38,7 +42,16 @@ export class FakeSheets {
     if (!rows) return json({ error: { message: `Unable to parse range: ${range}` } }, 400);
     if (method !== "GET" && url.searchParams.get("valueInputOption") !== "RAW") return json({ error: { message: "RAW only" } }, 400);
 
-    if (method === "GET") return json({ range, values: rows.map((r) => [...r]) });
+    if (method === "GET") {
+      // Like the real API: trailing empty cells and rows are left out, and so is `values` when nothing is left.
+      const trimmed = rows.map((r) => {
+        const copy = [...r];
+        while (copy.length && copy.at(-1) === "") copy.pop();
+        return copy;
+      });
+      while (trimmed.length && trimmed.at(-1)!.length === 0) trimmed.pop();
+      return json(trimmed.length ? { range, values: trimmed } : { range });
+    }
     const values = (body as { values: unknown[][] }).values.map((r) => r.map((c) => String(c)));
     if (match[3]) {
       rows.push(...values);
