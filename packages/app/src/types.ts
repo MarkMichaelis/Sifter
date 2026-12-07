@@ -79,6 +79,17 @@ export interface Change {
   expiresAt: number;
   /** What applying did, once the change is applied. */
   result?: ApplyResult;
+  /** Kept while the change is being applied, and after a rollback that couldn't delete everything. */
+  progress?: ApplyProgress;
+}
+
+export interface ApplyProgress {
+  /** The attempt holding the change while it is applying. */
+  attemptId?: string;
+  /** Until when that attempt holds it; after this another attempt may take over. */
+  leaseUntil?: number;
+  /** Filters Sifter itself created for this change, so a retry never takes them for hand-made ones. */
+  createdFilterIds: string[];
 }
 
 export interface ApplyResult {
@@ -97,6 +108,14 @@ export class PlanError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "PlanError";
+  }
+}
+
+/** Another attempt is applying the change right now; try again later. */
+export class ChangeBusyError extends Error {
+  constructor(id: string) {
+    super(`Change ${id} is being applied by another attempt.`);
+    this.name = "ChangeBusyError";
   }
 }
 

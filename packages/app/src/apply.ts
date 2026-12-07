@@ -1,9 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { splitGroup, type Actions, type Criteria, type GroupMember } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
 import { ChangeConflictError, type ChangeStore } from "./changeStore.js";
 import { getIfExists } from "./preview.js";
 import type { RuleStore, StoredGroup, StoredRule } from "./ruleStore.js";
-import { ChangeNotPendingError, PlanError, type ApplyResult, type CallerContext, type Change, type PlannedFilter } from "./types.js";
+import { ChangeBusyError, ChangeNotPendingError, PlanError, type ApplyResult, type CallerContext, type Change, type PlannedFilter } from "./types.js";
 
 /** At most this many inbox messages are processed when a rule is applied. */
 export const PROCESS_LIMIT = 500;
@@ -15,12 +16,18 @@ export interface ApplyDependencies {
   now: () => number;
 }
 
+/** How long an attempt holds a change it is applying before another attempt may take over. */
+export const APPLY_LEASE_MS = 5 * 60_000;
+
 /**
  * Applies a change at the version the caller saw (spec step 7). Idempotent:
  * an applied change is only returned again, and one left `applying` by an
- * interrupted attempt is finished. Filters are created before anything is
- * recorded; if any step fails, the filters this attempt created are deleted
- * and the change goes back to pending, so a filter is never left half-made.
+ * interrupted attempt is finished once that attempt's lease runs out. Every
+ * filter Sifter creates is recorded on the change straight away, so a retry
+ * never mistakes it for a hand-made one. Until the rule is recorded, a
+ * failure deletes the filters Sifter created and returns the change to
+ * pending; once recording has started, a failure leaves the change applying
+ * for a retry to finish, so a record never outlives its filters.
  */
 export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, changeId: string, expectedVersion: number): Promise<Change> {
   const stored = await deps.changes.get(ctx.account, changeId);
@@ -29,19 +36,34 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
   if (stored.status === "pending" && deps.now() > stored.expiresAt) throw new ChangeNotPendingError(changeId, "has expired");
   if (stored.version !== expectedVersion) throw new ChangeConflictError(changeId);
   if (stored.status === "applied") return stored;
+  if (stored.status === "applying" && (stored.progress?.leaseUntil ?? 0) > deps.now()) throw new ChangeBusyError(changeId);
 
-  let change = stored;
-  if (change.status === "pending") {
-    change = { ...change, status: "applying" };
-    await deps.changes.replace(change, change.version);
-  }
+  // Take the change: only if no other attempt took it since it was read.
+  const attemptId = randomUUID();
+  const ownIds = new Set(stored.progress?.createdFilterIds ?? []);
+  let change: Change = {
+    ...stored,
+    status: "applying",
+    progress: { attemptId, leaseUntil: deps.now() + APPLY_LEASE_MS, createdFilterIds: [...ownIds] },
+  };
+  await deps.changes.replace(change, change.version, (s) => s.status === stored.status && s.progress?.attemptId === stored.progress?.attemptId);
+  const mine = (s: Change) => s.status === "applying" && s.progress?.attemptId === attemptId;
+  const save = async (next: Change) => {
+    await deps.changes.replace(next, next.version, mine);
+    change = next;
+  };
 
-  const created: string[] = [];
   const createFilter = async (filter: PlannedFilter) => {
     const result = await deps.mail.createFilter(filter.criteria, filter.actions);
-    if (!result.existed) created.push(result.id);
+    if (ownIds.has(result.id)) return { id: result.id, existed: false };
+    if (!result.existed) {
+      ownIds.add(result.id);
+      await save({ ...change, progress: { ...change.progress!, createdFilterIds: [...ownIds] } });
+    }
     return result;
   };
+
+  let committing = false;
   try {
     const enforced = await enforce(deps, ctx, change, createFilter);
     let processed = 0;
@@ -50,15 +72,26 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
       if (ids.length) await deps.mail.applyActions(ids, change.rule.actions);
       processed = ids.length;
     }
-    await markThreadRead(deps.mail, change.evidenceMessageId);
+    committing = true;
     await enforced.commit();
-    const applied: Change = { ...change, status: "applied", result: { ...enforced.result, processed } };
-    await deps.changes.replace(applied, change.version);
+    const { progress: _done, ...rest } = change;
+    const applied: Change = { ...rest, status: "applied", result: { ...enforced.result, processed } };
+    await deps.changes.replace(applied, change.version, mine);
+    // Clean-up that can't undo the apply: marking the original thread read, deleting replaced filters.
+    await markThreadRead(deps.mail, change.evidenceMessageId).catch(() => undefined);
     await enforced.afterCommit();
     return applied;
   } catch (error) {
-    for (const id of created) await deps.mail.deleteFilter(id).catch(() => undefined);
-    await deps.changes.replace({ ...change, status: "pending" }, change.version).catch(() => undefined);
+    if (committing) {
+      // The record may already be written: keep the filters, and let a retry finish now rather than after the lease.
+      await save({ ...change, progress: { ...change.progress!, leaseUntil: 0 } }).catch(() => undefined);
+      throw error;
+    }
+    const left: string[] = [];
+    for (const id of ownIds) await deps.mail.deleteFilter(id).catch(() => left.push(id));
+    const { progress: _held, ...rest } = change;
+    const pending: Change = { ...rest, status: "pending", ...(left.length ? { progress: { createdFilterIds: left } } : {}) };
+    await deps.changes.replace(pending, change.version, mine).catch(() => undefined);
     throw error;
   }
 }
@@ -156,6 +189,8 @@ function groupMembers(criteria: Criteria): GroupMember[] | undefined {
   const keys = Object.keys(criteria);
   if (keys.length !== 1) return undefined;
   if (criteria.from) {
+    // A bare domain matches more as a search word than as a group's @domain, so it keeps its own filter.
+    if (criteria.from.some((value) => !value.includes("@"))) return undefined;
     return criteria.from.map((value) => ({ kind: value.includes("@") && !value.startsWith("@") ? "address" : "domain", value: value.toLowerCase() }));
   }
   if (criteria.listId) return criteria.listId.map((value) => ({ kind: "listId", value: value.toLowerCase() }));

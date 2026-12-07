@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { FakeMailProvider } from "@sifter/gmail";
 import {
+  ChangeBusyError,
   ChangeConflictError,
   ChangeNotPendingError,
+  PlanError,
   createApp,
   InMemoryChangeStore,
   InMemoryRuleStore,
@@ -165,5 +167,109 @@ describe("apply to a group", () => {
     expect(rule).toMatchObject({ group: "Auto-archive" });
     expect(rule?.filterIds).toHaveLength(1);
     expect(t.mail.filters.size).toBe(2);
+  });
+});
+
+describe("apply when something fails part way", () => {
+  const archive = (from: string) => ({ name: `Archive ${from}`, criteria: { from: [from] }, actions: { skipInbox: true }, group: "Auto-archive" });
+
+  it("keeps the filters once the rule is recorded, and a retry finishes the change", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: false });
+    const replace = t.changes.replace.bind(t.changes);
+    let failApplied = true;
+    t.changes.replace = async (change, version, guard) => {
+      if (change.status === "applied" && failApplied) {
+        failApplied = false;
+        throw new Error("store unavailable");
+      }
+      return replace(change, version, guard);
+    };
+    await expect(t.app.apply(ctx, "cmd-1", 1)).rejects.toThrow(/store unavailable/);
+    expect(t.mail.filters.size).toBe(2);
+    expect((await t.rules.getRule(ctx.account, "cmd-1"))?.filterIds).toHaveLength(2);
+    expect((await t.changes.get(ctx.account, "cmd-1"))?.status).toBe("applying");
+    const applied = await t.app.apply(ctx, "cmd-1", 1);
+    expect(applied.status).toBe("applied");
+    expect(t.mail.filters.size).toBe(2);
+    expect(applied.result?.adoptedFilterIds).toEqual([]);
+  });
+
+  it("makes another attempt wait while one holds the change, and lets it take over once that one's time is up", async () => {
+    const t = setup();
+    const planned = await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: false });
+    await t.changes.replace({ ...planned, status: "applying", progress: { attemptId: "other", leaseUntil: Date.UTC(2026, 11, 1) + 60_000, createdFilterIds: [] } }, 1);
+    await expect(t.app.apply(ctx, "cmd-1", 1)).rejects.toThrow(ChangeBusyError);
+    t.advance(2 * 60_000);
+    expect((await t.app.apply(ctx, "cmd-1", 1)).status).toBe("applied");
+  });
+
+  it("counts the filters an interrupted group apply made as its own, not adopted", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, archive("a@one.example"), { changeId: "c1", processInbox: false });
+    const putGroup = t.rules.putGroup.bind(t.rules);
+    let fail = true;
+    t.rules.putGroup = async (account, group) => {
+      if (fail) {
+        fail = false;
+        throw new Error("sheet unavailable");
+      }
+      return putGroup(account, group);
+    };
+    await expect(t.app.apply(ctx, "c1", 1)).rejects.toThrow(/sheet unavailable/);
+    t.advance(10 * 60_000);
+    await t.app.apply(ctx, "c1", 1);
+    const group = await t.rules.getGroup(ctx.account, "Auto-archive");
+    expect(group?.filterIds).toHaveLength(1);
+    expect(group?.adoptedFilterIds).toEqual([]);
+  });
+
+  it("remembers a filter it couldn't delete while rolling back, and treats it as its own next time", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, { ...receipts, actions: { addLabels: ["Receipts"] } }, { changeId: "cmd-1", processInbox: true });
+    const applyActions = t.mail.applyActions.bind(t.mail);
+    const deleteFilter = t.mail.deleteFilter.bind(t.mail);
+    t.mail.applyActions = async () => {
+      throw new Error("rate limited");
+    };
+    t.mail.deleteFilter = async () => {
+      throw new Error("rate limited");
+    };
+    await expect(t.app.apply(ctx, "cmd-1", 1)).rejects.toThrow(/rate limited/);
+    expect(t.mail.filters.size).toBe(1);
+    expect((await t.changes.get(ctx.account, "cmd-1"))?.status).toBe("pending");
+    t.mail.applyActions = applyActions;
+    t.mail.deleteFilter = deleteFilter;
+    const applied = await t.app.apply(ctx, "cmd-1", 1);
+    expect(applied.result?.adoptedFilterIds).toEqual([]);
+  });
+
+  it("doesn't undo an apply because marking the original thread read failed", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, receipts, { changeId: "cmd-1", messageId: t.inbox, processInbox: false });
+    t.mail.getThread = async () => {
+      throw new Error("thread unavailable");
+    };
+    expect((await t.app.apply(ctx, "cmd-1", 1)).status).toBe("applied");
+  });
+
+  it("refuses, creating nothing, when the group's actions changed since the preview", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, archive("a@one.example"), { changeId: "c1", processInbox: false });
+    await t.app.planRule(ctx, { ...archive("b@two.example"), actions: { skipInbox: true, markRead: true } }, { changeId: "c2", processInbox: false });
+    await t.app.apply(ctx, "c1", 1);
+    const before = t.mail.filters.size;
+    await expect(t.app.apply(ctx, "c2", 1)).rejects.toThrow(PlanError);
+    expect(t.mail.filters.size).toBe(before);
+    expect((await t.changes.get(ctx.account, "c2"))?.status).toBe("pending");
+  });
+
+  it("gives a bare domain its own filter rather than widening it in a group", async () => {
+    const t = setup();
+    const signed = t.mail.addMessage({ headers: { From: "x@acme.example", "Authentication-Results": "mx.example.com; dkim=pass header.d=acme.example" } });
+    await t.app.planRule(ctx, { ...archive("acme.example") }, { changeId: "c1", messageId: signed, processInbox: false });
+    await t.app.apply(ctx, "c1", 1);
+    expect((await t.rules.getGroup(ctx.account, "Auto-archive"))?.members).toEqual([]);
+    expect([...t.mail.filters.values()][0]?.criteria).toEqual({ from: ["acme.example"] });
   });
 });

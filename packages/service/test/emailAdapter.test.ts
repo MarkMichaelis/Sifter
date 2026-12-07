@@ -201,6 +201,17 @@ describe("respondToCommand", () => {
     expect(t.applied).toEqual([]);
   });
 
+  it("explains, rather than failing again and again, when the group changed since the preview", async () => {
+    const inGroup = (actions: object): Interpretation =>
+      ({ intent: "create", rule: { name: "Acme", criteria: { listId: ["billing.acme.example"] }, actions, group: "Auto-archive" } }) as Interpretation;
+    const t = setup([inGroup({ skipInbox: true }), inGroup({ skipInbox: true, markRead: true })]);
+    const p1 = await t.messageIdOf(sentIdOf(await t.run(t.command("Archive these.\n\nOn Mon, Acme wrote:\n> x\n"))));
+    const p2 = await t.messageIdOf(sentIdOf(await t.run(t.command("Archive and read these.\n\nOn Mon, Acme wrote:\n> x\n"))));
+    expect((await t.run(t.command("yes", { inReplyTo: p1 }))).kind).toBe("applied");
+    expect((await t.run(t.command("yes", { inReplyTo: p2 }))).kind).toBe("refused");
+    expect(t.mail.sent.at(-1)?.text).toMatch(/group Auto-archive has changed/);
+  });
+
   it("doesn't offer the AI a group's own List-ID as the newsletter's", async () => {
     const t = setup([createRule]);
     const group = t.mail.addMessage({
