@@ -308,6 +308,39 @@ describe("respondToCommand", () => {
     expect(t.mail.sent.at(-1)?.text).toMatch(/reply "undo" to Sifter's confirmation/);
   });
 
+  it("lists your rules in reply to a list command, narrowed by its words, and changes nothing", async () => {
+    const t = setup([createRule, { intent: "list" }, { intent: "list", target: "nothing like it" }]);
+    const preview = sentIdOf(await t.run(t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n")));
+    await t.run(t.command("yes", { inReplyTo: await t.messageIdOf(preview) }));
+    const outcome = await t.run(t.command("List my rules."));
+    expect(outcome.kind).toBe("listed");
+    const text = t.mail.sent.at(-1)!.text;
+    expect(text).toMatch(/1 rule/);
+    expect(text).toMatch(/Acme billing: list:billing\.acme\.example → label Receipts, skip inbox/);
+    expect(t.mail.filters.size).toBe(1);
+    await t.run(t.command("List my rules for nothing like it."));
+    expect(t.mail.sent.at(-1)!.text).toMatch(/No rules match "nothing like it"/);
+  });
+
+  it("lists the senders in one group, and says when there is no such group", async () => {
+    const t = setup([{ intent: "list", group: "auto-archive" }, { intent: "list", group: "Nope" }]);
+    await t.rules.putGroup(ctx.account, {
+      name: "Auto-archive",
+      actions: { skipInbox: true },
+      members: [{ kind: "address", value: "news@shop.example" }, { kind: "listId", value: "deals.acme.example" }],
+      filterIds: ["f1", "f2"],
+      adoptedFilterIds: [],
+      staleFilterIds: [],
+    });
+    expect((await t.run(t.command("List auto-archive."))).kind).toBe("listed");
+    const text = t.mail.sent.at(-1)!.text;
+    expect(text).toMatch(/Auto-archive: skip inbox\. 2 senders, 2 Gmail filters\./);
+    expect(text).toMatch(/news@shop\.example/);
+    expect(text).toMatch(/list:deals\.acme\.example/);
+    await t.run(t.command("List Nope."));
+    expect(t.mail.sent.at(-1)!.text).toMatch(/There is no group named "Nope"/);
+  });
+
   it("answers only once: a repeated notification for an answered command sends nothing", async () => {
     const t = setup([createRule]);
     const id = t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");

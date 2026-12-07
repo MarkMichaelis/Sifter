@@ -3,7 +3,7 @@ import type { MailProvider } from "@sifter/gmail";
 import { applyChange, filtersFor } from "./apply.js";
 import { undoChange } from "./undo.js";
 import type { ChangeStore } from "./changeStore.js";
-import type { RuleStore } from "./ruleStore.js";
+import type { RuleStore, StoredGroup, StoredRule } from "./ruleStore.js";
 import { buildPreview, getIfExists } from "./preview.js";
 import { ChangeNotPendingError, PlanError, type CallerContext, type Change } from "./types.js";
 import { validateRuleInput } from "./validate.js";
@@ -118,6 +118,27 @@ export function createApp(deps: AppDependencies) {
     /** Applies a change at the version the caller saw; see applyChange. */
     apply(ctx: CallerContext, changeId: string, expectedVersion: number): Promise<Change> {
       return applyChange({ ...deps, now }, ctx, changeId, expectedVersion);
+    },
+
+    /**
+     * The account's rules, by name. With a query, only rules whose name, group,
+     * senders, lists, other criteria or labels contain every word, ignoring case.
+     */
+    async listRules(ctx: CallerContext, query?: string): Promise<StoredRule[]> {
+      const words = (query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+      const rules = await deps.rules.listRules(ctx.account);
+      const text = (r: StoredRule) => [r.name, r.group ?? "", JSON.stringify(r.criteria), ...(r.actions.addLabels ?? [])].join(" ").toLowerCase();
+      return rules.filter((r) => words.every((w) => text(r).includes(w))).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    },
+
+    /** The account's groups, by name. */
+    async listGroups(ctx: CallerContext): Promise<StoredGroup[]> {
+      return (await deps.rules.listGroups(ctx.account)).sort((a, b) => a.name.localeCompare(b.name));
+    },
+
+    /** A group by name, ignoring case. */
+    getGroup(ctx: CallerContext, name: string): Promise<StoredGroup | undefined> {
+      return deps.rules.getGroup(ctx.account, name);
     },
 
     /** Reverses an applied change; see undoChange. */

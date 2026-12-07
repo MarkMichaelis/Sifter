@@ -47,6 +47,7 @@ describe("parseInterpretation", () => {
       { intent: "add_to_group", group: "Auto-archive", member: { kind: "domain", value: "@shop.example" } },
       { intent: "remove_from_group", group: "Auto-archive", member: { kind: "listId", value: "news.acme.example" } },
       { intent: "list", group: "Auto-archive" },
+      { intent: "list", target: "Acme" },
       { intent: "delete", target: "Acme news" },
       { intent: "undo" },
       { intent: "undo", target: "Acme news" },

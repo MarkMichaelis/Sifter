@@ -8,7 +8,17 @@ import {
 } from "@sifter/core";
 import type { MailMessage, MailProvider } from "@sifter/gmail";
 import { AiOutputError, type AiClient, type RepliedToSummary } from "@sifter/ai";
-import { ChangeConflictError, ChangeNotAppliedError, ChangeNotPendingError, PlanError, type App, type CallerContext, type Change } from "@sifter/app";
+import {
+  ChangeConflictError,
+  ChangeNotAppliedError,
+  ChangeNotPendingError,
+  PlanError,
+  type App,
+  type CallerContext,
+  type Change,
+  type StoredGroup,
+  type StoredRule,
+} from "@sifter/app";
 import { cleanUpAfterApply, ERROR_LABEL } from "./cleanup.js";
 import {
   SIFTER_CHANGE_HEADER,
@@ -29,7 +39,7 @@ export interface EmailAdapterDeps {
 
 export type CommandOutcome =
   | { kind: "already-answered" }
-  | { kind: "previewed" | "applied" | "undone" | "rephrase" | "refused" | "asked" | "not-available" | "not-pending" | "failed"; sentId: string };
+  | { kind: "previewed" | "applied" | "undone" | "listed" | "rephrase" | "refused" | "asked" | "not-available" | "not-pending" | "failed"; sentId: string };
 
 /** A reply to Sifter's preview that just says yes. */
 const YES = /^(yes|yep|yeah|ok|okay|sure|apply( it)?|confirm(ed)?|go ahead|do it)( please)?[.!]*$/i;
@@ -69,6 +79,7 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
   }
   if (interpretation.intent === "unclear") return reply(deps, command, "asked", clean(interpretation.question, 500));
   if (interpretation.intent === "undo") return reply(deps, command, "not-available", UNDO_HOW);
+  if (interpretation.intent === "list") return list(deps, ctx, command, interpretation.group, interpretation.target);
   if (interpretation.intent !== "create" && interpretation.intent !== "revise") {
     return reply(deps, command, "not-available", notAvailable(interpretation.intent));
   }
@@ -118,6 +129,7 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
   }
   if (interpretation.intent === "unclear") return reply(deps, command, "asked", clean(interpretation.question, 500), change.id);
   if (interpretation.intent === "undo") return reply(deps, command, "not-available", UNDO_HOW, change.id);
+  if (interpretation.intent === "list") return list(deps, ctx, command, interpretation.group, interpretation.target);
   if (interpretation.intent !== "create" && interpretation.intent !== "revise") {
     return reply(deps, command, "not-available", notAvailable(interpretation.intent), change.id);
   }
@@ -316,6 +328,60 @@ export function renderPreview(change: Change): string {
     }
   }
   return lines.join("\n");
+}
+
+/** At most this many rules, or group senders, in one list reply. */
+export const LIST_LIMIT = 100;
+
+/** Answers a list command: one group's senders, or the rules (narrowed by words) and the groups. Changes nothing. */
+async function list(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, groupName?: string, query?: string): Promise<CommandOutcome> {
+  if (groupName) {
+    const group = await deps.app.getGroup(ctx, groupName);
+    if (!group) return reply(deps, command, "listed", `There is no group named "${clean(groupName, 80)}". Send "list my rules" to see your rules and groups.`);
+    const entries = (await deps.app.listRules(ctx)).filter((r) => r.group?.toLowerCase() === group.name.toLowerCase() && r.filterIds.length > 0);
+    return reply(deps, command, "listed", renderGroup(group, entries));
+  }
+  const rules = await deps.app.listRules(ctx, query);
+  const groups = query ? [] : await deps.app.listGroups(ctx);
+  return reply(deps, command, "listed", renderRules(rules, groups, query));
+}
+
+export function renderRules(rules: StoredRule[], groups: StoredGroup[], query?: string): string {
+  const q = query ? clean(query, 80) : undefined;
+  if (!rules.length && !groups.length) return q ? `No rules match "${q}".` : "You have no rules yet.";
+  const lines = [`${rules.length} rule${rules.length === 1 ? "" : "s"}${q ? ` matching "${q}"` : ""}:`];
+  for (const rule of rules.slice(0, LIST_LIMIT)) lines.push(`- ${describeRule(rule)}`);
+  if (rules.length > LIST_LIMIT) lines.push(`…and ${rules.length - LIST_LIMIT} more. Send "list" with a few words, such as a sender, to narrow it.`);
+  if (groups.length) {
+    lines.push("", "Groups:");
+    for (const g of groups) lines.push(`- ${groupSummary(g)} Send "list ${clean(g.name, 80)}" to see its senders.`);
+  }
+  return lines.join("\n");
+}
+
+export function renderGroup(group: StoredGroup, entries: StoredRule[]): string {
+  const lines = [groupSummary(group)];
+  for (const m of group.members.slice(0, LIST_LIMIT)) lines.push(`- ${clean(m.kind === "listId" ? `list:${m.value}` : m.value, 200)}`);
+  if (group.members.length > LIST_LIMIT) lines.push(`…and ${group.members.length - LIST_LIMIT} more.`);
+  if (entries.length) {
+    lines.push("", "Rules in the group with conditions of their own:");
+    for (const rule of entries.slice(0, LIST_LIMIT)) lines.push(`- ${clean(rule.name)}: \`${clean(toGmailSearchQuery(rule.criteria), 300)}\``);
+  }
+  return lines.join("\n");
+}
+
+function groupSummary(group: StoredGroup): string {
+  const n = group.members.length;
+  const f = group.filterIds.length;
+  return `${clean(group.name, 80)}: ${describeActions(group.actions)}. ${n} sender${n === 1 ? "" : "s"}, ${f} Gmail filter${f === 1 ? "" : "s"}.`;
+}
+
+/** One rule on one line: its name, its match and what it does, or the group it joined. */
+function describeRule(rule: StoredRule): string {
+  const query = clean(toGmailSearchQuery(rule.criteria), 300);
+  const joined = rule.group && rule.filterIds.length === 0;
+  const does = joined ? `in the group ${clean(rule.group!, 80)}` : `${describeActions(rule.actions)}${rule.group ? ` (in the group ${clean(rule.group, 80)})` : ""}`;
+  return `${clean(rule.name)}: ${query} → ${does}`;
 }
 
 /** The reply to an undo. */
