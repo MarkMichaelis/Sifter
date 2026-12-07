@@ -445,6 +445,15 @@ describe("rule validation without false refusals", () => {
       expect(rule({ from: ["billing@acme.example"], header })(), header.value).toBeTruthy();
     }
     expect(rule({ header: { name: "X-Env-Sender", value: "@acme.example" } })).toThrow(/DKIM/);
+    // Anything with an @ is a sender value, whatever its top-level label, and an internationalised one may be in capitals.
+    for (const value of ["@acme.XN--P1AI", "@acme.xn--p1ai"]) {
+      expect(rule({ from: ["billing@acme.example"], header: { name: "X-Env-Sender", value } }), value).toThrow(/DKIM/);
+    }
+    for (const value of ["@1.2.3.4", "@acme.c0m"]) {
+      expect(rule({ from: ["billing@acme.example"], header: { name: "X-Env-Sender", value } }), value).toThrow(/plain sender/);
+    }
+    expect(rule({ to: ["user@example.com"], header: { name: "X-Env-Sender", value: "@acme.Xn--p1ai" } })).toThrow(/DKIM/);
+    expect(rule({ from: ["@acme.XN--P1AI"] })).toThrow(/DKIM/);
   });
 
   it("holds a header value that only looks like a sender once brackets, a wildcard or a trailing dot are taken off to the sender rules", () => {
@@ -463,6 +472,21 @@ describe("rule validation without false refusals", () => {
     }
   });
 
+  it("doesn't count text Gmail might read as alternatives some other way", () => {
+    for (const hasWords of ["acme OR, family", "acme,OR,family", "acme-OR-family", "acme OR. family", "acme (OR) family", "OR acme", "acme OR", "acme OR OR family", "family ()", "acme | | family"]) {
+      expect(rule({ from: ["family@example.com"], hasWords }, groupCtx), hasWords).toThrow(/your own address/);
+    }
+    for (const hasWords of ["(acme | news) digest", 'acme OR "family news"', "Oregon ORDERS"]) {
+      expect(rule({ from: ["family@example.com"], hasWords }, groupCtx)(), hasWords).toBeTruthy();
+    }
+  });
+
+  it("holds subject words to the same alternatives rule, so they can't waive it for the other words", () => {
+    for (const criteria of [{ subjectWords: "digest OR family" }, { subjectWords: "digest OR family", hasWords: "family OR example" }, { subjectWords: "(family) | news" }]) {
+      expect(rule({ from: ["family@example.com"], ...criteria }, groupCtx), JSON.stringify(criteria)).toThrow(/your own address/);
+    }
+  });
+
   it("doesn't hold the words to your own address's pieces when a list ID, subject or newsletter header already narrows the rule", () => {
     for (const narrowing of [{ listId: ["news.acme.example"] }, { subjectWords: "Weekly digest" }]) {
       expect(rule({ from: ["family@example.com"], hasWords: "acme OR family", ...narrowing }, groupCtx)(), JSON.stringify(narrowing)).toBeTruthy();
@@ -476,6 +500,10 @@ describe("rule validation without false refusals", () => {
     expect(rule({ from: ["billing@acme.example"], header: { name: "X-Original-To", value: "*@example.com" } }, groupCtx)).toThrow(PlanError);
     // Alone, a header still needs a sender, recipient or list for Sifter to find the mail to check.
     expect(rule({ header: { name: "X-Original-To", value: "family@example.com" } }, groupCtx)).toThrow(/needs a sender/);
+    // Sifter matches a whole domain only as @domain, as in To.
+    expect(rule({ from: ["billing@acme.example"], header: { name: "X-Original-To", value: "example.com" } }, groupCtx)).toThrow(/@example\.com/);
+    // An own address in a recipient header is no narrower than your own address.
+    expect(rule({ from: ["family@example.com"], header: { name: "X-Delivered-To", value: "family@example.com" } }, groupCtx)).toThrow(/your own address/);
   });
 
   it("refuses whole public suffixes and sending platforms shared by many senders", () => {
