@@ -428,13 +428,9 @@ async function planLeave(deps: EmailAdapterDeps, ctx: CallerContext, command: Co
   if (!command.options.applyWithoutPreview) return preview(deps, command, change);
   // A removal can delete rules, so, as for a delete, confirm skips the preview only when
   // your own words name the sender and the group, and no other group (decision 36).
-  const named = change.rule.group!;
-  const others = (await deps.app.listGroups(ctx)).filter((g) => g.name.toLowerCase() !== named.toLowerCase());
-  // "Auto-archive" names "Archive" too, so each name is looked for with the longer names that contain it taken out.
-  const longer = others.filter((g) => g.name.toLowerCase().includes(named.toLowerCase())).map((g) => g.name);
-  const namesGroup = namesInText(without(command.text, longer), named);
-  const namesOther = others.some((g) => namesInText(without(command.text, [named]), g.name) && !g.name.toLowerCase().includes(named.toLowerCase()));
-  if (senderInText(command.text, change.member!) && namesGroup && !namesOther) {
+  const named = change.rule.group!.toLowerCase();
+  const groups = await deps.app.listGroups(ctx);
+  if (senderInText(command.text, change.member!) && sameNames(groupsNamedIn(command.text, groups.map((g) => g.name)), [named])) {
     return applyAndConfirm(deps, ctx, command, change);
   }
   return preview(deps, command, change, "Your command didn't name the sender and the group exactly, so nothing was changed yet. Here is the preview.");
@@ -453,11 +449,26 @@ async function planAndAnswer(deps: EmailAdapterDeps, ctx: CallerContext, command
   return preview(deps, command, change);
 }
 
-/** The text with every occurrence of the names cut out, ignoring case. */
-function without(text: string, names: string[]): string {
-  let out = text;
-  for (const name of names) out = out.split(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i")).join(" ");
-  return out;
+/**
+ * The groups the text names as whole words, in lower case. Addresses and domains are
+ * taken out first, so "news@shop.example" doesn't name a group "News", and a name
+ * found only inside a longer one ("Archive" in "Auto-archive") doesn't count.
+ */
+function groupsNamedIn(text: string, names: string[]): string[] {
+  const squash = (x: string) => x.toLowerCase().replace(/\s+/g, " ").trim();
+  const t = ` ${squash(text).replace(/\S*(@|[\p{L}\p{N}]\.[\p{L}\p{N}])\S*/gu, " ")} `;
+  const found: { name: string; start: number; end: number }[] = [];
+  for (const name of new Set(names.map(squash).filter(Boolean))) {
+    for (let i = t.indexOf(name); i >= 0; i = t.indexOf(name, i + 1)) {
+      if (!/[\p{L}\p{N}]/u.test(t[i - 1] ?? " ") && !/[\p{L}\p{N}]/u.test(t[i + name.length] ?? " ")) found.push({ name, start: i, end: i + name.length });
+    }
+  }
+  const inside = (a: (typeof found)[number]) => found.some((b) => b !== a && b.end - b.start > a.end - a.start && b.start <= a.start && a.end <= b.end);
+  return [...new Set(found.filter((f) => !inside(f)).map((f) => f.name))];
+}
+
+function sameNames(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((x) => b.includes(x));
 }
 
 /**
@@ -473,7 +484,7 @@ function senderInText(text: string, member: GroupMember): boolean {
     for (let i = t.indexOf(form); i >= 0; i = t.indexOf(form, i + 1)) {
       const before = t[i - 1] ?? " ";
       const after = t.slice(i + form.length, i + form.length + 2);
-      if (!/[\p{L}\p{N}@._+%-]/u.test(before) && !/^([\p{L}\p{N}]|[.-][\p{L}\p{N}])/u.test(after)) return true;
+      if (!/[\p{L}\p{N}@._+%-]/u.test(before) && !/^([\p{L}\p{N}@]|[.-][\p{L}\p{N}])/u.test(after)) return true;
     }
     return false;
   });
