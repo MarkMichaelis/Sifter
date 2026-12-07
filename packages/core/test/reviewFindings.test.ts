@@ -128,6 +128,11 @@ describe("finding 9: confirm and apply", () => {
     ]) {
       expect(readCommandOptions(text).includeInbox, text).toBe(false);
     }
+    // Round 5: a typed pilcrow is not a separator, and a long run of them is read quickly.
+    expect(readCommandOptions("skip ¶ do the inbox too").includeInbox).toBe(false);
+    const started = Date.now();
+    for (const hostile of [`a${"¶".repeat(100_000)}b inbox`, `a${"\n\n¶".repeat(30_000)}b inbox`, `a${" \n\n ".repeat(30_000)}b inbox`, `a${".".repeat(100_000)}b inbox`]) readCommandOptions(hostile);
+    expect(Date.now() - started).toBeLessThan(1000);
     // Saying both is read as new mail only, which touches nothing already there.
     expect(readCommandOptions("New mail only. Process the inbox.")).toMatchObject({ includeInbox: false, newMailOnly: true });
   });
