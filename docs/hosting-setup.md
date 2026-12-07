@@ -116,4 +116,24 @@ curl -H "Authorization: Bearer $(gcloud auth print-identity-token)" "$URL/health
 
 A healthy service answers with `{"status":"ok",...}` and the number of configured accounts. Logs are under **Cloud Run → sifter → Logs**.
 
-> Status: the service currently receives notifications and runs the daily job but doesn't process commands yet. Starting each mailbox's Gmail watch and handling commands come in the next phase 1 steps.
+The daily job starts each mailbox's Gmail watch; until it first runs, notifications aren't sent. To start it at once, run the job from **Cloud Scheduler → sifter-daily → Force run**.
+
+## 8. Optional: fill a test mailbox
+
+To try Sifter on realistic mail without touching a real mailbox, use a new, empty Workspace account in an authorized domain, and add it to the settings file. Then run this in Cloud Shell, from the repository. It needs Node.js 22.18 or later, which runs TypeScript directly (check with `node --version`):
+
+```sh
+npm ci
+node scripts/seed-test-mail.ts <your-project-id> <test-account>
+```
+
+It imports about 46 newsletters into the account's inbox, built from the anonymized header fixtures in `tests/fixtures/newsletter-headers`. They carry real List-ID, sender, group ("via") and DKIM result headers, and a placeholder body. The fixtures' owner and group addresses become the test account and `<test-account-name>-group@<its-domain>`. Nothing is sent or forwarded. Running it again imports only what is missing, and it refuses a mailbox that already holds more than a few dozen other messages.
+
+It signs in as the mailbox through Sifter's own delegation, so your gcloud account needs to sign as `sifter-runtime` once:
+
+```sh
+gcloud iam service-accounts add-iam-policy-binding sifter-runtime@<your-project-id>.iam.gserviceaccount.com \
+  --member user:<your-google-account> --role roles/iam.serviceAccountTokenCreator
+```
+
+That role lets you act as Sifter in every authorized mailbox, so remove it again when you're done testing (`remove-iam-policy-binding` with the same arguments).
