@@ -125,7 +125,7 @@ describe("finding 9: confirm and apply", () => {
     expect(Date.now() - started).toBeLessThan(2000);
   });
 
-  it("doesn't read a negated or questioned only as new mail only, and reads a few more phrasings (#94)", () => {
+  it("doesn't read a negated only as new mail only, reads a question about not retroactive, and a few more phrasings (#94)", () => {
     for (const text of [
       "only applies to new mail", "only apply the label to new mail", "only affect new mail", "from now on only - thanks", "from now on only thanks", 'Archive these "from now on only"',
       "Archive these. Not retroactive.",
@@ -141,10 +141,13 @@ describe("finding 9: confirm and apply", () => {
       "Would it be possible to archive these, not retroactively?", "Is it possible to archive these but not retroactively?", "Can this be archived, not retroactively?",
       "Could these be archived going forward, not retroactively?", "How about archiving these, not retroactively?", "Is it ok to archive these and do not apply it retroactively?",
       "Process the inbox? Definitely not\n\nNew mail only, thanks", "Do it not retroactively?",
-      // Round 5: a question about "not retroactive" counts too, since telling it from a request put as a question by
+      // Round 6: a question about "not retroactive" counts too, since telling it from a request put as a question by
       // its wording kept failing the unsafe way; a question read as new mail only leaves the inbox alone.
       "is this not retroactive?", "why is it not retroactive?", "Why not retroactively?", "can this be made not retroactive?",
       "Would it be possible to make this not retroactive?", "How about not retroactively?", "What about not retroactive?", "Do you mind making this not retroactive?",
+      // Round 6: a negation on the line before, "nothing other than", and "why not" or "or not" don't negate.
+      "Process the inbox? Definitely not\nNew mail only, thanks", "Please don't\nNew mail only", "old mail too? never\nfrom now on only", "Archive mail that's not\nnew mail only",
+      "nothing other than new mail only", "I want nothing more than new mail only", "Why not new mail only?", "if not new mail only", "whether or not new mail only",
       "Is there a way to make this not retroactive?", "Why don't you make it not retroactive?", "Can this be archived not retroactively?",
     ]) {
       expect(readCommandOptions(text).newMailOnly, text).toBe(true);
