@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FakeMailProvider } from "@sifter/gmail";
-import { runDailyJob } from "../src/dailyJob.js";
+import { DAILY_JOB_BUDGET_MS, runDailyJob } from "../src/dailyJob.js";
+import { RetryLaterError } from "../src/server.js";
 import { COMMAND_LABEL } from "../src/cleanup.js";
 import { InMemoryProcessingStateStore, NotificationProcessor } from "../src/notifications.js";
 
@@ -17,7 +18,7 @@ function setup() {
   mail.watch = async (labels, topic) => (watched.push([...labels]), watch(labels, topic));
   const processor = new NotificationProcessor({ listAddedMessages: (_a, start) => mail.listAddedMessages(start) }, store, async (_a, id) => void handled.push(id), { now: () => NOW });
   const accounts = [{ account: ACCOUNT, owner: { addresses: [ACCOUNT] }, mail }];
-  const run = () => runDailyJob(accounts, { processor, topicName: "projects/p/topics/gmail", now: () => NOW });
+  const run = (options: { limit?: number } = {}) => runDailyJob(accounts, { processor, topicName: "projects/p/topics/gmail", now: () => NOW, catchUpLimit: options.limit });
   return { mail, store, handled, watched, run };
 }
 
@@ -37,12 +38,14 @@ describe("the daily job", () => {
     const old = t.mail.addMessage({ headers: { To: "user+sift@example.com" }, internalDate: NOW - 10 * DAY });
     const first = t.mail.addMessage({ headers: { To: "user+sift@example.com" }, internalDate: NOW - 3 * DAY });
     const second = t.mail.addMessage({ headers: { To: "user+sifter@example.com" }, internalDate: NOW - 1 * DAY });
+    // Added last but received earliest: received order wins, not the order Sifter saw it.
+    const earliest = t.mail.addMessage({ headers: { To: "user+sift@example.com" }, internalDate: NOW - 5 * DAY });
     t.mail.addMessage({ headers: { To: "someone@example.com" }, internalDate: NOW - DAY });
     await t.run();
-    expect(t.handled).toEqual([first, second]);
+    expect(t.handled).toEqual([earliest, first, second]);
     expect(t.handled).not.toContain(old);
     await t.run();
-    expect(t.handled).toEqual([first, second]);
+    expect(t.handled).toEqual([earliest, first, second]);
   });
 
   it("goes on to the other accounts when one fails, then reports the failure", async () => {
@@ -58,5 +61,77 @@ describe("the daily job", () => {
     ];
     await expect(runDailyJob(accounts, { processor, topicName: "projects/p/topics/gmail", now: () => NOW })).rejects.toThrow(/other@example.com/);
     expect(t.watched).toHaveLength(1);
+  });
+
+  it("renews every account's watch before any catch-up, and shares one time budget across the job", async () => {
+    let clock = NOW;
+    const busy = new FakeMailProvider("busy@example.com");
+    const quiet = new FakeMailProvider("quiet@example.com");
+    const store = new InMemoryProcessingStateStore();
+    const order: string[] = [];
+    for (const [name, mail] of [["busy", busy], ["quiet", quiet]] as const) {
+      const watch = mail.watch.bind(mail);
+      mail.watch = async (labels, topic) => (order.push(`watch ${name}`), watch(labels, topic));
+    }
+    busy.addMessage({ headers: { To: "busy+sift@example.com" }, internalDate: NOW - DAY });
+    busy.addMessage({ headers: { To: "busy+sift@example.com" }, internalDate: NOW - DAY / 2 });
+    quiet.addMessage({ headers: { To: "quiet+sift@example.com" }, internalDate: NOW - DAY });
+    const mails: Record<string, FakeMailProvider> = { "busy@example.com": busy, "quiet@example.com": quiet };
+    const processor = new NotificationProcessor(
+      { listAddedMessages: (account, start) => mails[account]!.listAddedMessages(start) },
+      store,
+      async (account, id) => {
+        order.push(`handle ${account} ${id}`);
+        // The first busy command uses the whole budget.
+        if (account === "busy@example.com") clock += DAILY_JOB_BUDGET_MS;
+      },
+      { now: () => clock },
+    );
+    const accounts = [
+      { account: "busy@example.com", owner: { addresses: ["busy@example.com"] }, mail: busy },
+      { account: "quiet@example.com", owner: { addresses: ["quiet@example.com"] }, mail: quiet },
+    ];
+    const job = runDailyJob(accounts, { processor, topicName: "projects/p/topics/gmail", now: () => clock });
+    await expect(job).rejects.toBeInstanceOf(RetryLaterError);
+    expect(order.slice(0, 2)).toEqual(["watch busy", "watch quiet"]);
+    // The busy account's second command and the quiet account's catch-up wait for the retry.
+    expect(order.filter((o) => o.startsWith("handle"))).toHaveLength(1);
+  });
+
+  it("reports a busy or out-of-time run as retry-later, not as a failure", async () => {
+    const t = setup();
+    const processor = new NotificationProcessor({ listAddedMessages: (_a, start) => t.mail.listAddedMessages(start) }, t.store, async () => undefined, { now: () => NOW });
+    processor.process = async () => {
+      throw new RetryLaterError("busy");
+    };
+    const accounts = [{ account: ACCOUNT, owner: { addresses: [ACCOUNT] }, mail: t.mail }];
+    await expect(runDailyJob(accounts, { processor, topicName: "projects/p/topics/gmail", now: () => NOW })).rejects.toBeInstanceOf(RetryLaterError);
+  });
+
+  it("skips an account's catch-up when its history processing fails, and goes on to the others", async () => {
+    const t = setup();
+    const other = new FakeMailProvider("other@example.com");
+    other.addMessage({ headers: { To: "other+sift@example.com" }, internalDate: NOW - DAY });
+    const mine = t.mail.addMessage({ headers: { To: "user+sift@example.com" }, internalDate: NOW - DAY });
+    const handled: string[] = [];
+    const processor = new NotificationProcessor({ listAddedMessages: (_a, start) => t.mail.listAddedMessages(start) }, t.store, async (account, id) => void handled.push(`${account} ${id}`), { now: () => NOW });
+    const process = processor.process.bind(processor);
+    processor.process = async (n) => {
+      if (n.emailAddress === "other@example.com") throw new Error("history unavailable");
+      return process(n);
+    };
+    const accounts = [
+      { account: "other@example.com", owner: { addresses: ["other@example.com"] }, mail: other },
+      { account: ACCOUNT, owner: { addresses: [ACCOUNT] }, mail: t.mail },
+    ];
+    await expect(runDailyJob(accounts, { processor, topicName: "projects/p/topics/gmail", now: () => NOW })).rejects.toThrow(/other@example.com/);
+    expect(handled).toEqual([`${ACCOUNT} ${mine}`]);
+  });
+
+  it("fails the account, after catching up what it found, when the search reaches the limit", async () => {
+    const t = setup();
+    for (let i = 0; i < 3; i++) t.mail.addMessage({ headers: { To: "user+sift@example.com" }, internalDate: NOW - DAY + i });
+    await expect(t.run({ limit: 2 })).rejects.toThrow(/user@example.com/);
+    expect(t.handled).toHaveLength(2);
   });
 });

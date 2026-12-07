@@ -127,7 +127,8 @@ export class FakeMailProvider implements MailProvider {
       .filter((m) => (options.includeSpamTrash || (!m.labelIds.includes("TRASH") && !m.labelIds.includes("SPAM"))) && matches(m, parsed))
       .filter((m) => !options.inboxOnly || m.labelIds.includes("INBOX"))
       .filter((m) => options.receivedSince === undefined || m.internalDate >= options.receivedSince)
-      .sort((a, b) => (a.addedAt > b.addedAt ? -1 : 1))
+      // Newest received first, as Gmail lists them.
+      .sort((a, b) => b.internalDate - a.internalDate || (a.addedAt > b.addedAt ? -1 : 1))
       .map((m) => m.id);
     const max = options.max ?? 100;
     if (max <= 0) return { ids: [], estimatedTotal: 0 };

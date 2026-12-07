@@ -2,12 +2,21 @@ import type { MailProvider } from "@sifter/gmail";
 import { COMMAND_LABEL, commandFilter, ensureCommandFilter } from "./cleanup.js";
 import type { OwnerConfig } from "./commandIntake.js";
 import type { NotificationProcessor } from "./notifications.js";
-import { log } from "./server.js";
+import { log, RetryLaterError } from "./server.js";
 
 /** How far back the catch-up looks for commands no notification handled: past a week-long outage. */
 export const CATCH_UP_DAYS = 8;
-/** At most this many commands are caught up per account per run; the rest wait for a retry or the next run. */
+/**
+ * The most command messages one account's catch-up search returns. Handled
+ * ones still count, so reaching it means the oldest may be missed: the
+ * account is then reported as failed so the job's failure shows in the logs.
+ */
 export const CATCH_UP_LIMIT = 500;
+/**
+ * The whole job's time budget, from its start. It runs in one request, which
+ * the scheduler gives up on after 300 s, so it stops in time to answer.
+ */
+export const DAILY_JOB_BUDGET_MS = 240_000;
 
 export interface DailyJobAccount {
   account: string;
@@ -20,34 +29,68 @@ export interface DailyJobDependencies {
   /** The Pub/Sub topic Gmail pushes notifications to. */
   topicName: string;
   now: () => number;
+  /** Overrides CATCH_UP_LIMIT (tests). */
+  catchUpLimit?: number;
 }
 
 /**
- * The daily Cloud Scheduler job (spec: How new mail reaches it). For each
- * account: makes sure the command filter (and so its label) exists, renews
- * the Gmail watch on the inbox and the command label (it expires after 7
- * days), processes history since the cursor as a notification would (which
- * starts the cursor the first time), then catches up on command mail of the
- * last 8 days that no notification handled, oldest first. Every message goes
- * through the processor's claims, so one already handled is skipped. One
- * account failing doesn't stop the others; the job then fails so the
- * scheduler retries it.
+ * The daily Cloud Scheduler job (spec: How new mail reaches it). First, for
+ * every account, it makes sure the command filter (and so its label) exists
+ * and renews the Gmail watch on the inbox and the command label (it expires
+ * after 7 days); that is cheap, so no backlog can stop a watch from being
+ * renewed. Then, for each account whose watch was renewed, it processes
+ * history since the cursor as a notification would (which starts the cursor
+ * the first time) and catches up on command mail of the last 8 days that no
+ * notification handled, oldest first. Every message goes through the
+ * processor's claims, so one already handled is skipped. The second pass
+ * shares one time budget. One account failing doesn't stop the others; the
+ * job then fails so the scheduler retries it, as retry-later when every
+ * failure was only a busy message or the budget running out.
  */
 export async function runDailyJob(accounts: readonly DailyJobAccount[], deps: DailyJobDependencies): Promise<void> {
+  const deadline = deps.now() + DAILY_JOB_BUDGET_MS;
+  const limit = deps.catchUpLimit ?? CATCH_UP_LIMIT;
   const failed: string[] = [];
-  for (const { account, owner, mail } of accounts) {
+  let retryOnly = true;
+  const fail = (account: string, error: unknown) => {
+    failed.push(account);
+    const later = error instanceof RetryLaterError;
+    if (!later) retryOnly = false;
+    log(later ? "WARNING" : "ERROR", later ? "Daily job will retry an account." : "Daily job failed for an account.", {
+      account,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  };
+
+  const watched: { account: DailyJobAccount; historyId: string }[] = [];
+  for (const entry of accounts) {
     try {
-      await ensureCommandFilter(mail, owner);
-      const { historyId } = await mail.watch(["INBOX", COMMAND_LABEL], deps.topicName);
-      await deps.processor.process({ emailAddress: account, historyId });
-      const since = deps.now() - CATCH_UP_DAYS * 24 * 60 * 60 * 1000;
-      const { ids } = await mail.search(commandFilter(owner).criteria, { max: CATCH_UP_LIMIT, receivedSince: since });
-      const result = await deps.processor.catchUp(account, [...ids].reverse());
-      log("INFO", "Daily job finished for an account.", { account, ...result });
+      await ensureCommandFilter(entry.mail, entry.owner);
+      const { historyId } = await entry.mail.watch(["INBOX", COMMAND_LABEL], deps.topicName);
+      watched.push({ account: entry, historyId });
     } catch (error) {
-      failed.push(account);
-      log("ERROR", "Daily job failed for an account.", { account, error: error instanceof Error ? error.message : String(error) });
+      fail(entry.account, error);
     }
   }
-  if (failed.length) throw new Error(`The daily job failed for ${failed.join(", ")}.`);
+
+  for (const { account: { account, owner, mail }, historyId } of watched) {
+    try {
+      if (deps.now() >= deadline) throw new RetryLaterError("The daily job used its time budget; this account waits for a retry.");
+      await deps.processor.process({ emailAddress: account, historyId }, deadline);
+      const since = deps.now() - CATCH_UP_DAYS * 24 * 60 * 60 * 1000;
+      const { ids } = await mail.search(commandFilter(owner).criteria, { max: limit, receivedSince: since });
+      // Gmail lists newest first; commands run oldest first.
+      const result = await deps.processor.catchUp(account, [...ids].reverse(), deadline);
+      log("INFO", "Daily job finished for an account.", { account, ...result });
+      if (ids.length >= limit) {
+        throw new Error(`The catch-up search reached its limit of ${limit} messages; older commands may have been missed.`);
+      }
+    } catch (error) {
+      fail(account, error);
+    }
+  }
+  if (failed.length) {
+    const message = `The daily job failed for ${failed.join(", ")}.`;
+    throw retryOnly ? new RetryLaterError(message) : new Error(message);
+  }
 }
