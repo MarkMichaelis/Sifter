@@ -4,13 +4,17 @@ import { isHistoryId } from "./server.js";
 
 /**
  * How long Firestore keeps a handled message's record (its TTL policy
- * deletes it after `expireAt`): well past Gmail's week of history and the
+ * deletes it after `expireAt`, usually within a day): well past Gmail's week of history and the
  * daily catch-up's 8 days, so a message is never handled twice.
  */
 export const PROCESSED_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 /** The collection holding a document per account; each has a `messages` subcollection. */
 export const ACCOUNTS_COLLECTION = "sifterAccounts";
-/** The collection group whose `expireAt` field the TTL policy watches. */
+/**
+ * The collection group whose `expireAt` field the TTL policy watches. The
+ * policy covers every collection of this name in the database, so no other
+ * data may use it.
+ */
 export const MESSAGES_COLLECTION = "messages";
 
 const BASE = "https://firestore.googleapis.com/v1";
@@ -125,7 +129,8 @@ export class FirestoreProcessingStateStore implements ProcessingStateStore {
   }
 
   private accountDoc(account: string): string {
-    return `${this.database}/documents/${ACCOUNTS_COLLECTION}/${documentId(account)}`;
+    // Gmail addresses are case-insensitive: one mailbox, one cursor.
+    return `${this.database}/documents/${ACCOUNTS_COLLECTION}/${documentId(account.toLowerCase())}`;
   }
 
   private messageDoc(account: string, messageId: string): string {
@@ -138,25 +143,41 @@ export class FirestoreProcessingStateStore implements ProcessingStateStore {
    * race (409 ABORTED) runs the whole transaction again on fresh reads.
    */
   private async transaction<T>(names: string[], decide: (docs: (Fields | undefined)[]) => Outcome<T>): Promise<T> {
+    let previous: string | undefined;
     for (let attempt = 1; ; attempt++) {
+      let transaction: string | undefined;
       try {
-        const { transaction } = await this.call<{ transaction: string }>("beginTransaction", {});
+        // A retry names the transaction it replaces, which Firestore uses to keep it fair under contention.
+        const options = previous === undefined ? {} : { options: { readWrite: { retryTransaction: previous } } };
+        ({ transaction } = await this.call<{ transaction: string }>("beginTransaction", options));
         const docs = await this.batchGet(names, transaction);
         const { writes, result } = decide(docs);
         if (writes.length === 0) {
-          // Release the read locks; a failed rollback only means they expire on their own.
-          await this.call("rollback", { transaction }).catch(() => undefined);
+          await this.rollback(transaction);
           return result;
         }
         await this.call("commit", { writes, transaction });
         return result;
       } catch (error) {
+        // Release the failed attempt's read locks, or they would hold up the retry until they idle out.
+        if (transaction !== undefined) await this.rollback(transaction);
         if (!(error instanceof FirestoreApiError) || !RETRY_STATUSES.has(error.status) || attempt >= MAX_ATTEMPTS) throw error;
+        previous = transaction ?? previous;
         await this.sleep(Math.min(100 * 2 ** (attempt - 1), 2_000) * (0.5 + Math.random() / 2));
       }
     }
   }
 
+  /** Best effort: a failed rollback only means the locks expire on their own. */
+  private async rollback(transaction: string): Promise<void> {
+    await this.call("rollback", { transaction }).catch(() => undefined);
+  }
+
+  /**
+   * Reads documents, in a transaction when given one. Every name must come
+   * back as found or missing: an incomplete answer is an error (retried), never
+   * taken to mean a document is absent, which could overwrite a done mark.
+   */
   private async batchGet(names: string[], transaction?: string): Promise<(Fields | undefined)[]> {
     const responses = await this.call<{ found?: { name: string; fields?: Fields }; missing?: string }[]>("batchGet", {
       documents: names,
@@ -164,22 +185,40 @@ export class FirestoreProcessingStateStore implements ProcessingStateStore {
     });
     // Responses may come in any order.
     const found = new Map<string, Fields>();
-    for (const r of responses) if (r.found) found.set(r.found.name, r.found.fields ?? {});
+    const missing = new Set<string>();
+    for (const r of Array.isArray(responses) ? responses : []) {
+      if (r.found) found.set(r.found.name, r.found.fields ?? {});
+      else if (r.missing) missing.add(r.missing);
+    }
+    if (names.some((n) => !found.has(n) && !missing.has(n))) {
+      throw new FirestoreApiError(503, "batchGet", "the answer didn't cover every document");
+    }
     return names.map((n) => found.get(n));
   }
 
   private async call<T>(operation: string, body: unknown): Promise<T> {
     const token = await this.options.getToken();
-    const response = await this.fetch(`${BASE}/${this.database}/documents:${operation}`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    let response: Response;
+    try {
+      response = await this.fetch(`${BASE}/${this.database}/documents:${operation}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch (error) {
+      // A network failure or timeout may or may not have reached Firestore: retried like 503, which every method is safe for.
+      throw new FirestoreApiError(503, operation, error instanceof Error ? error.message : String(error));
+    }
     if (!response.ok) {
       // Firestore's error names the status and a message; it holds no document content.
+      // A streamed method (batchGet) reports it as the first element of an array.
+      type ErrorBody = { error?: { status?: string; message?: string } };
       const detail = await response.json().then(
-        (b: { error?: { status?: string; message?: string } }) => [b.error?.status, b.error?.message?.slice(0, 200)].filter(Boolean).join(": "),
+        (b: ErrorBody | ErrorBody[]) => {
+          const e = (Array.isArray(b) ? b[0] : b)?.error;
+          return [e?.status, e?.message?.slice(0, 200)].filter(Boolean).join(": ");
+        },
         () => "",
       );
       throw new FirestoreApiError(response.status, operation, detail);

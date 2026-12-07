@@ -96,14 +96,14 @@ if (-not $AfterDeploy) {
         --member "serviceAccount:$runtimeSa" --role roles/aiplatform.user --condition None | Out-Null
 
     Write-Host 'Creating the Firestore database for processing state...'
-    # Native mode, in the service's region. The history cursors and message
+    # Native mode, in the service's region (which must be a Firestore location; it can't be changed later). The history cursors and message
     # claims live here, shared by every instance (packages/service/src/firestoreStore.ts).
-    if (-not (Test-Gcloud firestore databases describe --database '(default)')) {
-        Invoke-Gcloud firestore databases create --database '(default)' --location $Region --type firestore-native | Out-Null
+    if (-not (Test-Gcloud firestore databases describe)) {
+        Invoke-Gcloud firestore databases create --location $Region --type firestore-native | Out-Null
     }
     Invoke-Gcloud projects add-iam-policy-binding $ProjectId `
         --member "serviceAccount:$runtimeSa" --role roles/datastore.user --condition None | Out-Null
-    # Firestore deletes a message record once its expireAt time passes (30 days after it was handled).
+    # Firestore deletes a message record after its expireAt time (30 days after it was handled), usually within a day.
     $ttlFields = Invoke-Gcloud firestore fields ttls list --format 'value(name)'
     if ($ttlFields -notmatch 'collectionGroups/messages/fields/expireAt') {
         Invoke-Gcloud firestore fields ttls update expireAt --collection-group messages --enable-ttl --async | Out-Null
