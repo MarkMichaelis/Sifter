@@ -6,6 +6,7 @@ import {
   type MailProvider,
   type MessageHeader,
   type OutgoingMessage,
+  type SearchOptions,
 } from "./mailProvider.js";
 
 const BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
@@ -118,8 +119,9 @@ export class GmailProvider implements MailProvider {
     return (thread.messages ?? []).map((m) => toMailMessage(m, false));
   }
 
-  async search(criteria: Criteria, options: { max?: number } = {}): Promise<{ ids: string[]; estimatedTotal: number }> {
-    const q = toGmailSearchQuery(Criteria.parse(criteria));
+  async search(criteria: Criteria, options: SearchOptions = {}): Promise<{ ids: string[]; estimatedTotal: number }> {
+    const query = toGmailSearchQuery(Criteria.parse(criteria));
+    const q = options.inboxOnly ? `(${query}) in:inbox` : query;
     const max = options.max ?? 100;
     if (max <= 0) return { ids: [], estimatedTotal: 0 };
     const ids: string[] = [];
@@ -190,7 +192,7 @@ export class GmailProvider implements MailProvider {
     if (failure) throw failure.reason;
   }
 
-  async createFilter(criteria: Criteria, actions: Actions): Promise<string> {
+  async createFilter(criteria: Criteria, actions: Actions): Promise<{ id: string; existed: boolean }> {
     const parsedCriteria = Criteria.parse(criteria);
     const parsedActions = Actions.parse(actions);
     assertFilterLabels(parsedActions);
@@ -201,7 +203,7 @@ export class GmailProvider implements MailProvider {
     };
     try {
       const filter = await this.call<{ id: string }>("filters.create", { method: "POST", path: "/settings/filters", body });
-      return filter.id;
+      return { id: filter.id, existed: false };
     } catch (error) {
       // An earlier attempt created it (its response was lost): use that filter.
       if (!(error instanceof GmailApiError && error.status === 400 && /already exists/i.test(error.message))) throw error;
@@ -213,7 +215,7 @@ export class GmailProvider implements MailProvider {
         (f) => sameJson(f.criteria, body.criteria) && sameJson(f.action, body.action),
       );
       if (!match) throw error;
-      return match.id;
+      return { id: match.id, existed: true };
     }
   }
 

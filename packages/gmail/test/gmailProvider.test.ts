@@ -261,6 +261,12 @@ describe("GmailProvider.search", () => {
     expect(requests[0]?.url.searchParams.get("maxResults")).toBe("2");
   });
 
+  it("searches only the inbox when asked", async () => {
+    const { provider, requests } = harness([at("GET", "/messages", () => json({ messages: [], resultSizeEstimate: 0 }))]);
+    await provider.search({ listId: ["news.example.com"] }, { inboxOnly: true });
+    expect(requests[0]?.url.searchParams.get("q")).toBe("(list:news.example.com) in:inbox");
+  });
+
   it("pages until it has enough results", async () => {
     const { provider } = harness([
       at("GET", "/messages", (req) =>
@@ -393,9 +399,9 @@ describe("GmailProvider filters", () => {
       at("POST", "/settings/filters", () => json({ id: "f1" })),
     ]);
 
-    const id = await provider.createFilter({ listId: ["news.example.com"] }, { addLabels: ["Receipts"], skipInbox: true });
+    const created = await provider.createFilter({ listId: ["news.example.com"] }, { addLabels: ["Receipts"], skipInbox: true });
 
-    expect(id).toBe("f1");
+    expect(created).toEqual({ id: "f1", existed: false });
     const body = requests.find((r) => r.url.pathname.endsWith("/settings/filters"))?.body as Record<string, unknown>;
     expect(body).toEqual({
       criteria: { query: "list:news.example.com" },
@@ -424,7 +430,7 @@ describe("GmailProvider filters", () => {
         { listId: ["news.example.com"], excludeChats: false },
         { skipInbox: true, markRead: true },
       ),
-    ).toBe("f9");
+    ).toEqual({ id: "f9", existed: true });
   });
 
   it("refuses a filter with more than one user label, which Gmail rejects", async () => {

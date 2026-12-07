@@ -8,6 +8,11 @@ import type { Actions, Criteria } from "@sifter/core";
  * without passing through `core`'s schema (which has no forwarding and no
  * permanent deletion).
  */
+export interface SearchOptions {
+  max?: number;
+  inboxOnly?: boolean;
+}
+
 export interface MailProvider {
   /** The mailbox this provider acts on. */
   readonly account: string;
@@ -26,8 +31,12 @@ export interface MailProvider {
   /** Reads every message of a thread, Trash included where the service allows, with only the named headers. */
   getThread(threadId: string, headers: readonly string[]): Promise<MailMessage[]>;
 
-  /** Finds messages matching the criteria, newest first, up to `max` (default 100), with the service's estimate of the total. */
-  search(criteria: Criteria, options?: { max?: number }): Promise<{ ids: string[]; estimatedTotal: number }>;
+  /**
+   * Finds messages matching the criteria, newest first, up to `max` (default
+   * 100), with the service's estimate of the total; only those in the inbox
+   * when `inboxOnly` is set.
+   */
+  search(criteria: Criteria, options?: SearchOptions): Promise<{ ids: string[]; estimatedTotal: number }>;
 
   /** Applies a rule's actions to existing messages (labels by name, created when missing). */
   applyActions(ids: readonly string[], actions: Actions): Promise<void>;
@@ -40,13 +49,13 @@ export interface MailProvider {
 
   /**
    * Creates a filter from validated criteria and actions; returns its ID.
-   * Creating one identical to an existing filter returns that filter's ID, so
-   * a retried apply is safe. Because of that, the returned ID may belong to a
-   * filter that already existed: a caller replacing filters must never delete
-   * an old ID that is also among the new ones. Gmail allows only one added
-   * label per filter.
+   * Creating one identical to an existing filter returns that filter's ID
+   * with `existed` set, so a retried apply is safe. A caller replacing
+   * filters must never delete an old ID that is also among the new ones, and
+   * must not treat a filter that existed before as its own. Gmail allows only
+   * one added label per filter.
    */
-  createFilter(criteria: Criteria, actions: Actions): Promise<string>;
+  createFilter(criteria: Criteria, actions: Actions): Promise<{ id: string; existed: boolean }>;
 
   /** Deletes a filter; deleting one that no longer exists succeeds. */
   deleteFilter(id: string): Promise<void>;

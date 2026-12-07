@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { FakeMailProvider } from "@sifter/gmail";
 import { AiOutputError, type AiClient, type Interpretation, type InterpretRequest } from "@sifter/ai";
-import { createApp, InMemoryChangeStore, type CallerContext, type Change } from "@sifter/app";
+import { createApp, InMemoryChangeStore, InMemoryRuleStore, type CallerContext, type Change } from "@sifter/app";
 import { readCommand, type OwnerConfig } from "../src/commandIntake.js";
-import { respondToCommand, type ChangeApplier, type CommandOutcome } from "../src/emailAdapter.js";
+import { respondToCommand, type CommandOutcome } from "../src/emailAdapter.js";
 
 function sentIdOf(outcome: CommandOutcome): string {
   if (!("sentId" in outcome)) throw new Error(`nothing was sent (${outcome.kind})`);
@@ -43,20 +43,16 @@ function setup(answers: Array<Interpretation | Error>) {
   };
   const applied: Array<{ id: string; version: number }> = [];
   const store = new InMemoryChangeStore();
-  // Like the real applier: applies a version once, and a repeat only reports it.
-  const apply: ChangeApplier = {
-    async apply(c, changeId, expectedVersion) {
-      const change = (await store.get(c.account, changeId)) as Change;
-      if (change.version !== expectedVersion) throw new Error("version conflict");
-      if (change.status === "pending") {
-        applied.push({ id: change.id, version: change.version });
-        await store.replace({ ...change, status: "applied" }, change.version);
-      }
-      return { summary: `Applied ${change.rule.name}.` };
-    },
+  const app = createApp({ mail, changes: store, rules: new InMemoryRuleStore(), now: () => Date.UTC(2026, 11, 1) });
+  // Records each change the real apply actually applied (not a repeat that only reports it).
+  const realApply = app.apply;
+  app.apply = async (c, changeId, expectedVersion) => {
+    const before = await store.get(c.account, changeId);
+    const result = await realApply(c, changeId, expectedVersion);
+    if (before?.status === "pending") applied.push({ id: changeId, version: expectedVersion });
+    return result;
   };
-  const app = createApp({ mail, changes: store, now: () => Date.UTC(2026, 11, 1) });
-  const deps = { mail, ai, app, apply, owner: OWNER };
+  const deps = { mail, ai, app, owner: OWNER };
   function command(text: string, extra: { inReplyTo?: string; headers?: Record<string, string> } = {}) {
     return mail.addMessage({
       threadId: "t1",
@@ -107,7 +103,8 @@ describe("respondToCommand", () => {
     const outcome = await t.run(id);
     expect(outcome.kind).toBe("applied");
     expect(t.applied).toEqual([{ id, version: 1 }]);
-    expect(t.mail.sent.at(-1)?.text).toContain("Applied Acme billing.");
+    expect(t.mail.sent.at(-1)?.text).toContain('Applied "Acme billing"');
+    expect(t.mail.filters.size).toBe(1);
     // The confirmation goes straight to Trash, leaving a record without clutter.
     const confirmation = await t.mail.getMessage(sentIdOf(outcome));
     expect(confirmation.labelIds).toContain("TRASH");

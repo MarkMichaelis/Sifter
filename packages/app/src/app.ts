@@ -1,8 +1,10 @@
-import { criteriaLength, DEFAULT_MAX_FILTER_CHARS, headersFromList, identifySender, type Actions, type SenderIdentity } from "@sifter/core";
+import { criteriaLength, DEFAULT_MAX_FILTER_CHARS, headersFromList, identifySender, type SenderIdentity } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
+import { applyChange, filtersFor } from "./apply.js";
 import type { ChangeStore } from "./changeStore.js";
+import type { RuleStore } from "./ruleStore.js";
 import { buildPreview, getIfExists } from "./preview.js";
-import { ChangeNotPendingError, PlanError, type CallerContext, type Change, type PlannedFilter, type RuleInput } from "./types.js";
+import { ChangeNotPendingError, PlanError, type CallerContext, type Change } from "./types.js";
 import { validateRuleInput } from "./validate.js";
 
 /** Pending changes expire after 7 days (spec: MCP server and the application API). */
@@ -26,6 +28,7 @@ const EVIDENCE_HEADERS = [
 export interface AppDependencies {
   mail: MailProvider;
   changes: ChangeStore;
+  rules: RuleStore;
   now?: () => number;
 }
 
@@ -50,12 +53,15 @@ export function createApp(deps: AppDependencies) {
   }
 
   async function plan(ctx: CallerContext, input: unknown, evidence: SenderIdentity | undefined) {
-    const rule = validateRuleInput(input, ctx, evidence);
+    let rule = validateRuleInput(input, ctx, evidence);
+    // A rule joining an existing group takes the group's actions, so the preview shows what will happen.
+    const group = rule.group ? await deps.rules.getGroup(ctx.account, rule.group) : undefined;
+    if (group) rule = { ...rule, actions: group.actions };
     if (criteriaLength(rule.criteria) > DEFAULT_MAX_FILTER_CHARS) {
       throw new PlanError(`That filter is too long for Gmail (over ${DEFAULT_MAX_FILTER_CHARS} characters); split it or use a group.`);
     }
     const preview = await buildPreview(deps.mail, ctx, rule.criteria);
-    return { rule, filters: filtersFor(rule), preview };
+    return { rule, filters: filtersFor(rule.criteria, rule.actions), preview };
   }
 
   return {
@@ -107,6 +113,11 @@ export function createApp(deps: AppDependencies) {
       return change;
     },
 
+    /** Applies a change at the version the caller saw; see applyChange. */
+    apply(ctx: CallerContext, changeId: string, expectedVersion: number): Promise<Change> {
+      return applyChange({ ...deps, now }, ctx, changeId, expectedVersion);
+    },
+
     /** The change, if it is still pending and not expired. */
     async getPending(ctx: CallerContext, changeId: string): Promise<Change> {
       const change = await deps.changes.get(ctx.account, changeId);
@@ -119,10 +130,3 @@ export function createApp(deps: AppDependencies) {
 }
 
 export type App = ReturnType<typeof createApp>;
-
-/** One filter per added label, since a Gmail filter adds only one; the other actions go on each. */
-function filtersFor(rule: RuleInput): PlannedFilter[] {
-  const { addLabels, ...rest } = rule.actions;
-  if (!addLabels?.length) return [{ criteria: rule.criteria, actions: rule.actions }];
-  return addLabels.map((label) => ({ criteria: rule.criteria, actions: { ...rest, addLabels: [label] } as Actions }));
-}

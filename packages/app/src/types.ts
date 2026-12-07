@@ -77,6 +77,19 @@ export interface Change {
   channel: CallerContext["channel"];
   createdAt: number;
   expiresAt: number;
+  /** What applying did, once the change is applied. */
+  result?: ApplyResult;
+}
+
+export interface ApplyResult {
+  /** The filters enforcing the change: the rule's own, or the group's after its rebuild. */
+  filterIds: string[];
+  /** Filters that existed before and were adopted rather than created. */
+  adoptedFilterIds: string[];
+  /** Inbox messages the actions were applied to. */
+  processed: number;
+  /** The group the rule joined as a sender, when it did. */
+  group?: string;
 }
 
 /** The request can't be planned as given; the message says why, for the person. */

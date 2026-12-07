@@ -1,0 +1,169 @@
+import { describe, expect, it } from "vitest";
+import { FakeMailProvider } from "@sifter/gmail";
+import {
+  ChangeConflictError,
+  ChangeNotPendingError,
+  createApp,
+  InMemoryChangeStore,
+  InMemoryRuleStore,
+  type CallerContext,
+} from "../src/index.js";
+
+const ctx: CallerContext = { account: "user@example.com", ownerAddresses: ["user@example.com"], channel: "email" };
+
+function setup() {
+  const mail = new FakeMailProvider("user@example.com");
+  const news = (from: string, labelIds: string[], threadId?: string) =>
+    mail.addMessage({
+      ...(threadId ? { threadId } : {}),
+      headers: { From: from, To: "user@example.com", Subject: `From ${from}`, "List-Id": "<billing.acme.example>" },
+      labelIds,
+    });
+  const inbox = news("billing@acme.example", ["INBOX", "UNREAD"], "t-news");
+  const archived = news("billing@acme.example", ["UNREAD"]);
+  const reply = mail.addMessage({ threadId: "t-news", headers: { From: "user@example.com", Subject: "Re: hi" }, labelIds: ["SENT", "UNREAD"] });
+  let now = Date.UTC(2026, 11, 1);
+  const changes = new InMemoryChangeStore();
+  const rules = new InMemoryRuleStore();
+  const app = createApp({ mail, changes, rules, now: () => now });
+  return { mail, app, changes, rules, inbox, archived, reply, advance: (ms: number) => (now += ms) };
+}
+
+const receipts = {
+  name: "Acme billing",
+  criteria: { listId: ["billing.acme.example"] },
+  actions: { addLabels: ["Receipts", "Acme"], skipInbox: true },
+};
+
+describe("apply", () => {
+  it("creates one filter per label, processes matching inbox mail, marks the original thread read and records the rule", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, receipts, { changeId: "cmd-1", messageId: t.inbox, processInbox: true });
+    const applied = await t.app.apply(ctx, "cmd-1", 1);
+
+    expect(applied.status).toBe("applied");
+    expect(t.mail.filters.size).toBe(2);
+    const inbox = await t.mail.getMessage(t.inbox);
+    expect(inbox.labelIds).not.toContain("INBOX");
+    expect(inbox.labelIds).not.toContain("UNREAD");
+    // Mail already archived is left alone; processing is for the inbox.
+    expect((await t.mail.getMessage(t.archived)).labelIds).toEqual(["UNREAD"]);
+    // The thread the command was about is marked read.
+    expect((await t.mail.getMessage(t.reply)).labelIds).not.toContain("UNREAD");
+
+    const rule = await t.rules.getRule(ctx.account, "cmd-1");
+    expect(rule).toMatchObject({ id: "cmd-1", name: "Acme billing", enforcement: "gmail", changeId: "cmd-1" });
+    expect(rule?.filterIds).toEqual([...t.mail.filters.keys()]);
+    expect(rule?.adoptedFilterIds).toEqual([]);
+    expect(applied.result).toMatchObject({ filterIds: rule?.filterIds, processed: 1 });
+  });
+
+  it("leaves existing mail alone for new-mail-only rules", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: false });
+    await t.app.apply(ctx, "cmd-1", 1);
+    expect((await t.mail.getMessage(t.inbox)).labelIds).toContain("INBOX");
+  });
+
+  it("applies once: a repeat reports the applied change and touches nothing", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: true });
+    await t.app.apply(ctx, "cmd-1", 1);
+    const later = t.mail.addMessage({ headers: { From: "billing@acme.example", "List-Id": "<billing.acme.example>" }, labelIds: ["INBOX"] });
+    const again = await t.app.apply(ctx, "cmd-1", 1);
+    expect(again.status).toBe("applied");
+    expect(t.mail.filters.size).toBe(2);
+    expect((await t.mail.getMessage(later)).labelIds).toContain("INBOX");
+  });
+
+  it("finishes an apply that stopped part way, without duplicating anything", async () => {
+    const t = setup();
+    const planned = await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: true });
+    await t.changes.replace({ ...planned, status: "applying" }, 1);
+    // One of its filters was created before it stopped.
+    const first = planned.filters[0]!;
+    await t.mail.createFilter(first.criteria, first.actions);
+    const applied = await t.app.apply(ctx, "cmd-1", 1);
+    expect(applied.status).toBe("applied");
+    expect(t.mail.filters.size).toBe(2);
+  });
+
+  it("refuses another version, and a change that is gone", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: true });
+    await expect(t.app.apply(ctx, "cmd-1", 2)).rejects.toThrow(ChangeConflictError);
+    await expect(t.app.apply(ctx, "nope", 1)).rejects.toThrow(ChangeNotPendingError);
+    t.advance(8 * 24 * 3600_000);
+    await expect(t.app.apply(ctx, "cmd-1", 1)).rejects.toThrow(ChangeNotPendingError);
+    expect(t.mail.filters.size).toBe(0);
+  });
+
+  it("records a filter that already existed as adopted, not as Sifter's", async () => {
+    const t = setup();
+    const { id: handMade } = await t.mail.createFilter({ listId: ["billing.acme.example"] }, { addLabels: ["Receipts"], skipInbox: true });
+    await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: false });
+    await t.app.apply(ctx, "cmd-1", 1);
+    const rule = await t.rules.getRule(ctx.account, "cmd-1");
+    expect(rule?.filterIds).toContain(handMade);
+    expect(rule?.adoptedFilterIds).toEqual([handMade]);
+  });
+
+  it("removes the filters it created when applying fails, and leaves the change pending", async () => {
+    const t = setup();
+    const { id: handMade } = await t.mail.createFilter({ listId: ["billing.acme.example"] }, { addLabels: ["Receipts"], skipInbox: true });
+    await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: true });
+    t.mail.applyActions = async () => {
+      throw new Error("Gmail is down");
+    };
+    await expect(t.app.apply(ctx, "cmd-1", 1)).rejects.toThrow(/Gmail is down/);
+    expect([...t.mail.filters.keys()]).toEqual([handMade]);
+    expect((await t.changes.get(ctx.account, "cmd-1"))?.status).toBe("pending");
+    expect(await t.rules.getRule(ctx.account, "cmd-1")).toBeUndefined();
+  });
+});
+
+describe("apply to a group", () => {
+  const archive = (from: string) => ({ name: `Archive ${from}`, criteria: { from: [from] }, actions: { skipInbox: true, markRead: true }, group: "Auto-archive" });
+
+  it("adds a sender to the group and rebuilds the group's filters, removing the old ones", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, archive("a@one.example"), { changeId: "c1", processInbox: false });
+    await t.app.apply(ctx, "c1", 1);
+    const first = [...t.mail.filters.keys()];
+    expect(first).toHaveLength(1);
+
+    await t.app.planRule(ctx, archive("b@two.example"), { changeId: "c2", processInbox: false });
+    await t.app.apply(ctx, "c2", 1);
+    const group = await t.rules.getGroup(ctx.account, "Auto-archive");
+    expect(group?.members).toEqual([
+      { kind: "address", value: "a@one.example" },
+      { kind: "address", value: "b@two.example" },
+    ]);
+    expect([...t.mail.filters.values()]).toEqual([{ criteria: { from: ["a@one.example", "b@two.example"] }, actions: { skipInbox: true, markRead: true } }]);
+    expect(group?.filterIds).toEqual([...t.mail.filters.keys()]);
+    expect(t.mail.filters.has(first[0]!)).toBe(false);
+  });
+
+  it("plans a new member with the group's own actions", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, archive("a@one.example"), { changeId: "c1", processInbox: false });
+    await t.app.apply(ctx, "c1", 1);
+    const planned = await t.app.planRule(ctx, { ...archive("b@two.example"), actions: { addLabels: ["Other"] } }, { changeId: "c2", processInbox: false });
+    expect(planned.rule.actions).toEqual({ skipInbox: true, markRead: true });
+  });
+
+  it("gives an entry with extra conditions its own filter, tagged with the group", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, archive("a@one.example"), { changeId: "c1", processInbox: false });
+    await t.app.apply(ctx, "c1", 1);
+    const conditional = { ...archive("c@three.example"), criteria: { from: ["c@three.example"], subjectWords: "invoice" } };
+    await t.app.planRule(ctx, conditional, { changeId: "c3", processInbox: false });
+    await t.app.apply(ctx, "c3", 1);
+    const group = await t.rules.getGroup(ctx.account, "Auto-archive");
+    expect(group?.members).toEqual([{ kind: "address", value: "a@one.example" }]);
+    const rule = await t.rules.getRule(ctx.account, "c3");
+    expect(rule).toMatchObject({ group: "Auto-archive" });
+    expect(rule?.filterIds).toHaveLength(1);
+    expect(t.mail.filters.size).toBe(2);
+  });
+});
