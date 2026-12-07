@@ -14,7 +14,7 @@
  * - Never prompts.
  */
 import { execFile } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -54,9 +54,10 @@ export function buildSeedMessages(account: string, dir = FIXTURES): SeedMessage[
       const headers = readFileSync(`${dir}${file}`, "utf8")
         .replace(/\r?\n/g, "\r\n")
         .trimEnd()
-        .replace(/user@example\.com/gi, owner)
-        .replace(/group@example\.com/gi, group)
-        .replace(/<group\.example\.com>/gi, `<${group.replace("@", ".")}>`);
+        // Function replacements, so a "$" in an address is taken literally.
+        .replace(/user@example\.com/gi, () => owner)
+        .replace(/group@example\.com/gi, () => group)
+        .replace(/<group\.example\.com>/gi, () => `<${group.replace("@", ".")}>`);
       const messageId = /^Message-ID:\s*<([^>]+)>/im.exec(headers)?.[1];
       if (!messageId) throw new Error(`${file} has no Message-ID.`);
       const withType = /^Content-Type:/im.test(headers) ? headers : `${headers}\r\nContent-Type: text/plain; charset=UTF-8`;
@@ -79,14 +80,17 @@ export async function seedTestMail(options: SeedOptions): Promise<{ imported: nu
   const log = options.log ?? ((line: string) => console.log(line));
   const token = await options.getToken();
   async function gmail<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const response = await fetchFn(`${GMAIL}${path}`, { ...init, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" } });
+    const headers: Record<string, string> = { authorization: `Bearer ${token}` };
+    if (init.body !== undefined) headers["content-type"] = "application/json";
+    const response = await fetchFn(`${GMAIL}${path}`, { ...init, headers });
     if (!response.ok) throw new Error(`Gmail ${init.method ?? "GET"} ${path.split("?")[0]} failed (${response.status}): ${(await response.text()).slice(0, 200)}`);
     return (await response.json()) as T;
   }
 
   const profile = await gmail<{ messagesTotal?: number }>("/profile");
-  if ((profile.messagesTotal ?? 0) > options.messages.length + MAX_OTHER_MAIL) {
-    throw new Error(`${options.account} holds ${profile.messagesTotal} messages, so it doesn't look like a test account. Nothing was imported.`);
+  // Without a count, assume the worst.
+  if (typeof profile.messagesTotal !== "number" || profile.messagesTotal > options.messages.length + MAX_OTHER_MAIL) {
+    throw new Error(`${options.account} holds ${profile.messagesTotal ?? "an unknown number of"} messages, so it doesn't look like a test account. Nothing was imported.`);
   }
   let imported = 0;
   let skipped = 0;
@@ -111,8 +115,9 @@ export async function seedTestMail(options: SeedOptions): Promise<{ imported: nu
  * signs the JWT as the runtime service account (IAM Credentials signJwt).
  */
 async function delegatedToken(projectId: string, account: string): Promise<string> {
-  const { stdout } = await promisify(execFile)("gcloud", ["auth", "print-access-token"]).catch(() => {
-    throw new Error("gcloud isn't signed in. Run `gcloud auth login`, or run this in Cloud Shell.");
+  const { stdout } = await promisify(execFile)("gcloud", ["auth", "print-access-token"], { shell: process.platform === "win32" }).catch((error: { code?: unknown; stderr?: string }) => {
+    if (error.code === "ENOENT") throw new Error("gcloud isn't installed. Run this in Cloud Shell, or install the Google Cloud CLI.");
+    throw new Error(`gcloud couldn't give an access token; run \`gcloud auth login\`. ${String(error.stderr ?? "").trim().slice(0, 200)}`);
   });
   const serviceAccount = `sifter-runtime@${projectId}.iam.gserviceaccount.com`;
   const iat = Math.floor(Date.now() / 1000);
@@ -123,10 +128,14 @@ async function delegatedToken(projectId: string, account: string): Promise<strin
     body: JSON.stringify({ payload }),
   });
   if (!signed.ok) {
-    throw new Error(
-      `Signing as ${serviceAccount} failed (${signed.status}). Your gcloud account needs the Service Account Token Creator role on it: ` +
-        `gcloud iam service-accounts add-iam-policy-binding ${serviceAccount} --member user:<you> --role roles/iam.serviceAccountTokenCreator`,
-    );
+    const detail = (await signed.text()).slice(0, 200);
+    if (signed.status === 403) {
+      throw new Error(
+        `Signing as ${serviceAccount} was refused. Your gcloud account needs the Service Account Token Creator role on it (it can take a minute to apply): ` +
+          `gcloud iam service-accounts add-iam-policy-binding ${serviceAccount} --member user:<you> --role roles/iam.serviceAccountTokenCreator. ${detail}`,
+      );
+    }
+    throw new Error(`Signing as ${serviceAccount} failed (${signed.status}); check the project ID. ${detail}`);
   }
   const { signedJwt } = (await signed.json()) as { signedJwt: string };
   const exchanged = await fetch(TOKEN_URL, {
@@ -146,7 +155,17 @@ async function main(args: string[]): Promise<void> {
   await seedTestMail({ account, getToken: () => delegatedToken(projectId, account), messages: buildSeedMessages(account) });
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+/** Whether this file is the one Node was asked to run, however its path was written (a symlink, say). */
+export function isMain(moduleUrl: string, argv1: string | undefined): boolean {
+  if (!argv1) return false;
+  try {
+    return realpathSync(fileURLToPath(moduleUrl)) === realpathSync(argv1);
+  } catch {
+    return false;
+  }
+}
+
+if (isMain(import.meta.url, process.argv[1])) {
   main(process.argv.slice(2)).catch((error: unknown) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
