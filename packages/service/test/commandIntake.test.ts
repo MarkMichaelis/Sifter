@@ -546,6 +546,18 @@ describe("readCommand", () => {
     expect(Date.now() - started).toBeLessThan(1000);
   });
 
+  it("still lets the owner's confirm skip the preview for a newsletter with ordinary encoded-word headers", async () => {
+    for (const subject of ["=?utf-8?q?Caf=C3=A9_news?=", "=?iso-2022-jp?b?GyRCJEskWyRzGyhC?="]) {
+      const mail = mailbox();
+      const { command } = replyScenario(mail, {
+        originalHeaders: { Subject: subject, From: "=?utf-8?q?Caf=C3=A9?= <news@acme.example>" },
+        text: "Confirmed.\n\nOn Mon, 1 Dec 2026 at 09:00, Acme News <news@acme.example> wrote:\n> Big sale!\n",
+      });
+      const result = await readCommand(mail, OWNER, command);
+      expect(result.kind === "command" && result.command.options.applyWithoutPreview, subject).toBe(true);
+    }
+  });
+
   it("checks the thread's copy of the original's headers when the full fetch returns none", async () => {
     const mail = mailbox();
     const { newsletter, command } = replyScenario(mail, {
