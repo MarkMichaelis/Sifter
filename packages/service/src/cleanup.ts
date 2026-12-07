@@ -12,7 +12,7 @@ export function commandFilter(owner: OwnerConfig): { criteria: Criteria; actions
   const to = owner.addresses.flatMap((address) => {
     const lower = address.trim().toLowerCase();
     const at = lower.lastIndexOf("@");
-    if (at <= 0) throw new Error(`Not an email address: ${address}`);
+    if (at <= 0 || at === lower.length - 1 || lower.indexOf("@") !== at) throw new Error(`Not an email address: ${address}`);
     return COMMAND_TAGS.map((tag) => `${lower.slice(0, at)}+${tag}${lower.slice(at)}`);
   });
   return { criteria: { to }, actions: { addLabels: [COMMAND_LABEL], skipInbox: true, markRead: true } };

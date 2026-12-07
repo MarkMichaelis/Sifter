@@ -198,7 +198,7 @@ describe("respondToCommand", () => {
   });
 
   it("retries rather than answering when a permanent error comes after recording started, so the change is finished later", async () => {
-    const t = setup([createRule]);
+    const t = setup([createRule, createRule]);
     const putRule = t.rules.putRule.bind(t.rules);
     t.rules.putRule = async () => {
       throw Object.assign(new Error("Cell too large"), { status: 400 });
@@ -207,7 +207,11 @@ describe("respondToCommand", () => {
     await expect(t.run(id)).rejects.toThrow(/Cell too large/);
     expect(t.mail.sent).toHaveLength(0);
     expect((await t.mail.getMessage(id)).labelIds).not.toContain(t.mail.labelId("_sift/error"));
+    expect((await t.store.get(ctx.account, id))?.status).toBe("applying");
     t.rules.putRule = putRule;
+    // The retry (the failed attempt released its lease) finishes the change and confirms it.
+    expect((await t.run(id)).kind).toBe("applied");
+    expect(t.mail.filters.size).toBe(1);
   });
 
   it("doesn't take a message someone else sent for Sifter's answer", async () => {
