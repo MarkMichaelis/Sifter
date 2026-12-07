@@ -36,7 +36,8 @@ describe("FakeMailProvider", () => {
   it("returns the same ID for an identical filter, as the Gmail provider does", async () => {
     const mail = new FakeMailProvider(ACCOUNT);
     const first = await mail.createFilter({ listId: ["news.example.com"] }, { skipInbox: true });
-    expect(await mail.createFilter({ listId: ["news.example.com"] }, { skipInbox: true })).toBe(first);
+    expect(first.existed).toBe(false);
+    expect(await mail.createFilter({ listId: ["news.example.com"] }, { skipInbox: true })).toEqual({ id: first.id, existed: true });
     expect(mail.filters.size).toBe(1);
   });
 
@@ -44,6 +45,13 @@ describe("FakeMailProvider", () => {
     const mail = new FakeMailProvider(ACCOUNT);
     await expect(mail.send({ to: [ACCOUNT], subject: "Hi", text: "x", headers: { Bcc: "x@example.org" } })).rejects.toThrow(/header/);
     await expect(mail.createFilter({ listId: ["a.example.com"] }, { addLabels: ["A", "B"] })).rejects.toThrow(/one label/i);
+  });
+
+  it("searches only the inbox when asked", async () => {
+    const mail = new FakeMailProvider("user@example.com");
+    const inInbox = mail.addMessage({ headers: { From: "a@b.example" }, labelIds: ["INBOX"] });
+    mail.addMessage({ headers: { From: "a@b.example" }, labelIds: [] });
+    expect((await mail.search({ from: ["a@b.example"] }, { inboxOnly: true })).ids).toEqual([inInbox]);
   });
 
   it("puts messages in the inbox as unread", async () => {
@@ -71,7 +79,7 @@ describe("FakeMailProvider", () => {
     await mail.trash([id]);
     expect((await mail.getMessage(id)).labelIds).toContain("TRASH");
 
-    const filterId = await mail.createFilter({ listId: ["news.example.com"] }, { skipInbox: true });
+    const { id: filterId } = await mail.createFilter({ listId: ["news.example.com"] }, { skipInbox: true });
     expect(mail.filters.get(filterId)).toEqual({ criteria: { listId: ["news.example.com"] }, actions: { skipInbox: true } });
     await mail.deleteFilter(filterId);
     await mail.deleteFilter(filterId);

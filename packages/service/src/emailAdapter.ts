@@ -11,21 +11,10 @@ import { AiOutputError, type AiClient, type RepliedToSummary } from "@sifter/ai"
 import { ChangeNotPendingError, PlanError, type App, type CallerContext, type Change } from "@sifter/app";
 import { SIFTER_CHANGE_HEADER, SIFTER_COMMAND_HEADER, SIFTER_PREVIEW_HEADER, type Command, type OwnerConfig } from "./commandIntake.js";
 
-/**
- * Applies a change (#26), which owns its status from then on. Applying the
- * version given; a change already applying or applied at that version is only
- * finished or reported again, never applied twice. A change at another
- * version is refused.
- */
-export interface ChangeApplier {
-  apply(ctx: CallerContext, changeId: string, expectedVersion: number): Promise<{ summary: string }>;
-}
-
 export interface EmailAdapterDeps {
   mail: MailProvider;
   ai: AiClient;
   app: App;
-  apply: ChangeApplier;
   owner: OwnerConfig;
 }
 
@@ -127,7 +116,8 @@ function preview(deps: EmailAdapterDeps, command: Command, change: Change, note?
 }
 
 async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, change: Change): Promise<CommandOutcome> {
-  const { summary } = await deps.apply.apply(ctx, change.id, change.version);
+  const applied = await deps.app.apply(ctx, change.id, change.version);
+  const summary = renderApplied(applied);
   // Applied without a preview: the confirmation goes straight to Trash (spec step 6, decision 5).
   const silent = command.options.applyWithoutPreview && !command.repliedTo?.isSifterReply;
   return reply(deps, command, "applied", summary, change.id, undefined, { silent });
@@ -236,6 +226,20 @@ export function renderPreview(change: Change): string {
       lines.push(cells.map((c) => clean(c).replace(/\|/g, "/")).join(" | "));
     }
   }
+  return lines.join("\n");
+}
+
+/** The confirmation email. */
+export function renderApplied(change: Change): string {
+  const result = change.result;
+  const filters = result?.filterIds.length ?? 0;
+  const lines = [
+    `Applied "${clean(change.rule.name)}": \`${clean(change.preview.query, 1300)}\` → ${describeActions(change.rule.actions)}.`,
+    result?.group
+      ? `It is in the group ${clean(result.group, 80)}, now ${filters} Gmail filter${filters === 1 ? "" : "s"}.`
+      : `${filters} Gmail filter${filters === 1 ? "" : "s"}.`,
+  ];
+  if (change.processInbox) lines.push(`${result?.processed ?? 0} message${result?.processed === 1 ? "" : "s"} in your inbox updated.`);
   return lines.join("\n");
 }
 

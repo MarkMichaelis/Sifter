@@ -5,6 +5,7 @@ import {
   type MailMessage,
   type MailProvider,
   type OutgoingMessage,
+  type SearchOptions,
 } from "./mailProvider.js";
 
 interface StoredMessage extends MailMessage {
@@ -107,7 +108,7 @@ export class FakeMailProvider implements MailProvider {
     return Promise.all(ids.map((id) => this.getMessage(id, { headers })));
   }
 
-  async search(criteria: Criteria, options: { max?: number } = {}): Promise<{ ids: string[]; estimatedTotal: number }> {
+  async search(criteria: Criteria, options: SearchOptions = {}): Promise<{ ids: string[]; estimatedTotal: number }> {
     const parsed = Criteria.parse(criteria);
     const supported = new Set(["from", "to", "listId", "subjectWords", "hasWords"]);
     for (const key of Object.keys(parsed)) {
@@ -120,6 +121,7 @@ export class FakeMailProvider implements MailProvider {
     }
     const found = [...this.messages.values()]
       .filter((m) => !m.labelIds.includes("TRASH") && !m.labelIds.includes("SPAM") && matches(m, parsed))
+      .filter((m) => !options.inboxOnly || m.labelIds.includes("INBOX"))
       .sort((a, b) => (a.addedAt > b.addedAt ? -1 : 1))
       .map((m) => m.id);
     const max = options.max ?? 100;
@@ -161,16 +163,16 @@ export class FakeMailProvider implements MailProvider {
     }
   }
 
-  async createFilter(criteria: Criteria, actions: Actions): Promise<string> {
+  async createFilter(criteria: Criteria, actions: Actions): Promise<{ id: string; existed: boolean }> {
     const filter = { criteria: Criteria.parse(criteria), actions: Actions.parse(actions) };
     assertFilterLabels(filter.actions);
     // Like Gmail, an identical filter isn't created twice.
     for (const [id, existing] of this.filters) {
-      if (JSON.stringify(existing) === JSON.stringify(filter)) return id;
+      if (JSON.stringify(existing) === JSON.stringify(filter)) return { id, existed: true };
     }
     const id = `filter-${this.nextId++}`;
     this.filters.set(id, filter);
-    return id;
+    return { id, existed: false };
   }
 
   async deleteFilter(id: string): Promise<void> {

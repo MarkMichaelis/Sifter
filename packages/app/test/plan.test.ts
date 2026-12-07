@@ -3,6 +3,7 @@ import { FakeMailProvider, GmailApiError } from "@sifter/gmail";
 import {
   ChangeNotPendingError,
   InMemoryChangeStore,
+  InMemoryRuleStore,
   PlanError,
   createApp,
   validateRuleInput,
@@ -30,7 +31,7 @@ function setup() {
   mail.addMessage({ headers: { From: "Other <x@other.example>", Subject: "Hello" } });
   let now = Date.UTC(2026, 11, 1);
   const store = new InMemoryChangeStore();
-  const app = createApp({ mail, changes: store, now: () => now });
+  const app = createApp({ mail, changes: store, rules: new InMemoryRuleStore(), now: () => now });
   return { mail, app, store, advance: (ms: number) => (now += ms) };
 }
 
