@@ -91,19 +91,24 @@ function trimChars(text: string, chars: string): string {
 /** Any of these in a sentence means it isn't asking for the inbox. */
 const NEGATION = /\b(no|not|never|without|nothing|none|neither|nor|cannot|except|excluding|avoid|unless|rather|instead|stop|dont|cant|wont|doesnt|didnt|shouldnt|wouldnt|couldnt|isnt|arent|wasnt|werent|hasnt|havent|hadnt|mustnt|aint)\b|n't\b/;
 
-const NEW_MAIL = String.raw`(new|future|incoming|upcoming)\s+(mail|messages|emails)`;
-const FROM_NOW = String.raw`(from\s+now\s+on|going\s+forward|from\s+here\s+on(\s+out)?)`;
+const NEW_MAIL = String.raw`(new|future|incoming|upcoming)\s+(mail|e-?mails?|messages?)`;
+const FROM_NOW = String.raw`(from\s+now\s+on|going\s+forwards?|from\s+here\s+on(\s+out)?)`;
+/** "Only" or "just" that isn't negated: "not just new mail" asks for more than new mail. Checked only at a word start, so it stays fast. */
+const ONLY = String.raw`\b(?<!(\bnot|n't|\bnt)\s+)(only|just)`;
+/** The end of a clause, so "from now on only archive these" and "just going forward this to you" don't count. */
+const CLAUSE_END = String.raw`(?=\s*([.,;:!?)\n]|and\b|please\b|$))`;
 /**
  * Other ways of saying "new mail only". "From now on" and "going forward" count only with "only" or "just" beside them,
  * since on their own they usually say what the rule does ("from now on, archive these"), not that the inbox is left alone.
+ * Either counts only where the clause ends, since "from now on only archive these" also says what the rule does.
  */
 const NEW_MAIL_ONLY = [
   new RegExp(String.raw`\b${NEW_MAIL}\s+only\b`),
-  new RegExp(String.raw`\b(only|just)\s+(for\s+|to\s+)?${NEW_MAIL}\b`),
-  new RegExp(String.raw`\b${FROM_NOW}\s+only\b`),
-  new RegExp(String.raw`\b(only|just)\s+${FROM_NOW}`),
-  /\b(not|non-?|never)\s*retroactive(ly)?\b/,
-  /\b(don'?t|do\s+not)\s+apply\s+(it\s+|this\s+|that\s+|them\s+)?retroactively\b/,
+  new RegExp(String.raw`${ONLY}\s+(apply\s+(it\s+|this\s+|them\s+)?)?(for\s+|to\s+|on\s+)?${NEW_MAIL}\b`),
+  new RegExp(String.raw`\b${FROM_NOW}\s+only\b${CLAUSE_END}`),
+  new RegExp(String.raw`${ONLY}\s+${FROM_NOW}\b${CLAUSE_END}`),
+  /\b(not|non-?|never)\s*retro-?active(ly)?\b/,
+  /\b(don'?t|do\s+not)\s+(apply|make)\s+(it\s+|this\s+|that\s+|them\s+)?retro-?active(ly)?\b/,
 ];
 
 // "Apply now" is deliberately absent: it is a common marketing call to action.
