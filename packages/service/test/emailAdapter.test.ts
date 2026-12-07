@@ -426,6 +426,20 @@ describe("respondToCommand", () => {
     expect(t.mail.filters.size).toBe(1);
   });
 
+  it("previews a confirmed delete when the name only appears inside other words, or another rule's name is there too", async () => {
+    const art: Interpretation = { intent: "create", rule: { name: "Art", criteria: { from: ["art@shop.example"] }, actions: { skipInbox: true } } };
+    const acme: Interpretation = { intent: "create", rule: { name: "Acme", criteria: { from: ["acme@shop.example"] }, actions: { skipInbox: true } } };
+    const t = setup([art, acme, createRule, { intent: "delete", target: "Art" }, { intent: "delete", target: "Acme" }]);
+    for (const what of ["Archive art.", "Archive acme.", "Label these Receipts."]) {
+      await t.run(t.command(`${what} Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n`));
+    }
+    const fresh = (text: string) => t.command(text, { headers: { "In-Reply-To": "", Subject: "Sifter" } });
+    expect((await t.run(fresh("Delete the smart rule. Confirm."))).kind).toBe("previewed");
+    expect(t.mail.sent.at(-1)?.text).toMatch(/didn't name the rule exactly/);
+    expect((await t.run(fresh("Delete the Acme billing rule. Confirm."))).kind).toBe("previewed");
+    expect(t.mail.filters.size).toBe(3);
+  });
+
   it("asks for a distinguishing word when rules share a name, and answers a delete asked in reply to a preview", async () => {
     const twin: Interpretation = { intent: "create", rule: { name: "Acme billing", criteria: { from: ["deals@acme.example"] }, actions: { skipInbox: true } } };
     const t = setup([createRule, twin, { intent: "delete", target: "Acme billing" }, createRule, { intent: "delete", target: "Acme billing" }]);

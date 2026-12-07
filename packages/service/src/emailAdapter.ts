@@ -375,10 +375,23 @@ async function planDelete(deps: EmailAdapterDeps, ctx: CallerContext, command: C
     if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300));
     throw error;
   }
-  // Confirm skips the preview only when your own words name the rule exactly; the AI's words alone never delete unseen.
-  const named = exact.length === 1 && command.text.toLowerCase().includes(exact[0]!.name.trim().toLowerCase());
-  if (command.options.applyWithoutPreview && named) return applyAndConfirm(deps, ctx, command, change);
-  return preview(deps, command, change);
+  // Confirm skips the preview only when your own words name this rule, as whole words, and no other rule (decision 34).
+  if (!command.options.applyWithoutPreview) return preview(deps, command, change);
+  const names = (r: { name: string }) => namesInText(command.text, r.name);
+  if (exact.length === 1 && names(exact[0]!) && !all.some((r) => r.id !== exact[0]!.id && names(r))) return applyAndConfirm(deps, ctx, command, change);
+  return preview(deps, command, change, "Your command didn't name the rule exactly, so nothing was deleted yet. Here is the preview.");
+}
+
+/** The name appears in the text as whole words (not inside a longer word), ignoring case and spacing. */
+function namesInText(text: string, name: string): boolean {
+  const squash = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+  const n = squash(name);
+  if (!n) return false;
+  const t = ` ${squash(text)} `;
+  for (let i = t.indexOf(n); i >= 0; i = t.indexOf(n, i + 1)) {
+    if (!/[\p{L}\p{N}]/u.test(t[i - 1] ?? " ") && !/[\p{L}\p{N}]/u.test(t[i + n.length] ?? " ")) return true;
+  }
+  return false;
 }
 
 /** At most this many rules, or group senders, in one list reply. */
