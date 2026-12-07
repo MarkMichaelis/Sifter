@@ -1,0 +1,14 @@
+{
+  "id": "msg_recorded",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-opus-5-5",
+  "content": [
+    { "type": "thinking", "thinking": "", "signature": "recorded" },
+    { "type": "text", "text": "{\"intent\":\"add_to_group\",\"group\":\"Auto-archive\",\"member\":{\"kind\":\"domain\",\"value\":\"@shop.example\"}}" }
+  ],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "stop_details": null,
+  "usage": { "input_tokens": 790, "output_tokens": 38 }
+}

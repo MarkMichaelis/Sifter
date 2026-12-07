@@ -1,0 +1,13 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "role": "model",
+        "parts": [{ "text": "{\"intent\":\"create\",\"rule\":{\"name\":\"Acme News\",\"criteria\":{\"listId\":[\"news.acme.example\"]},\"actions\":{\"skipInbox\":true,\"markRead\":true}}}" }]
+      },
+      "finishReason": "STOP"
+    }
+  ],
+  "modelVersion": "recorded-shape",
+  "usageMetadata": { "promptTokenCount": 812, "candidatesTokenCount": 41, "totalTokenCount": 853 }
+}
