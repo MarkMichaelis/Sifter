@@ -545,6 +545,10 @@ describe("rule validation without false refusals", () => {
       "acm\uff45\u034f\uff2f\uff32\u034f\uff46a\uff4d\u180b\uff49ly",
       "acm\u00e9\u034f\uff2f\uff32\u034f\uff46a\uff4d\u17b4\uff49ly",
       "acme OR \u0192amily",
+      "acme\u2764\ufe0fOR\u2764\ufe0ffamily",
+      "fam\u2139\ufe0fly",
+      "fam\u2764\ufe0f\u200dily",
+      "acme \u2139\ufe0fOR family",
     ]) {
       expect(rule({ from: ["family@example.com"], hasWords }, groupCtx), JSON.stringify(hasWords)).toThrow(PlanError);
       expect(rule({ from: ["family@example.com"], subjectWords: hasWords }, groupCtx), `subject ${JSON.stringify(hasWords)}`).toThrow(PlanError);
