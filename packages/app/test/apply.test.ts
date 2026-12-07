@@ -270,6 +270,39 @@ describe("apply when something fails part way", () => {
     expect((await t.app.apply(ctx, "cmd-1", 1)).status).toBe("applied");
   });
 
+  it("refuses a revision that read the change before an apply took it, leaving the apply's filters recorded", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: false });
+    const search = t.mail.search.bind(t.mail);
+    t.mail.search = async (criteria, options) => {
+      t.mail.search = search;
+      expect((await t.app.apply(ctx, "cmd-1", 1)).status).toBe("applied");
+      return search(criteria, options);
+    };
+    await expect(t.app.revise(ctx, "cmd-1", { ...receipts, actions: { addLabels: ["Other"] } })).rejects.toThrow(ChangeConflictError);
+    const stored = await t.changes.get(ctx.account, "cmd-1");
+    expect(stored?.status).toBe("applied");
+    expect((await t.rules.getRule(ctx.account, "cmd-1"))?.filterIds).toEqual([...t.mail.filters.keys()]);
+  });
+
+  it("keeps its filters for a later attempt when it can't confirm it still holds the change", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: true });
+    const replace = t.changes.replace.bind(t.changes);
+    t.mail.search = async () => {
+      t.changes.replace = async () => {
+        throw new Error("store unavailable");
+      };
+      throw new Error("search unavailable");
+    };
+    await expect(t.app.apply(ctx, "cmd-1", 1)).rejects.toThrow(/search unavailable/);
+    t.changes.replace = replace;
+    expect(t.mail.filters.size).toBe(2);
+    const stored = await t.changes.get(ctx.account, "cmd-1");
+    expect(stored?.status).toBe("applying");
+    expect(stored?.progress?.createdFilterIds).toHaveLength(2);
+  });
+
   it("makes another attempt wait while one holds the change, and lets it take over once that one's time is up", async () => {
     const t = setup();
     const planned = await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: false });
