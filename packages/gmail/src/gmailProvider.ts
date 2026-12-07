@@ -123,7 +123,11 @@ export class GmailProvider implements MailProvider {
 
   async search(criteria: Criteria, options: SearchOptions = {}): Promise<{ ids: string[]; estimatedTotal: number }> {
     const query = toGmailSearchQuery(Criteria.parse(criteria));
-    const q = options.inboxOnly ? `(${query}) in:inbox` : query;
+    const scopes = [
+      ...(options.inboxOnly ? ["in:inbox"] : []),
+      ...(options.receivedSince !== undefined ? [`after:${Math.floor(options.receivedSince / 1000)}`] : []),
+    ];
+    const q = scopes.length ? `(${query}) ${scopes.join(" ")}` : query;
     const max = options.max ?? 100;
     if (max <= 0) return { ids: [], estimatedTotal: 0 };
     const ids: string[] = [];
@@ -132,7 +136,7 @@ export class GmailProvider implements MailProvider {
     do {
       const page = await this.call<{ messages?: { id: string }[]; nextPageToken?: string; resultSizeEstimate?: number }>(
         "messages.list",
-        { path: "/messages", query: { q, maxResults: Math.min(max - ids.length, LIST_PAGE_LIMIT), pageToken } },
+        { path: "/messages", query: { q, maxResults: Math.min(max - ids.length, LIST_PAGE_LIMIT), pageToken, ...(options.includeSpamTrash ? { includeSpamTrash: "true" } : {}) } },
       );
       if (!ids.length) estimatedTotal = page.resultSizeEstimate ?? 0;
       ids.push(...(page.messages ?? []).map((m) => m.id));

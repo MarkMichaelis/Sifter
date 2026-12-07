@@ -1,4 +1,4 @@
-import { type Actions, criteriaLength, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, type GroupMember, type SenderIdentity } from "@sifter/core";
+import { type Actions, type AnalysisFinding, analyzeRules, criteriaLength, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, type GroupMember, type SenderIdentity } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
 import { applyChange, filtersFor, sameMember } from "./apply.js";
 import { memberCriteria, normalMember } from "./members.js";
@@ -10,6 +10,11 @@ import { ChangeNotPendingError, PlanError, type CallerContext, type Change, type
 import { validateRuleInput } from "./validate.js";
 
 /** The headers matchesHeaders reads, besides a rule's own header. */
+/** Imported rules are named for the filter they took over. */
+const IMPORT_PREFIX = "import-";
+/** A filter that matched no mail received in this long is unused. */
+const UNUSED_AFTER_MS = 365 * 24 * 60 * 60 * 1000;
+
 const SIFTER_HEADERS = ["From", "To", "Cc", "Delivered-To", "List-Id"];
 
 /** Pending changes expire after 7 days (spec: MCP server and the application API). */
@@ -220,7 +225,7 @@ export function createApp(deps: AppDependencies) {
           result.unmanaged.push({ filterId: filter.id, reason: taken.reason });
           continue;
         }
-        const id = `import-${filter.id}`;
+        const id = `${IMPORT_PREFIX}${filter.id}`;
         const rule: StoredRule = { id, ...taken.rule, enforcement: "gmail", filterIds: [filter.id], adoptedFilterIds: [], changeId: id };
         // The log row first: it is idempotent, and the rule then marks the filter as managed, so a re-run after a crash between them completes the pair.
         await deps.rules.logChange(ctx.account, {
@@ -237,6 +242,27 @@ export function createApp(deps: AppDependencies) {
         result.imported.push(filter.id);
       }
       return result;
+    },
+
+    /**
+     * Finds what can be consolidated among the imported rules (spec:
+     * Importing and consolidating existing filters, step 3): duplicates,
+     * rules covered by a broader one, unused rules, conflicts and merges.
+     * A rule is unused when a search finds no mail it matches received in
+     * the last year, Spam and Trash included; one that moves mail to Trash
+     * is never called unused, since Trash empties after 30 days. Changes
+     * nothing.
+     */
+    async analyzeImport(ctx: CallerContext): Promise<{ analyzed: number; findings: AnalysisFinding[] }> {
+      const imported = (await deps.rules.listRules(ctx.account)).filter((r) => r.id.startsWith(IMPORT_PREFIX) && !r.group);
+      const since = now() - UNUSED_AFTER_MS;
+      const unused = new Set<string>();
+      for (const rule of imported) {
+        if (rule.actions.trash) continue;
+        const { ids } = await deps.mail.search(rule.criteria, { max: 1, receivedSince: since, includeSpamTrash: true });
+        if (!ids.length) unused.add(rule.id);
+      }
+      return { analyzed: imported.length, findings: analyzeRules(imported, unused) };
     },
 
     /** Applies a change at the version the caller saw; see applyChange. */

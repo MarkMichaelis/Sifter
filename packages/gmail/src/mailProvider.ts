@@ -11,6 +11,10 @@ import type { Actions, Criteria, ExistingFilter } from "@sifter/core";
 export interface SearchOptions {
   max?: number;
   inboxOnly?: boolean;
+  /** Only mail received at or after this time (milliseconds since the epoch). */
+  receivedSince?: number;
+  /** Search Spam and Trash too, which Gmail leaves out by default. */
+  includeSpamTrash?: boolean;
 }
 
 export interface MailProvider {
