@@ -44,6 +44,12 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
   // Take the change: only if no other attempt took it since it was read.
   const attemptId = randomUUID();
   const ownIds = new Set(stored.progress?.createdFilterIds ?? []);
+  if (ownIds.size && !stored.progress?.commitStarted) {
+    // A leftover filter another rule or group has adopted since is theirs now, so this change must not count it as its own.
+    // (Once recording has started, the records naming these filters may be this change's own, so they are left as they are.)
+    const inUse = await filterIdsInUse(deps, ctx).catch(() => new Set<string>());
+    for (const id of inUse) ownIds.delete(id);
+  }
   let change: Change = {
     ...stored,
     status: "applying",
@@ -62,7 +68,8 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
     // Another attempt took the same version first: it is being applied, so this is one to retry, not a dead change.
     const current = await deps.changes.get(ctx.account, changeId);
     if (current?.version === expectedVersion && current.status === "applied") return current;
-    if (current?.version === expectedVersion && current.status === "applying") throw new ChangeBusyError(changeId);
+    // Pending again means the winner rolled back in the meantime: still applicable, so retried too.
+    if (current?.version === expectedVersion && (current.status === "applying" || current.status === "pending")) throw new ChangeBusyError(changeId);
     if (current?.version === expectedVersion && (current.status === "undoing" || current.status === "undone")) throw new ChangeNotPendingError(changeId, `is ${current.status}`);
     throw error;
   }
@@ -324,17 +331,17 @@ export async function rebuildGroup(
   return { ...group, members, filterIds, adoptedFilterIds: adopted, staleFilterIds: [...new Set(stale)] };
 }
 
-/**
- * Best effort, after a group is recorded: deletes its stale filters, and any
- * it can't delete stay stale for the next rebuild. Only the stale list is
- * updated, on the group as it is now, so a change recorded meanwhile stands.
- */
 /** Every filter a stored rule or group names, as its own or adopted. */
 async function filterIdsInUse(deps: ApplyDependencies, ctx: CallerContext): Promise<Set<string>> {
   const [rules, groups] = await Promise.all([deps.rules.listRules(ctx.account), deps.rules.listGroups(ctx.account)]);
   return new Set([...rules, ...groups].flatMap((r) => [...r.filterIds, ...r.adoptedFilterIds]));
 }
 
+/**
+ * Best effort, after a group is recorded: deletes its stale filters, and any
+ * it can't delete stay stale for the next rebuild. Only the stale list is
+ * updated, on the group as it is now, so a change recorded meanwhile stands.
+ */
 async function deleteStaleFilters(deps: ApplyDependencies, ctx: CallerContext, group: StoredGroup): Promise<void> {
   const deleted: string[] = [];
   for (const id of group.staleFilterIds) await deps.mail.deleteFilter(id).then(() => deleted.push(id), () => undefined);
