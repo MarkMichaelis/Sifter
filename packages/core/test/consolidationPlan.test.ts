@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildConsolidationPlan, type PlanRule } from "../src/index.js";
+import { buildConsolidationPlan, groupMembersLength, type PlanRule } from "../src/index.js";
 
 const rule = (id: string, filterIds: string[], criteria: PlanRule["criteria"], actions: PlanRule["actions"]): PlanRule => ({ id, name: `Imported filter: ${id}`, filterIds, criteria, actions });
 
@@ -104,5 +104,16 @@ describe("building a consolidation plan", () => {
       [],
     );
     expect(single).toEqual({ before: 2, after: 2, items: [] });
+  });
+
+  it("doesn't propose a merge whose senders are more than one group can hold", () => {
+    const rules = [rule("r1", ["f1"], { from: ["a@one.example"] }, { skipInbox: true }), rule("r2", ["f2"], { from: ["b@two.example"] }, { skipInbox: true })];
+    const findings = [{ kind: "merge" as const, ruleIds: ["r1", "r2"], actions: { skipInbox: true }, senders: ["a@one.example", "b@two.example"] }];
+    const length = groupMembersLength([
+      { kind: "address", value: "a@one.example" },
+      { kind: "address", value: "b@two.example" },
+    ]);
+    expect(buildConsolidationPlan(rules, findings, [], 0, { maxGroupMembersLength: length }).items).toHaveLength(1);
+    expect(buildConsolidationPlan(rules, findings, [], 0, { maxGroupMembersLength: length - 1 }).items).toEqual([]);
   });
 });

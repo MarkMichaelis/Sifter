@@ -6,6 +6,10 @@ import type { TokenSource } from "@sifter/gmail";
 const BASE = "https://sheets.googleapis.com/v4/spreadsheets";
 const REQUEST_TIMEOUT_MS = 30_000;
 const MAX_ATTEMPTS = 4;
+/** The most characters a Google Sheets cell holds. */
+const MAX_CELL_CHARS = 50_000;
+/** The longest wait for a rate limit: Sheets' quotas are per minute. */
+const MAX_RATE_LIMIT_WAIT_MS = 30_000;
 
 /**
  * The OAuth scope the rule spreadsheet needs, authorized for domain-wide
@@ -84,6 +88,11 @@ export async function createRuleSpreadsheet(options: ClientOptions & { account: 
  * to come one at a time (an account's commands are handled in order).
  */
 export class SheetsRuleStore implements RuleStore {
+  /**
+   * A group's members are one JSON cell, and a Sheets cell holds at most
+   * 50,000 characters: this leaves a margin (about 1,000 addresses).
+   */
+  readonly maxGroupMembersLength = MAX_CELL_CHARS - 1_000;
   private readonly client: SheetsClient;
 
   constructor(private readonly options: SheetsRuleStoreOptions) {
@@ -436,7 +445,7 @@ export class SheetsClient {
       // A rate limit means nothing happened; a server error may have, so only retry it when that is safe.
       const retryable = res.status === 429 || (res.status >= 500 && retryUnsure);
       if (retryable && attempt < MAX_ATTEMPTS) {
-        await this.sleep(backoff(attempt));
+        await this.sleep(res.status === 429 ? rateLimitWait(attempt, res.headers.get("retry-after")) : backoff(attempt));
         continue;
       }
       throw new SheetsApiError(res.status, operation, errorMessage(body));
@@ -446,6 +455,16 @@ export class SheetsClient {
 
 function valuesUrl(spreadsheetId: string, range: string): string {
   return `${BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`;
+}
+
+/**
+ * How long to wait after a rate limit: Retry-After when Sheets gives it,
+ * otherwise 5, 10 then 20 seconds, since its quotas refill per minute.
+ */
+function rateLimitWait(attempt: number, retryAfter: string | null): number {
+  const seconds = retryAfter !== null && /^\d+$/.test(retryAfter.trim()) ? Number(retryAfter) : undefined;
+  const ms = seconds !== undefined ? seconds * 1000 : 5_000 * 2 ** (attempt - 1) + Math.floor(Math.random() * 1_000);
+  return Math.min(ms, MAX_RATE_LIMIT_WAIT_MS);
 }
 
 function backoff(attempt: number): number {

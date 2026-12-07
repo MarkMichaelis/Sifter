@@ -6,9 +6,9 @@ const ctx: CallerContext = { account: "user@example.com", ownerAddresses: ["user
 const DAY = 24 * 60 * 60 * 1000;
 const inbox = { addLabels: [], removeLabels: [{ id: "INBOX" }] };
 
-function setup() {
+function setup(options: { maxGroupMembersLength?: number } = {}) {
   const mail = new FakeMailProvider("user@example.com");
-  const rules = new InMemoryRuleStore();
+  const rules = new InMemoryRuleStore(options);
   const plans = new InMemoryImportPlanStore();
   let time = Date.UTC(2026, 11, 7);
   const app = createApp({ mail, changes: new InMemoryChangeStore(), rules, backups: { save: async () => "file" }, importPlans: plans, now: () => time });
@@ -211,5 +211,24 @@ describe("applying an approved import plan", () => {
     t.advance(1000);
     await t.plans.createIfAbsent({ ...(await t.plans.get(ctx.account, "imp-1"))!, id: "imp-2", createdAt: Date.UTC(2026, 11, 7) + 1000 });
     await expect(t.app.applyImport(ctx, "imp-1")).rejects.toThrow(/newer/);
+  });
+
+  it("doesn't propose a merge too big for one group in the rule spreadsheet", async () => {
+    const t = setup({ maxGroupMembersLength: 60 });
+    const { plan } = await planned(t);
+    expect(plan.plan.items.map((i) => i.kind)).toEqual(["duplicate", "conflict"]);
+  });
+
+  it("skips, before touching Gmail, a planned merge the rule spreadsheet can no longer hold", async () => {
+    const t = setup();
+    const { plan, m1 } = await planned(t);
+    // The store's limit tightens after planning (a different store, say).
+    (t.rules as { maxGroupMembersLength?: number }).maxGroupMembersLength = 60;
+    t.calls.length = 0;
+    const result = await t.app.applyImport(ctx, plan.id);
+    expect(result.progress?.applied).toEqual([1]);
+    expect(result.progress?.skipped).toEqual([{ number: 2, reason: expect.stringMatching(/too many senders/) }]);
+    expect(t.calls).not.toContain("create");
+    expect(t.mail.existingFilters.has(m1)).toBe(true);
   });
 });
