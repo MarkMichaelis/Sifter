@@ -90,6 +90,8 @@ export interface ApplyProgress {
   leaseUntil?: number;
   /** Filters Sifter itself created for this change, so a retry never takes them for hand-made ones. */
   createdFilterIds: string[];
+  /** Recording the rule has started, so no attempt may roll the change back, only finish it. */
+  commitStarted?: boolean;
 }
 
 export interface ApplyResult {

@@ -209,6 +209,31 @@ describe("apply when something fails part way", () => {
     expect(applied.result?.adoptedFilterIds).toEqual([]);
   });
 
+  it("never rolls back a change whose recording started, even when a later attempt fails before reaching it", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: true });
+    const logChange = t.rules.logChange.bind(t.rules);
+    t.rules.logChange = async () => {
+      throw new Error("log unavailable");
+    };
+    await expect(t.app.apply(ctx, "cmd-1", 1)).rejects.toThrow(/log unavailable/);
+    expect(await t.rules.getRule(ctx.account, "cmd-1")).toBeDefined();
+    t.rules.logChange = logChange;
+
+    const search = t.mail.search.bind(t.mail);
+    t.mail.search = async () => {
+      throw new Error("search unavailable");
+    };
+    await expect(t.app.apply(ctx, "cmd-1", 1)).rejects.toThrow(/search unavailable/);
+    expect((await t.changes.get(ctx.account, "cmd-1"))?.status).toBe("applying");
+    expect(t.mail.filters.size).toBe(2);
+    t.mail.search = search;
+
+    const applied = await t.app.apply(ctx, "cmd-1", 1);
+    expect(applied.status).toBe("applied");
+    expect((await t.rules.getRule(ctx.account, "cmd-1"))?.filterIds).toEqual([...t.mail.filters.keys()]);
+  });
+
   it("makes another attempt wait while one holds the change, and lets it take over once that one's time is up", async () => {
     const t = setup();
     const planned = await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: false });

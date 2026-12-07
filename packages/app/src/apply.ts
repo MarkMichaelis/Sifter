@@ -26,8 +26,9 @@ export const APPLY_LEASE_MS = 5 * 60_000;
  * filter Sifter creates is recorded on the change straight away, so a retry
  * never mistakes it for a hand-made one. Until the rule is recorded, a
  * failure deletes the filters Sifter created and returns the change to
- * pending; once recording has started, a failure leaves the change applying
- * for a retry to finish, so a record never outlives its filters.
+ * pending; once recording has started (marked on the change, so it holds
+ * across attempts), a failure leaves the change applying for a retry to
+ * finish, so a record never outlives its filters.
  */
 export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, changeId: string, expectedVersion: number): Promise<Change> {
   const stored = await deps.changes.get(ctx.account, changeId);
@@ -44,7 +45,12 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
   let change: Change = {
     ...stored,
     status: "applying",
-    progress: { attemptId, leaseUntil: deps.now() + APPLY_LEASE_MS, createdFilterIds: [...ownIds] },
+    progress: {
+      attemptId,
+      leaseUntil: deps.now() + APPLY_LEASE_MS,
+      createdFilterIds: [...ownIds],
+      ...(stored.progress?.commitStarted ? { commitStarted: true } : {}),
+    },
   };
   await deps.changes.replace(change, change.version, (s) => s.status === stored.status && s.progress?.attemptId === stored.progress?.attemptId);
   const mine = (s: Change) => s.status === "applying" && s.progress?.attemptId === attemptId;
@@ -63,7 +69,8 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
     return result;
   };
 
-  let committing = false;
+  // An earlier attempt may have started recording before it stopped; then this one only finishes.
+  let committing = change.progress?.commitStarted === true;
   try {
     const enforced = await enforce(deps, ctx, change, createFilter);
     let processed = 0;
@@ -72,6 +79,8 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
       if (ids.length) await deps.mail.applyActions(ids, change.rule.actions);
       processed = ids.length;
     }
+    // Marked on the change first, so an attempt taking over after a crash never rolls it back.
+    if (!committing) await save({ ...change, progress: { ...change.progress!, commitStarted: true } });
     committing = true;
     await enforced.commit();
     const { progress: _done, ...rest } = change;
