@@ -54,7 +54,7 @@ const PUBLIC_SUFFIXES = new Set([
  * Only a header a newsletter sets for itself counts as content: List-ID
  * (other List- headers are the same on everything a group sends), and X- headers other than those mail systems add on the way.
  */
-const CONTENT_HEADER = /^(?:list-id$|x-(?!received|google-|gm-|original-|forwarded-|ms-|spam|ham|mailer-daemon))/i;
+const CONTENT_HEADER = /^(?:list-id$|x-(?!received|google-|gm-|original-|forwarded-|delivered-to$|envelope-to$|ms-|spam|ham|mailer-daemon))/i;
 
 const ADDRESS = /^[A-Za-z0-9.!#$%&'+/=?^_`|~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 /** A domain ends in a top-level label of letters (or an internationalised one), so a version number such as 6.9.1 isn't one. */
@@ -74,6 +74,8 @@ const ANY_OPERATOR = /[A-Za-z_]:\S/;
 const NEGATED = /(?:^|[^\p{L}\p{N}])-(?=[^\s-])|\bNOT\b/u;
 /** A real word: two letters or digits in a row. */
 const WORD = /[\p{L}\p{N}]{2}/u;
+/** Characters a reader can't see, which Gmail may drop when it indexes words. */
+const IGNORABLE = /\p{Default_Ignorable_Code_Point}/gu;
 const CONTROL = /[\p{Cc}\p{Zl}\p{Zp}\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\ufeff]/u;
 const OPERATOR_HINT = 'put a phrase with a colon in double quotes, or use the rule\'s own fields';
 /** Quoted phrases, kept as an empty `""` so what surrounds them (a minus, a colon) is still seen. */
@@ -105,15 +107,17 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
     const text = criteria[field];
     if (!text) continue;
     if (CONTROL.test(text)) throw new PlanError(`The ${field} words must be on one line, without control characters.`);
-    const unquoted = blankQuotes(text);
-    if (KNOWN_OPERATOR.test(unquoted) || ANY_OPERATOR.test(unquoted)) {
+    // Checked as written and as Gmail might fold it, so a look-alike or invisible character can't hide an operator or your address.
+    const folded = foldings(text);
+    const unquoted = folded.map(blankQuotes);
+    if (unquoted.some((u) => KNOWN_OPERATOR.test(u) || ANY_OPERATOR.test(u))) {
       throw new PlanError(`The ${field} words can't contain a Gmail search operator such as "from:"; ${OPERATOR_HINT}.`);
     }
     // Gmail matches bare words against address headers too, so your own address as a word would match your own mail.
-    if (field === "hasWords" && withoutOwn(text, own) !== ` ${text.toLowerCase()} `) {
+    if (field === "hasWords" && folded.some((f) => withoutOwn(f, own) !== ` ${f.toLowerCase()} `)) {
       throw new PlanError("The words can't include your own address or domain, since Gmail would match them in your own mail's headers.");
     }
-    if (field !== "doesNotHave" && NEGATED.test(unquoted)) {
+    if (field !== "doesNotHave" && unquoted.some((u) => NEGATED.test(u))) {
       throw new PlanError(`The ${field} words can't exclude words; use "doesn't have" for that, or put a phrase with a dash or NOT in double quotes.`);
     }
   }
@@ -133,7 +137,7 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
     throw new PlanError(`${criteria.header.value} is your group's own list ID, which matches everything sent through the group.`);
   }
   for (const value of [criteria.filename, criteria.header?.value]) {
-    if (value && (value.includes(",") || KNOWN_OPERATOR.test(value) || ANY_OPERATOR.test(value))) {
+    if (value && foldings(value).some((v) => v.includes(",") || KNOWN_OPERATOR.test(v) || ANY_OPERATOR.test(v))) {
       throw new PlanError(`"${value}" can't contain a comma or a Gmail search operator.`);
     }
   }
@@ -291,7 +295,7 @@ function isOwnListId(id: string, own: Owned): boolean {
  */
 function hasContentTerm(criteria: Criteria, own: Owned): boolean {
   const header = criteria.header;
-  const contentHeader = !!header && CONTENT_HEADER.test(header.name) && hasPositiveWord(header.value, own);
+  const contentHeader = !!header && CONTENT_HEADER.test(header.name) && foldings(header.value).every((v) => hasPositiveWord(v, own));
   return !!(
     criteria.listId ||
     (criteria.subjectWords && everyAlternativeHasWord(criteria.subjectWords, own)) ||
@@ -326,9 +330,26 @@ function withoutOwn(text: string, own: Owned): string {
  * the operator (Google's search help writes it so).
  */
 function everyAlternativeHasWord(text: string, own: Owned): boolean {
+  return foldings(text).every((f) => foldedAlternativesHaveWord(f, own));
+}
+
+/**
+ * The text as Gmail might read it: compatibility forms folded (fullwidth
+ * letters and operators to plain ones), and invisible characters dropped,
+ * or read as a space where one stands between words (a Hangul filler, say).
+ * A check that must hold holds for each.
+ */
+function foldings(text: string): string[] {
+  const folded = text.normalize("NFKC");
+  return [...new Set([text, folded.replace(IGNORABLE, ""), folded.replace(IGNORABLE, " ")])];
+}
+
+/** everyAlternativeHasWord for one folding; `AROUND`, Gmail's proximity operator, counts as not. */
+function foldedAlternativesHaveWord(text: string, own: Owned): boolean {
   if ((text.match(/"/g) ?? []).length % 2 || /[{}]/.test(text)) return false;
   const tokens = text.match(/"[^"]*"|[()|]|[^"()|\s]+/g) ?? [];
   if (tokens.some((t) => t !== "OR" && !t.startsWith('"') && /(?:^|[^\p{L}\p{N}])OR(?:[^\p{L}\p{N}]|$)/u.test(t))) return false;
+  if (tokens.some((t) => /(?:^|[^\p{L}\p{N}])AROUND(?:[^\p{L}\p{N}]|$)/u.test(t) && !t.startsWith('"'))) return false;
   let at = 0;
   // Alternatives joined by OR or |, up to `close`: true when each needs a word.
   const expression = (close: string | undefined): boolean => {
