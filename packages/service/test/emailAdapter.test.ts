@@ -990,6 +990,11 @@ describe("respondToCommand", () => {
     expect(t.requests[2]).toMatchObject({ command: "Bills", earlier: [{ command: "Change the label.", question: "Which label instead?" }] });
     expect(t.requests[2]?.pendingRule?.actions).toEqual({ addLabels: ["Receipts"], skipInbox: true });
     expect(t.mail.sent.at(-1)?.headers).toMatchObject({ "X-Sifter-Change": first });
+    // A yes then tidies up the whole exchange, the revise question and its answer too.
+    const reviseId = (await t.mail.getMessage(sentIdOf(q), { headers: ["X-Sifter-Asked"] })).headers[0]!.value;
+    await t.run(t.command("yes", { inReplyTo: await t.messageIdOf(sentIdOf(p2)) }));
+    for (const id of [first, reviseId, sentIdOf(q), sentIdOf(p1), sentIdOf(p2)]) expect((await t.mail.getMessage(id)).labelIds, id).toContain("TRASH");
+    expect((await t.mail.getMessage(t.newsletter)).labelIds).not.toContain("TRASH");
   });
 
   it("previews an answer to a question even when it says confirm", async () => {

@@ -73,6 +73,12 @@ export interface ReadOptions {
   quoteRemoved?: boolean;
 }
 
+const INBOX_OBJECT = "(the |my )?(inbox|existing (mail|messages|emails)|old (mail|messages|emails))";
+/** A whole clause asking for the inbox too: "do the inbox too", "process the inbox", "apply it to my inbox as well", "inbox too". */
+const INCLUDE_INBOX = new RegExp(
+  `^(please |also )*((process|do|include|apply (it |this |them |that )?to) ${INBOX_OBJECT}( (too|as well|also))?|${INBOX_OBJECT} (too|as well))$`,
+);
+
 // "Apply now" is deliberately absent: it is a common marketing call to action.
 const STANDALONE_APPLY = /^(please\s+|yes,?\s+)?(confirm(ed)?|apply)(\s+(it|this|that|them))?$/;
 
@@ -87,17 +93,18 @@ const STANDALONE_APPLY = /^(please\s+|yes,?\s+)?(confirm(ed)?|apply)(\s+(it|this
  */
 export function readCommandOptions(commandText: string, options: ReadOptions = {}): CommandOptions {
   const text = commandText.toLowerCase().replace(/[‘’]/g, "'");
-  const notInbox = /\b(don'?t|do not|no)\s+(process|touch|apply\s+to)(ing)?\s+(the\s+|my\s+)?(inbox|existing(\s+(mail|messages|emails))?|old\s+(mail|messages|emails))\b/g;
   const newMailOnly =
-    notInbox.test(text) ||
+    /\b(don'?t|do not|no)\s+(process|touch|apply\s+to)(ing)?\s+(the\s+|my\s+)?(inbox|existing(\s+(mail|messages|emails))?|old\s+(mail|messages|emails))\b/.test(text) ||
     /\bnew\s+(mail|messages|emails)\s+only\b/.test(text) ||
     /\bonly\s+(for\s+|to\s+)?new\s+(mail|messages|emails)\b/.test(text);
-  // Read with the negated phrases taken out, so "don't process the inbox" never counts as asking for it.
-  const rest = text.replace(notInbox, " ");
+  // Only a clause that is nothing but the request counts ("and do the inbox too"), so a negation ("don't include the
+  // inbox"), an action ("skip the inbox too") or a question ("what do the inbox ones look like?") never does.
   const includeInbox =
     !newMailOnly &&
-    (/\b(process|do|include|apply\s+(it\s+|this\s+|them\s+)?to)\s+(the\s+|my\s+)?(inbox|existing\s+(mail|messages|emails)|old\s+(mail|messages|emails))\b/.test(rest) ||
-      /\b(inbox|existing\s+(mail|messages|emails))\s+(too|as\s+well)\b/.test(rest));
+    text
+      .split(/[\n.!?;,:]+|\band\b/)
+      .map((clause) => clause.trim().replace(/\s+/g, " "))
+      .some((clause) => INCLUDE_INBOX.test(clause));
   const sentences = text
     .split(/[\n.!?;]+/)
     .map((s) => s.trim())
