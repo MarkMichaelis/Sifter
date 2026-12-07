@@ -533,6 +533,13 @@ describe("rule validation without false refusals", () => {
       "fam\ufff9ily",
       "acme\u1160OR\u1160family",
       "fam\u{e0061}ily",
+      "acm\uff45\u180e\uff2f\uff32\u180e\uff46a\uff4d\u200d\uff49ly",
+      "acm\uff45\u200c\uff2f\uff32\u200c\uff46a\uff4d\u200d\uff49ly",
+      "acme\ufe0f\uff2f\uff32\ufe0ffam\ufe0eily",
+      "acme\ufe0f\uff2f\uff32\ufe0ff\u00e1mily",
+      "acme\ufe0f\u00d3R\ufe0ffamily",
+      "acme\ufe0fOR\ufe0ffamily",
+      "acme OR fami\u0142y",
     ]) {
       expect(rule({ from: ["family@example.com"], hasWords }, groupCtx), JSON.stringify(hasWords)).toThrow(PlanError);
       expect(rule({ from: ["family@example.com"], subjectWords: hasWords }, groupCtx), `subject ${JSON.stringify(hasWords)}`).toThrow(PlanError);
@@ -550,7 +557,7 @@ describe("rule validation without false refusals", () => {
     expect(rule({ listId: ["news.acme.example"], hasWords: "\uff46\uff52\uff4f\uff4d\uff1aboss" })).toThrow(/search operator/);
     expect(rule({ listId: ["news.acme.example"], hasWords: "\uff55\uff53\uff45\uff52@example.com" })).toThrow(/your own address/);
     // Ordinary text in other scripts, and joined emoji, still narrow.
-    for (const hasWords of ["\u65b0\u7740\u60c5\u5831", "Family \u{1F468}\u200D\u{1F469} news", "caf\u00e9 deals", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 news", "\u2764\ufe0f deals", "1\ufe0f\u20e3 deals", "\u0130stanbul haberleri"]) {
+    for (const hasWords of ["\u65b0\u7740\u60c5\u5831", "Family \u{1F468}\u200D\u{1F469} news", "caf\u00e9 deals", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 news", "\u2764\ufe0f deals", "1\ufe0f\u20e3 deals", "\u0130stanbul haberleri", "#\ufe0f\u20e3 news", "\u00a9\ufe0f Acme", "na\u00efve Zo\u00eb", "\uff21\uff43\uff4d\uff45 news"]) {
       expect(rule({ from: ["family@example.com"], hasWords }, groupCtx)(), hasWords).toBeTruthy();
     }
   });
