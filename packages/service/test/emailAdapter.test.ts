@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FakeMailProvider, GmailApiError } from "@sifter/gmail";
 import { AiOutputError, type AiClient, type Interpretation, type InterpretRequest } from "@sifter/ai";
-import { ChangeConflictError, createApp, InMemoryChangeStore, InMemoryRuleStore, PlanError, type CallerContext, type Change } from "@sifter/app";
+import { ChangeConflictError, ChangeNotPendingError, createApp, InMemoryChangeStore, InMemoryRuleStore, PlanError, type CallerContext, type Change } from "@sifter/app";
 import { readCommand, type OwnerConfig } from "../src/commandIntake.js";
 import { renderApplied, renderPreview, renderRules, respondToCommand, type CommandOutcome } from "../src/emailAdapter.js";
 
@@ -285,6 +285,18 @@ describe("respondToCommand", () => {
     expect((await t2.run(t2.command("Use Bills.", { inReplyTo: await t2.messageIdOf(sentIdOf(q1)) }))).kind).toBe("too-late");
     expect(t2.mail.sent.at(-1)?.text).toMatch(/applied while your reply was read.*undo/);
     expect(t2.mail.sent.at(-1)?.headers).toMatchObject({ "X-Sifter-Change": first2 });
+    // The same race while the apply is still running: not called applied, since it may yet fail.
+    const t3 = setup([createRule, revised]);
+    const first3 = t3.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");
+    const r1 = await t3.run(first3);
+    t3.app.revise = async (c, changeId) => {
+      const stored = (await t3.store.get(c.account, changeId))!;
+      await t3.store.replace({ ...stored, status: "applying" } as Change, stored.version);
+      throw new ChangeNotPendingError(changeId);
+    };
+    expect((await t3.run(t3.command("Use Bills.", { inReplyTo: await t3.messageIdOf(sentIdOf(r1)) }))).kind).toBe("too-late");
+    expect(t3.mail.sent.at(-1)?.text).toMatch(/being applied/);
+    expect(t3.mail.sent.at(-1)?.text).not.toMatch(/was applied/);
   });
 
   it("doesn't call a rule applied while it is still being applied, and \"yes\" in answer finishes it (#56)", async () => {
