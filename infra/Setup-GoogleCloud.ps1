@@ -42,25 +42,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-function Invoke-Gcloud {
-    param([Parameter(ValueFromRemainingArguments)] [string[]] $Arguments)
-    Write-Verbose "gcloud $($Arguments -join ' ')"
-    $output = & gcloud @Arguments --project $ProjectId --quiet 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "gcloud $($Arguments -join ' ') failed:`n$($output -join "`n")" }
-    # Return standard output only; gcloud writes progress and warnings to standard error.
-    ($output | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n"
-}
-
-# True when the resource exists, false when gcloud reports it doesn't; any
-# other failure (authentication, permissions) stops the script.
-function Test-Gcloud {
-    param([Parameter(ValueFromRemainingArguments)] [string[]] $Arguments)
-    $output = & gcloud @Arguments --project $ProjectId --quiet 2>&1
-    if ($LASTEXITCODE -eq 0) { return $true }
-    $text = $output -join "`n"
-    if ($text -match 'NOT_FOUND|not found|does not exist|was not found|Cannot find') { return $false }
-    throw "gcloud $($Arguments -join ' ') failed:`n$text"
-}
+. (Join-Path $PSScriptRoot 'GcloudCommands.ps1')
 
 $runtimeSa = "sifter-runtime@$ProjectId.iam.gserviceaccount.com"
 $deploySa = "sifter-deploy@$ProjectId.iam.gserviceaccount.com"
