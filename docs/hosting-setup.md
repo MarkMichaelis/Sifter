@@ -29,7 +29,18 @@ At personal volume all of this stays within Google Cloud's free tiers. A billing
 
 ## 2. Run the setup script
 
-Open [Cloud Shell](https://shell.cloud.google.com) (it already has `gcloud` and PowerShell) and run:
+Open [Cloud Shell](https://shell.cloud.google.com). It has `gcloud`, but PowerShell is no longer pre-installed. Install it first:
+
+```sh
+sudo apt-get update && sudo apt-get install -y wget
+wget -q "https://packages.microsoft.com/config/ubuntu/$(. /etc/os-release && echo "$VERSION_ID")/packages-microsoft-prod.deb"
+sudo dpkg -i packages-microsoft-prod.deb && rm packages-microsoft-prod.deb
+sudo apt-get update && sudo apt-get install -y powershell
+```
+
+Check it with `pwsh --version`. Cloud Shell keeps your home folder between sessions, but not installed packages. In a later session, run these commands again before the script (step 5 runs it again). To install PowerShell in every session automatically, put the same commands in `~/.customize_environment`, which Cloud Shell runs when each session starts.
+
+Then run:
 
 ```sh
 git clone https://github.com/MarkMichaelis/Sifter.git
