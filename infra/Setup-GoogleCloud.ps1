@@ -5,7 +5,7 @@
 
 .DESCRIPTION
     Idempotent: safe to run again at any time. Run it in Google Cloud Shell
-    (which has gcloud and pwsh) or anywhere gcloud is signed in as a project owner.
+    (which has gcloud; install pwsh first, see docs/hosting-setup.md) or anywhere gcloud is signed in as a project owner.
 
     Run it twice:
       1. Before the first deploy: enables APIs and creates the service accounts,

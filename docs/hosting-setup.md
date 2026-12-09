@@ -38,7 +38,7 @@ sudo dpkg -i packages-microsoft-prod.deb && rm packages-microsoft-prod.deb
 sudo apt-get update && sudo apt-get install -y powershell
 ```
 
-Check it with `pwsh --version`. Cloud Shell keeps your home folder between sessions, but not installed packages. In a later session, run these commands again before the script (step 5 runs it again). To install PowerShell in every session automatically, put the same commands in `~/.customize_environment`, which Cloud Shell runs when each session starts.
+Check it with `pwsh --version`. Cloud Shell keeps your home folder between sessions, but not installed packages. In a later session, run these commands again before the script (step 5 runs it again). To install PowerShell automatically, put `#!/bin/sh` and then the same commands in `~/.customize_environment`. Cloud Shell runs that file in the background each time it starts a new machine, so it takes effect from the next start, and PowerShell appears a minute or so after the prompt. Wait until `pwsh --version` works before running the script.
 
 Then run:
 
@@ -80,7 +80,7 @@ Write the settings file, `sifter-config.json`, on your own machine or in Cloud S
 | `context` | Optional. What the AI is told about you: `accounts`, `organizations` (a name and its domains), `commonSenders` and `notes`. At most 8 KB. |
 | `accounts` | One entry per Workspace mailbox: its `address`, any `aliases` you send from in it (send-as addresses), and optionally `spreadsheetId`. Leave that out: Sifter makes a "Sifter rules" Sheet in the mailbox's Drive the first time it is needed and remembers it. Set it only to point Sifter back at a Sheet it made earlier. No address may contain `+`. |
 
-Then, in Cloud Shell:
+Then, in Cloud Shell, from the `Sifter` folder (`cd ~/Sifter` in a new session), with PowerShell installed as in step 2:
 
 ```sh
 gcloud secrets versions add sifter-config --project <your-project-id> --data-file=sifter-config.json
