@@ -21,6 +21,16 @@ Nothing here is tied to particular domains: the accounts Sifter manages are conf
 
 At personal volume all of this stays within Google Cloud's free tiers. A billing account must still be linked, so setting a small budget alert is a good idea.
 
+## Quick path: one line in Cloud Shell
+
+After step 1, steps 2, 4 and 5 can run as one script. Open [Cloud Shell](https://shell.cloud.google.com) in the project and run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/MarkMichaelis/Sifter/main/infra/bootstrap-cloudshell.sh -o ~/bootstrap.sh && bash ~/bootstrap.sh <your-project-id> 2>&1 | tee ~/bootstrap.log
+```
+
+It installs PowerShell if needed (Cloud Shell's `pwsh` is only a stub that prints install advice), runs the setup script, builds and deploys the first revision from Cloud Shell, picks the first Gemini model that answers in the `global` location, adds a settings file for the signed-in account (no aliases), runs the setup script again with `-AfterDeploy`, and checks `/health`. It prints the client ID for step 6. It is safe to run again. Then add the GitHub variables (step 3) so later merges to `main` deploy automatically, and do step 6.
+
 ## 1. Create the Google Cloud project
 
 1. In the [Google Cloud console](https://console.cloud.google.com/projectcreate), create a project (for example `sifter-prod`). Put it under your Workspace organization if you have one.
