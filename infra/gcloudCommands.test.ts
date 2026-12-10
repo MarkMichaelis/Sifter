@@ -41,7 +41,9 @@ try { $r = Invoke-Gcloud projects add-iam-policy-binding test-project } catch { 
 const conflict =
   "ERROR: (gcloud.projects.add-iam-policy-binding) Resource in projects [test-project:setIamPolicy] is the subject of a conflict: There were concurrent policy changes. Please retry the whole read-modify-write with exponential backoff.";
 
-describe("Invoke-Gcloud", () => {
+// Each test starts PowerShell; a cold start on a fresh CI runner can take longer than
+// Vitest's 5 s default, so allow for it.
+describe("Invoke-Gcloud", { timeout: 30_000 }, () => {
   it("retries a concurrent IAM policy change and returns the later success", () => {
     const { calls, result } = runWithFakeGcloud([conflict, conflict]);
     expect(calls).toBe(3);
