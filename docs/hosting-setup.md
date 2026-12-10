@@ -23,13 +23,13 @@ At personal volume all of this stays within Google Cloud's free tiers. A billing
 
 ## Quick path: one line in Cloud Shell
 
-After step 1, steps 2, 4 and 5 can run as one script. Open [Cloud Shell](https://shell.cloud.google.com) in the project and run:
+After step 1, steps 2, 4 and 5 can run as one script. Open [Cloud Shell](https://shell.cloud.google.com) with the project selected (the prompt shows its ID), signed in as the Workspace mailbox Sifter will manage, and run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MarkMichaelis/Sifter/main/infra/bootstrap-cloudshell.sh -o ~/bootstrap.sh && bash ~/bootstrap.sh <your-project-id> 2>&1 | tee ~/bootstrap.log
+curl -fsSL https://raw.githubusercontent.com/MarkMichaelis/Sifter/main/infra/bootstrap-cloudshell.sh -o ~/bootstrap.sh && bash ~/bootstrap.sh 2>&1 | tee ~/bootstrap.log
 ```
 
-It installs PowerShell if needed (Cloud Shell's `pwsh` is only a stub that prints install advice), runs the setup script, builds and deploys the first revision from Cloud Shell, picks the first Gemini model that answers in the `global` location, adds a settings file for the signed-in account (no aliases), runs the setup script again with `-AfterDeploy`, and checks `/health`. It prints the client ID for step 6. It is safe to run again. Then add the GitHub variables (step 3) so later merges to `main` deploy automatically, and do step 6.
+It installs PowerShell if needed (Cloud Shell's `pwsh` is only a stub that prints install advice), runs the setup script, builds and deploys the first revision from Cloud Shell, picks the first Gemini model that answers in the `global` location, adds a settings file for the signed-in account (no aliases) unless one exists already, runs the setup script again with `-AfterDeploy`, and checks `/health`. It uses region `us-west1` and this repository (`MarkMichaelis/Sifter`); for a fork or another region, follow steps 2 to 5 instead. It prints the client ID for step 6. It is safe to run again, and keeps an existing settings file. Then add the GitHub variables (step 3) so later merges to `main` deploy automatically, and do step 6.
 
 ## 1. Create the Google Cloud project
 
