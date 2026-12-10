@@ -58,12 +58,13 @@ gcloud run deploy sifter --region "$REGION" --image "$IMAGE" --no-allow-unauthen
   --min-instances 0 --max-instances 2 --memory 512Mi --timeout 300 --quiet
 
 echo "== 5/7 Settings file"
-if [ -n "$(gcloud secrets versions list sifter-config --filter 'state=ENABLED' --format 'value(name)')" ]; then
+VERSIONS=$(gcloud secrets versions list sifter-config --filter 'state=ENABLED' --format 'value(name)')
+if [ -n "$VERSIONS" ]; then
   echo "  Keeping the existing settings file."
 else
   TOKEN=$(gcloud auth print-access-token)
   MODEL=""
-  for m in gemini-3.5-flash gemini-3-flash gemini-2.5-flash; do
+  for m in gemini-3.5-flash gemini-3-flash gemini-3-flash-preview gemini-2.5-flash; do
     code=$(curl -s -o /tmp/sifter-model.json -w '%{http_code}' -X POST \
       -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
       "https://aiplatform.googleapis.com/v1/projects/$PROJECT/locations/global/publishers/google/models/$m:generateContent" \
@@ -100,5 +101,6 @@ if [ "$code" != 200 ]; then
   echo "The service did not answer /health (HTTP $code). Check Cloud Run -> sifter -> Logs." >&2
   exit 1
 fi
-echo "CLIENT ID for the Admin console: $(gcloud iam service-accounts describe "sifter-runtime@$PROJECT.iam.gserviceaccount.com" --format 'value(oauth2ClientId)')"
+CLIENT_ID=$(gcloud iam service-accounts describe "sifter-runtime@$PROJECT.iam.gserviceaccount.com" --format 'value(oauth2ClientId)')
+echo "CLIENT ID for the Admin console: $CLIENT_ID"
 echo "SIFTER DEPLOYED OK"
