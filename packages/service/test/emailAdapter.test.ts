@@ -3,7 +3,7 @@ import { FakeMailProvider, GmailApiError } from "@sifter/gmail";
 import { AiOutputError, type AiClient, type Interpretation, type InterpretRequest } from "@sifter/ai";
 import { ChangeConflictError, ChangeNotPendingError, createApp, InMemoryChangeStore, InMemoryRuleStore, PlanError, type CallerContext, type Change } from "@sifter/app";
 import { readCommand, type OwnerConfig } from "../src/commandIntake.js";
-import { renderApplied, renderPreview, renderRules, respondToCommand, type CommandOutcome } from "../src/emailAdapter.js";
+import { renderApplied, renderGroup, renderPreview, renderRules, respondToCommand, type CommandOutcome } from "../src/emailAdapter.js";
 
 function never(): never {
   throw new Error("unreachable");
@@ -838,14 +838,14 @@ describe("respondToCommand", () => {
     const group = { name: "News", actions: { skipInbox: true }, members: [{ kind: "address" as const, value: "news@shop.example" }], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] };
     const list = renderRules(ctx.account, await t.app.listRules(ctx), [group]);
     expect(list).toContain(`\n  Gmail: ${link}`);
-    expect(list).toContain("\n  Gmail: https://mail.google.com/mail/u/user@example.com/#search/from%3A(news%40shop.example)");
+    expect(list).toContain("\n  Gmail: https://mail.google.com/mail/u/user@example.com/#search/from%3A%28news%40shop.example%29");
   });
 
   it("says a header rule's link leaves the header out, and that it can show more mail", async () => {
     const t = setup([]);
     const rule = { name: "Shop news", criteria: { from: ["family@example.org"], header: { name: "X-Original-From", value: "news@shop.example" } }, actions: { skipInbox: true } };
     const preview = renderPreview(await t.app.planRule(ctx, rule, { changeId: "h1", processInbox: false }));
-    expect(preview).toContain("#search/from%3A(family%40example.org)");
+    expect(preview).toContain("#search/from%3A%28family%40example.org%29");
     expect(preview).toMatch(/Gmail can't search the header, so the link shows the mail the rest of the rule matches/);
     expect(preview).not.toMatch(/#search\/[^\s]*header/i);
   });
@@ -858,6 +858,35 @@ describe("respondToCommand", () => {
     const preview = renderPreview({ ...change, rule: { ...change.rule, criteria: { from } } });
     expect(preview).toMatch(/No Gmail link for these messages: the search is too long/);
     expect(preview).not.toContain("mail.google.com");
+    // A large group in the list says why it has no link.
+    const group = { name: "Big", actions: { skipInbox: true }, members: from.map((value) => ({ kind: "address" as const, value })), filterIds: [], adoptedFilterIds: [], staleFilterIds: [] };
+    expect(renderRules(ctx.account, [], [group])).toContain("Gmail: no link, the search is too long.");
+  });
+
+  it("gives a header-only rule no link and the real reason, and an odd account no link at all", async () => {
+    const t = setup([]);
+    const change = await t.app.planRule(ctx, createRule.intent === "create" ? createRule.rule : never(), { changeId: "o1", processInbox: false });
+    const headerOnly = renderPreview({ ...change, rule: { ...change.rule, criteria: { header: { name: "X-Mailer", value: "shop" } } } });
+    expect(headerOnly).toMatch(/No Gmail link for these messages: Gmail can't search a header/);
+    expect(headerOnly).not.toMatch(/too long/);
+    const odd = renderPreview({ ...change, account: "user@example.com/x" });
+    expect(odd).not.toMatch(/mail\.google\.com|No Gmail link/);
+  });
+
+  it("links a delete preview, a group-removal preview and a group's list to their mail", async () => {
+    const member = { kind: "address" as const, value: "news@shop.example" };
+    const t = setup([]);
+    const memberLink = "https://mail.google.com/mail/u/user@example.com/#search/from%3A%28news%40shop.example%29";
+    await t.rules.putGroup(ctx.account, { name: "News", actions: { skipInbox: true }, members: [member], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] });
+    expect(renderPreview(await t.app.planRemoveMember(ctx, "News", member, { changeId: "r1" }))).toContain(`Open these messages in Gmail: ${memberLink}`);
+    await t.app.apply(ctx, (await t.app.planRule(ctx, createRule.intent === "create" ? createRule.rule : never(), { changeId: "d0", processInbox: false })).id, 1);
+    const [rule] = await t.app.listRules(ctx);
+    expect(renderPreview(await t.app.planDelete(ctx, rule!.id, { changeId: "d1" }))).toContain("Open these messages in Gmail: https://mail.google.com/mail/u/user@example.com/#search/list%3Abilling.acme.example");
+    const group = (await t.app.getGroup(ctx, "News"))!;
+    const entry = { ...rule!, group: "News", criteria: { from: ["news@shop.example"], subjectWords: "sale" } };
+    const text = renderGroup(ctx.account, group, [entry]);
+    expect(text.split("\n")[1]).toBe(`  Gmail: ${memberLink}`);
+    expect(text).toContain("#search/from%3A%28news%40shop.example%29%20subject%3A%28sale%29");
   });
 
   it("answers anything but yes to a removal preview without asking the AI", async () => {
