@@ -62,6 +62,13 @@ describe("Pushover notifier", () => {
     expect(ok.logs).toEqual([]);
   });
 
+  it("gives each call a time limit, so a hung Pushover can't hold up the account's mail", async () => {
+    const signals: Array<AbortSignal | null | undefined> = [];
+    const notifier = createPushoverNotifier({ ...KEYS, fetch: (async (_url: string, init: RequestInit) => (signals.push(init.signal), new Response("{}"))) as unknown as typeof fetch });
+    await notifier.notify({ title: "Sifter", message: "x" });
+    expect(signals[0]).toBeInstanceOf(AbortSignal);
+  });
+
   it("never logs the keys or the message", async () => {
     const t = setup([401]);
     await t.notifier.notify({ title: "Sifter", message: "secret words" });
@@ -85,27 +92,20 @@ describe("Pushover notifier", () => {
 
 describe("pushForReply", () => {
   const account = "user@example.com";
-  const link = "https://mail.google.com/mail/u/user@example.com/#search/list%3Abilling.acme.example";
 
-  it("says what Sifter sent in its own fixed words, never the reply's text, and links to the matching mail", () => {
-    const text = `This matches 3 messages, for example: 'Your secret invoice'.\nOpen these messages in Gmail: ${link}`;
-    const push = pushForReply(account, "previewed", text);
-    expect(push.title).toBe("Sifter: user@example.com");
-    expect(push.message).toMatch(/preview/i);
-    expect(JSON.stringify(push)).not.toContain("secret invoice");
-    expect(push.url).toBe(link);
-    expect(push.urlTitle).toBe("Open the matching mail");
+  it("says what Sifter sent in its own fixed words and links to the account's inbox, where the email is", () => {
+    const push = pushForReply(account, "previewed");
+    expect(push).toEqual({
+      title: "Sifter: user@example.com",
+      message: 'Your preview is ready. Reply "yes" in Gmail to apply it.',
+      url: "https://mail.google.com/mail/u/user@example.com/#inbox",
+      urlTitle: "Open Gmail",
+    });
   });
 
-  it("links to the account's inbox, where the reply is, when the reply has no mail link", () => {
-    const push = pushForReply(account, "asked", "Which sender did you mean? See https://evil.example/");
-    expect(push.url).toBe("https://mail.google.com/mail/u/user@example.com/#inbox");
-    expect(push.urlTitle).toBe("Open Gmail");
-  });
-
-  it("has a message for every kind of reply", () => {
+  it("has a message for every kind of email", () => {
     for (const kind of ["previewed", "applied", "undone", "listed", "rephrase", "refused", "asked", "not-available", "not-pending", "too-late", "failed", "import-plan", "import-refused"] as const) {
-      expect(pushForReply(account, kind, "").message.length).toBeGreaterThan(10);
+      expect(pushForReply(account, kind).message.length).toBeGreaterThan(10);
     }
   });
 });

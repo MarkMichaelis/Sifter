@@ -340,15 +340,30 @@ describe("Pushover notifications", () => {
     return { mail, notes, send };
   }
 
-  it("push one notification per reply, with the account's own keys and the link to the matching mail", async () => {
+  it("push one notification per reply, with the account's own keys, Sifter's own words and the inbox link", async () => {
     const t = wired();
     await t.send();
     expect(t.mail.sent).toHaveLength(1);
     expect(t.notes).toHaveLength(1);
     expect(t.notes[0]!.keys).toEqual(keys);
-    expect(t.notes[0]!.note).toMatchObject({ title: `Sifter: ${ACCOUNT}`, urlTitle: "Open the matching mail" });
-    expect(t.notes[0]!.note.url).toContain("#search/list%3Abilling.acme.example");
-    expect(t.notes[0]!.note.message).toMatch(/preview/i);
+    expect(t.notes[0]!.note).toEqual({ title: `Sifter: ${ACCOUNT}`, message: 'Your preview is ready. Reply "yes" in Gmail to apply it.', url: `https://mail.google.com/mail/u/${ACCOUNT}/#inbox`, urlTitle: "Open Gmail" });
+  });
+
+  it("still answer the command when the notifier throws", async () => {
+    const mail = new FakeMailProvider(ACCOUNT);
+    const handlers = createHandlers(withPushover, {
+      mailFor: () => mail,
+      ai: { interpret: async () => createRule },
+      changes: new InMemoryChangeStore(),
+      rules: new InMemoryRuleStore(),
+      processing: new InMemoryProcessingStateStore(),
+      notifierFor: () => ({ notify: async () => { throw new Error("broken notifier"); } }),
+      now: () => NOW,
+    });
+    await handlers.onDailyJob();
+    mail.addMessage({ threadId: "t1", labelIds: ["SENT"], headers: { From: ACCOUNT, To: "user+sift@example.com", Subject: "Sifter", "Message-ID": "<cmd-1@mail.example.com>" }, text: "Label mail from the Acme billing list Receipts and skip the inbox.", internalDate: NOW });
+    await expect(handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: mail.historyId })).resolves.toBeUndefined();
+    expect(mail.sent).toHaveLength(1);
   });
 
   it("push nothing for an account without Pushover keys", async () => {

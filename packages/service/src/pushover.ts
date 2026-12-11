@@ -61,6 +61,8 @@ export function createPushoverNotifier(options: PushoverOptions): Notifier {
             body: body.toString(),
             signal: AbortSignal.timeout(PUSHOVER_TIMEOUT_MS),
           });
+          // The answer isn't needed; reading it frees the connection.
+          await response.body?.cancel().catch(() => undefined);
           if (response.ok) return;
           if (response.status >= 400 && response.status < 500) {
             log("WARNING", "Pushover refused a notification; not retried.", { status: response.status });
@@ -102,22 +104,18 @@ const MESSAGES: Record<ReplyKind, string> = {
   "import-refused": "Sifter backed up and took over your Gmail filters. Details are in Gmail.",
 };
 
-/** A Gmail search link Sifter itself wrote into the reply (spec: Links to the mail in Gmail). */
-const GMAIL_LINK = /https:\/\/mail\.google\.com\/mail\/u\/[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\/#search\/[A-Za-z0-9%._~-]+/;
-
 /**
  * The notification for one of Sifter's emails: the account, a fixed message
- * for its kind, and the first Gmail link to the matching mail in it, or else
- * the account's inbox, where the email is.
+ * for its kind, and a link to the account's Gmail inbox, where the email is.
+ * The email itself holds the results and their Gmail link; the push carries
+ * none of its text, so nothing from anyone's email or the AI leaves Google.
  */
-export function pushForReply(account: string, kind: ReplyKind, text: string): PushNote {
-  const link = GMAIL_LINK.exec(text)?.[0];
+export function pushForReply(account: string, kind: ReplyKind): PushNote {
   return {
     title: `Sifter: ${account}`,
     message: MESSAGES[kind],
-    ...(link
-      ? { url: link, urlTitle: "Open the matching mail" }
-      : { url: `https://mail.google.com/mail/u/${account}/#inbox`, urlTitle: "Open Gmail" }),
+    url: `https://mail.google.com/mail/u/${account}/#inbox`,
+    urlTitle: "Open Gmail",
   };
 }
 
