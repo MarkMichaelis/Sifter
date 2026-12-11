@@ -28,7 +28,8 @@ export async function pushVerificationCode(deps: CodePushDependencies, messageId
   const log = deps.log ?? serviceLog;
   try {
     const message = await deps.mail.getMessage(messageId, { headers: ["From", "Subject", "Authentication-Results"] });
-    if (message.labelIds.some((l) => l === "SENT" || l === "DRAFT")) return "skipped";
+    // The owner's own mail, and Spam or Trash, which a sender signing with their own domain could otherwise use to push.
+    if (message.labelIds.some((l) => l === "SENT" || l === "DRAFT" || l === "SPAM" || l === "TRASH")) return "skipped";
     if (deps.now() - message.internalDate > CODE_MAX_AGE_MS) return "skipped";
     const headers = headersFromList(message.headers);
     const from = parseAddress(firstHeader(headers, "From"))?.address?.toLowerCase();

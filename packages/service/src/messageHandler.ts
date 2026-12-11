@@ -26,7 +26,11 @@ export function createMessageHandler(
       const errors = error instanceof AggregateError ? error.errors : [error];
       log("ERROR", "Sifter's own rules failed on a message; it was left as it is.", { account, messageId, errors: errors.map(String) });
     }
-    await pushCode?.(account, messageId);
+    // A run past its time budget stops here: its retry checks again, so a code isn't pushed by both.
+    if (pushCode) {
+      signal.throwIfAborted();
+      await pushCode(account, messageId);
+    }
   };
 }
 

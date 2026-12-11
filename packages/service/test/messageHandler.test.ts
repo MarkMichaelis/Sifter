@@ -23,6 +23,11 @@ describe("handling one new message", () => {
     const retried = createMessageHandler(async () => {}, async () => { throw Object.assign(new Error("Gmail is down"), { status: 503 }); }, push);
     await expect(retried("user@example.com", "m1", new AbortController().signal)).rejects.toThrow();
     expect(calls).toEqual([]);
+    // A run whose time ran out during the rules stops before the code check; its retry does it.
+    const late = new AbortController();
+    const timedOut = createMessageHandler(async () => {}, async () => void late.abort(), push);
+    await expect(timedOut("user@example.com", "m1", late.signal)).rejects.toThrow();
+    expect(calls).toEqual([]);
   });
 
   it("stops before Sifter's rules when the time budget ran out, and lets a failure through for a retry", async () => {

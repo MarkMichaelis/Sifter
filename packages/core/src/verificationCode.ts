@@ -8,7 +8,7 @@ import { allHeaders, domainOf, firstHeader, parseAddress, type HeaderMap } from 
 
 /** Words that say a message carries a sign-in or verification code. */
 const KEYWORD =
-  /\b(?:(?:verification|security|one[- ]?time|sign[- ]?in|log[- ]?in|login|confirmation|authentication|access|2fa|two[- ]factor|otp)\s+(?:code|pin|passcode)|passcode|otp|code to (?:log|sign)[- ]?in)\b/gi;
+  /\b(?:(?:verification|security|one[- ]?time|single[- ]use|sign[- ]?in|log[- ]?in|login|confirmation|authentication|authorization|access|temporary|2fa|two[- ]factor|otp)\s+(?:code|pin|passcode)|one[- ]?time\s+password|passcode|otp|your code is|code to (?:log|sign)[- ]?in)\b/gi;
 
 /**
  * A code: 4 to 8 digits (one space or hyphen allowed between two groups of 3
@@ -17,8 +17,12 @@ const KEYWORD =
  */
 const CODE = /(?<![\w$€£%.,/-])(\d{3,4}[ -]\d{3,4}|\d{4,8}|(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{6,8})(?![\w%$€£/-]|[.,]\d)/g;
 
-/** How far after a keyword in the body a code may be. */
+/** How far after a keyword in the body a code may be; the sentence ends it sooner. */
 const WINDOW = 120;
+/** How far before a keyword ("482913 is your verification code") a code may be, in the same sentence. */
+const BEFORE = 40;
+/** The end of a sentence: a full stop, ! or ? before a space or the end. A newline doesn't end one ("Code:\n 482913"). */
+const SENTENCE_END = /[.!?](?=\s|$)/;
 
 /** Whether a subject or snippet reads like a code email, so the body is worth reading. */
 export function looksLikeCodeEmail(text: string): boolean {
@@ -27,15 +31,25 @@ export function looksLikeCodeEmail(text: string): boolean {
 }
 
 /**
- * The code in a code email: in a subject that has a keyword, or within a
- * short way after a keyword in the body. Undefined when there is none, or
- * when two different codes are found, rather than guess.
+ * The code in a code email: in a subject that has a keyword, or, for each
+ * keyword in the body, the first code after it in the same sentence (within
+ * 120 characters), else the last one shortly before it in the same sentence.
+ * Other numbers further on (a phone number, an address) don't count.
+ * Undefined when there is none, or when these disagree, rather than guess.
  */
 export function findVerificationCode(subject: string, text: string): string | undefined {
   const found = new Set<string>();
   if (looksLikeCodeEmail(subject)) codesIn(subject).forEach((c) => found.add(c));
   for (const match of text.matchAll(KEYWORD)) {
-    codesIn(text.slice(match.index + match[0].length, match.index + match[0].length + WINDOW)).forEach((c) => found.add(c));
+    const start = match.index + match[0].length;
+    let after = text.slice(start, start + WINDOW);
+    const end = after.search(SENTENCE_END);
+    if (end >= 0) after = after.slice(0, end);
+    let before = text.slice(Math.max(0, match.index - BEFORE), match.index);
+    const ends = [...before.matchAll(/[.!?](?=\s)/g)];
+    if (ends.length) before = before.slice(ends.at(-1)!.index + 1);
+    const code = codesIn(after)[0] ?? codesIn(before).at(-1);
+    if (code) found.add(code);
   }
   return found.size === 1 ? [...found][0] : undefined;
 }
@@ -58,6 +72,8 @@ export function verifiedSenderDomain(headers: HeaderMap): string | undefined {
   if (!from) return undefined;
   const fromDomain = domainOf(from).toLowerCase();
   const results = allHeaders(headers, "Authentication-Results")[0] ?? "";
+  // Only Gmail's own stamp counts: mail it didn't receive (imported, fetched by POP) can carry anyone's.
+  if (!/^\s*mx\.google\.com\s*;/i.test(results)) return undefined;
   const signers = results
     .split(";")
     .filter((part) => /^\s*dkim=pass\b/i.test(part))
