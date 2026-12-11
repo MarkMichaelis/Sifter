@@ -7,6 +7,7 @@ import { COMMAND_LABEL } from "../src/cleanup.js";
 import { SIFTER_IMPORT_HEADER } from "../src/commandIntake.js";
 import { FIRST_IMPORT_ID } from "../src/firstRun.js";
 import { InMemoryProcessingStateStore } from "../src/notifications.js";
+import type { PushNote } from "../src/pushover.js";
 import { RetryLaterError } from "../src/server.js";
 import { createHandlers, productionDependencies } from "../src/wiring.js";
 
@@ -303,10 +304,66 @@ describe("two accounts", () => {
   });
 });
 
+describe("Pushover notifications", () => {
+  const keys = { userKey: "u".repeat(30), appToken: "a".repeat(30) };
+  const withPushover = parseConfig(
+    JSON.stringify({
+      projectId: "my-sifter",
+      ai: { provider: "gemini", model: "gemini-model", location: "us-central1" },
+      accounts: [{ address: ACCOUNT, aliases: ["alias@example.com"], pushover: keys }, { address: "other@example.com" }],
+    }),
+  );
+
+  function wired(settings = withPushover) {
+    const mail = new FakeMailProvider(ACCOUNT);
+    const notes: Array<{ keys: unknown; note: PushNote }> = [];
+    const handlers = createHandlers(settings, {
+      mailFor: () => mail,
+      ai: { interpret: async () => createRule },
+      changes: new InMemoryChangeStore(),
+      rules: new InMemoryRuleStore(),
+      processing: new InMemoryProcessingStateStore(),
+      notifierFor: (k) => ({ notify: async (note) => void notes.push({ keys: k, note }) }),
+      now: () => NOW,
+    });
+    const send = async () => {
+      await handlers.onDailyJob();
+      mail.addMessage({
+        threadId: "t1",
+        labelIds: ["SENT"],
+        headers: { From: ACCOUNT, To: "user+sift@example.com", Subject: "Sifter", "Message-ID": "<cmd-1@mail.example.com>" },
+        text: "Label mail from the Acme billing list Receipts and skip the inbox.",
+        internalDate: NOW,
+      });
+      await handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: mail.historyId });
+    };
+    return { mail, notes, send };
+  }
+
+  it("push one notification per reply, with the account's own keys and the link to the matching mail", async () => {
+    const t = wired();
+    await t.send();
+    expect(t.mail.sent).toHaveLength(1);
+    expect(t.notes).toHaveLength(1);
+    expect(t.notes[0]!.keys).toEqual(keys);
+    expect(t.notes[0]!.note).toMatchObject({ title: `Sifter: ${ACCOUNT}`, urlTitle: "Open the matching mail" });
+    expect(t.notes[0]!.note.url).toContain("#search/list%3Abilling.acme.example");
+    expect(t.notes[0]!.note.message).toMatch(/preview/i);
+  });
+
+  it("push nothing for an account without Pushover keys", async () => {
+    const t = wired(config);
+    await t.send();
+    expect(t.mail.sent).toHaveLength(1);
+    expect(t.notes).toHaveLength(0);
+  });
+});
+
 describe("the production dependencies", () => {
   it("are built from the settings file without calling anything", () => {
     const deps = productionDependencies(config, { fetch: async () => { throw new Error("no network in this test"); } });
     expect(deps.mailFor(ACCOUNT).account).toBe(ACCOUNT);
     expect(typeof deps.ai.interpret).toBe("function");
+    expect(typeof deps.notifierFor?.({ userKey: "u".repeat(30), appToken: "a".repeat(30) }).notify).toBe("function");
   });
 });

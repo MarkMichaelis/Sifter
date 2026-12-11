@@ -16,6 +16,24 @@ function text(value: unknown): string {
 }
 
 describe("the settings file", () => {
+  it("reads an account's Pushover keys, and refuses keys that aren't Pushover's form without quoting them", () => {
+    const pushover = { userKey: "u".repeat(30), appToken: "A1".repeat(15) };
+    const config = parseConfig(text({ ...valid, accounts: [{ address: "me@first.example", pushover }, { address: "me@second.example" }] }));
+    expect(config.accounts[0]!.pushover).toEqual(pushover);
+    expect(config.accounts[1]!.pushover).toBeUndefined();
+    const secret = "s3cr3tT0kenThatIsTooShort";
+    for (const bad of [{ ...pushover, appToken: secret }, { userKey: pushover.userKey }, { ...pushover, extra: secret }]) {
+      let message = "";
+      try {
+        parseConfig(text({ ...valid, accounts: [{ address: "me@first.example", pushover: bad }] }));
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toMatch(/accounts\.0\.pushover/);
+      expect(message).not.toContain(secret);
+    }
+  });
+
   it("is read from a fixed path, so no environment variable chooses it", () => {
     expect(CONFIG_PATH).toBe("/etc/sifter/config.json");
   });

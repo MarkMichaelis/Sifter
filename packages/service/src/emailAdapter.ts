@@ -27,6 +27,7 @@ import {
   type StoredRule,
 } from "@sifter/app";
 import { cleanUpAfterApply, ERROR_LABEL } from "./cleanup.js";
+import type { ReplyKind } from "./pushover.js";
 import {
   MAX_ANSWER_WALK,
   readCommand,
@@ -46,6 +47,8 @@ export interface EmailAdapterDeps {
   ai: AiClient;
   app: App;
   owner: OwnerConfig;
+  /** Tells the owner by Pushover that Sifter replied, when the account has it (spec: Notifications). Never throws. */
+  notify?: (kind: ReplyKind, text: string) => Promise<void>;
 }
 
 export type CommandOutcome =
@@ -371,6 +374,8 @@ async function reply(
   });
   if (options.silent) await deps.mail.trash([sent.id]);
   else await deps.mail.showInInbox([sent.id]);
+  // After the email is sent and placed, so a notification never stands for an email that isn't there.
+  await deps.notify?.(kind, text);
   return { kind, sentId: sent.id };
 }
 

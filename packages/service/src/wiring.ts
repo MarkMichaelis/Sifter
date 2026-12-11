@@ -10,6 +10,7 @@ import { FirestoreAccountSettingsStore, FirestoreChangeStore, FirestoreImportPla
 import { offerFirstImport, type ImportOffers } from "./firstRun.js";
 import { createMessageHandler } from "./messageHandler.js";
 import { NotificationProcessor, type ProcessingStateStore } from "./notifications.js";
+import { createPushoverNotifier, pushForReply, type Notifier, type ReplyKind } from "./pushover.js";
 import { log, RetryLaterError, type ServiceHandlers } from "./server.js";
 
 /** The title of the rules Sheet Sifter makes in each account's Drive. */
@@ -40,6 +41,8 @@ export interface WiringDependencies {
   /** Whether each account's first import was offered; without it (or import plans), none is offered. */
   offers?: ImportOffers;
   processing: ProcessingStateStore;
+  /** The Pushover notifier for an account's keys (spec: Notifications); without it, no notifications. */
+  notifierFor?(keys: { userKey: string; appToken: string }): Notifier;
   /** Makes an account ready before its mail is handled (its rules Sheet exists). */
   prepareAccount?(account: string): Promise<void>;
   now?: () => number;
@@ -74,6 +77,17 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     if (!app) apps.set(key, (app = createApp({ mail: mailFor(key), changes: deps.changes, rules: deps.rules, ...(deps.backups ? { backups: deps.backups } : {}), ...(deps.importPlans ? { importPlans: deps.importPlans } : {}), now })));
     return app;
   }
+  const notifiers = new Map<string, Notifier>();
+  /** Tells the owner by Pushover that Sifter emailed, for an account that has Pushover keys. */
+  function notifyFor(account: string): { notify: (kind: ReplyKind, text: string) => Promise<void> } | Record<string, never> {
+    const key = account.toLowerCase();
+    const keys = config.accounts.find((a) => a.address === key)?.pushover;
+    if (!keys || !deps.notifierFor) return {};
+    let notifier = notifiers.get(key);
+    if (!notifier) notifiers.set(key, (notifier = deps.notifierFor(keys)));
+    const n = notifier;
+    return { notify: (kind, text) => n.notify(pushForReply(key, kind, text)) };
+  }
   function ctxFor(account: string): CallerContext {
     return { account: account.toLowerCase(), ownerAddresses: owner(account).addresses, channel: "email" };
   }
@@ -82,7 +96,7 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     providerFor: mailFor,
     ownerFor: owner,
     async onCommand(account, command) {
-      await respondToCommand({ mail: mailFor(account), ai: deps.ai, app: appFor(account), owner: owner(account) }, ctxFor(account), command);
+      await respondToCommand({ mail: mailFor(account), ai: deps.ai, app: appFor(account), owner: owner(account), ...notifyFor(account) }, ctxFor(account), command);
     },
   });
   const handleMessage = createMessageHandler(handleCommand, (account, messageId) => appFor(account).enforceRules(ctxFor(account), messageId));
@@ -127,7 +141,7 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
             if (now() >= deadline) throw new RetryLaterError("The daily job used its time budget; the first import waits for a retry.");
             await deps.prepareAccount?.(account);
             const result = await processor.exclusive(account, () =>
-              offerFirstImport({ mail: mailFor(account), app: appFor(account), offers, now }, ctxFor(account)),
+              offerFirstImport({ mail: mailFor(account), app: appFor(account), offers, now, ...notifyFor(account) }, ctxFor(account)),
             );
             if (result !== "already") log("INFO", "Offered the first import.", { account, result });
           } catch (error) {
@@ -216,5 +230,6 @@ export function productionDependencies(config: SifterConfig, options: { fetch?: 
     backups: new DriveBackupStore({ tokens, fetch: fetchFn }),
     processing: new FirestoreProcessingStateStore(firestore),
     prepareAccount: sheets.prepare,
+    notifierFor: (keys) => createPushoverNotifier({ ...keys, fetch: fetchFn }),
   };
 }
