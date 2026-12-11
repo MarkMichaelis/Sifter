@@ -48,6 +48,16 @@ describe("findVerificationCode", () => {
   it("finds a code just before the keyword, when the subject has none", () => {
     expect(findVerificationCode("Sign in to Acme", "Hello,\n482913 is your verification code.")).toBe("482913");
   });
+  it("doesn't push a promo code, even after a code keyword", () => {
+    expect(findVerificationCode("Fall sale", "Your code is SAVE20.")).toBeUndefined();
+    expect(findVerificationCode("Members", "Use access code VIP2026 at checkout for 20% off.")).toBeUndefined();
+    expect(findVerificationCode("Your code is FALL2026 - save now", "")).toBeUndefined();
+  });
+  it("doesn't cut a code at the edge of the window, and skips an amount in a currency", () => {
+    const pad = "x ".repeat(57);
+    expect(findVerificationCode("Sign in", `Your verification code ${pad}482913 is ready`)).toBeUndefined();
+    expect(findVerificationCode("Sign in", "Passcode: 1234 USD")).toBeUndefined();
+  });
   it("finds nothing without a keyword", () => {
     expect(findVerificationCode("Invoice", "Invoice 482913 is attached.")).toBeUndefined();
   });

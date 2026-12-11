@@ -15,7 +15,10 @@ const KEYWORD =
  * or 4), or 6 to 8 capital letters and digits with at least one of each. Not
  * part of a longer word or number, a price or a decimal.
  */
-const CODE = /(?<![\w$€£%.,/-])(\d{3,4}[ -]\d{3,4}|\d{4,8}|(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{6,8})(?![\w%$€£/-]|[.,]\d)/g;
+const CODE = /(?<![\w$€£%.,/-])(\d{3,4}[ -]\d{3,4}|\d{4,8}|(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{6,8})(?![\w%$€£/-]|[.,]\d|\s?(?:usd|eur|gbp|cad|aud|dollars?|euros?)\b)/gi;
+
+/** A sentence about a sale ("Your code is SAVE20 for 20% off"): its code is a promo code, not a sign-in code. */
+const PROMO = /%|\b(?:off|discount|promo(?:tion|tional)?|coupon|voucher|checkout|save|savings|sale|deal|offer)\b/i;
 
 /** How far after a keyword in the body a code may be; the sentence ends it sooner. */
 const WINDOW = 120;
@@ -39,25 +42,35 @@ export function looksLikeCodeEmail(text: string): boolean {
  */
 export function findVerificationCode(subject: string, text: string): string | undefined {
   const found = new Set<string>();
-  if (looksLikeCodeEmail(subject)) codesIn(subject).forEach((c) => found.add(c));
+  if (looksLikeCodeEmail(subject) && !PROMO.test(subject)) codesIn(subject, 0, subject.length).forEach((c) => found.add(c));
   for (const match of text.matchAll(KEYWORD)) {
     const start = match.index + match[0].length;
-    let after = text.slice(start, start + WINDOW);
-    const end = after.search(SENTENCE_END);
-    if (end >= 0) after = after.slice(0, end);
-    let before = text.slice(Math.max(0, match.index - BEFORE), match.index);
-    const ends = [...before.matchAll(/[.!?](?=\s)/g)];
-    if (ends.length) before = before.slice(ends.at(-1)!.index + 1);
-    const code = codesIn(after)[0] ?? codesIn(before).at(-1);
+    // The sentence after the keyword, and the part of it before the keyword.
+    let afterEnd = start + text.slice(start, start + WINDOW).search(SENTENCE_END);
+    if (afterEnd < start) afterEnd = Math.min(text.length, start + WINDOW);
+    let beforeStart = Math.max(0, match.index - BEFORE);
+    const ends = [...text.slice(beforeStart, match.index).matchAll(/[.!?](?=\s)/g)];
+    if (ends.length) beforeStart += ends.at(-1)!.index + 1;
+    if (PROMO.test(text.slice(beforeStart, afterEnd))) continue;
+    // "Your code is" alone also starts promo codes, so after it only digits count.
+    const digitsOnly = /^your code is$/i.test(match[0]);
+    const pick = (codes: string[]) => (digitsOnly ? codes.filter((c) => /^\d+$/.test(c)) : codes);
+    const code = pick(codesIn(text, start, afterEnd))[0] ?? pick(codesIn(text, beforeStart, match.index)).at(-1);
     if (code) found.add(code);
   }
   return found.size === 1 ? [...found][0] : undefined;
 }
 
-function codesIn(text: string): string[] {
-  return [...text.matchAll(CODE)]
-    .map((m) => m[1]!.replace(/[ -]/g, ""))
-    .filter((code) => code.length >= 4 && code.length <= 8 && !/^(?:19|20)\d\d$/.test(code));
+/** The codes wholly between from and to, read in the whole text, so a code the bounds would cut isn't cut short. */
+function codesIn(text: string, from: number, to: number): string[] {
+  CODE.lastIndex = from;
+  const codes: string[] = [];
+  for (let m = CODE.exec(text); m && m.index < to; m = CODE.exec(text)) {
+    if (m.index + m[0].length > to) break;
+    const code = m[1]!.replace(/[ -]/g, "");
+    if (code.length >= 4 && code.length <= 8 && !/^(?:19|20)\d\d$/.test(code)) codes.push(code);
+  }
+  return codes;
 }
 
 /**
