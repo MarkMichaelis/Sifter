@@ -747,17 +747,21 @@ export function renderGroup(account: string, group: StoredGroup, entries: Stored
  */
 export function linkLines(account: string, criteria: Criteria, what: string): string[] {
   const link = gmailSearchLink(account, criteria);
-  if (!link) return [`No Gmail link for ${what}: the search is too long. Search Gmail for the filter above instead.`];
+  if (link.missing === "too-long") return [`No Gmail link for ${what}: the search is too long. Search Gmail for the filter above instead.`];
+  if (link.missing === "header-only") return [`No Gmail link for ${what}: Gmail can't search a header, and the rule matches nothing else.`];
+  if (link.missing) return [];
   return [
     `Open ${what} in Gmail: ${link.url}`,
     ...(link.withoutHeader ? ["Gmail can't search the header, so the link shows the mail the rest of the rule matches, which can be more."] : []),
   ];
 }
 
-/** A list line's link: on the next line, indented, or nothing when there isn't one. */
+/** A list line's link: on the next line, indented, or why there is none. */
 function listLink(account: string, criteria: Criteria): string {
   const link = gmailSearchLink(account, criteria);
-  return link ? `\n  Gmail${link.withoutHeader ? " (without the header)" : ""}: ${link.url}` : "";
+  if (link.missing === "too-long") return "\n  Gmail: no link, the search is too long.";
+  if (link.missing) return "";
+  return `\n  Gmail${link.withoutHeader ? " (without the header)" : ""}: ${link.url}`;
 }
 
 /** At most LIST_LIMIT lines, then how many more there are. */

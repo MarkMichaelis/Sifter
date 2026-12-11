@@ -5,7 +5,7 @@ describe("gmailSearchLink", () => {
   it("opens the rule's Gmail search in the account's own Gmail", () => {
     const link = gmailSearchLink("user@example.com", { listId: ["billing.acme.example"], subjectWords: "March invoice" });
     expect(link).toEqual({
-      url: "https://mail.google.com/mail/u/user@example.com/#search/subject%3A(March%20invoice)%20list%3Abilling.acme.example",
+      url: "https://mail.google.com/mail/u/user@example.com/#search/subject%3A%28March%20invoice%29%20list%3Abilling.acme.example",
       query: "subject:(March invoice) list:billing.acme.example",
       withoutHeader: false,
     });
@@ -19,9 +19,9 @@ describe("gmailSearchLink", () => {
   });
 
   it("refuses an account that isn't a plain address, so it can't change the link's path", () => {
-    expect(gmailSearchLink("user@example.com/../x", { from: ["a@b.example"] })).toBeUndefined();
-    expect(gmailSearchLink("user@example.com#x", { from: ["a@b.example"] })).toBeUndefined();
-    expect(gmailSearchLink("not an address", { from: ["a@b.example"] })).toBeUndefined();
+    for (const account of ["user@example.com/../x", "user@example.com#x", "not an address", "us%2Fer@example.com"]) {
+      expect(gmailSearchLink(account, { from: ["a@b.example"] })).toEqual({ missing: "account" });
+    }
   });
 
   it("searches a header rule's other criteria, since Gmail search can't match the header, and says so", () => {
@@ -31,14 +31,20 @@ describe("gmailSearchLink", () => {
     expect(link?.url).not.toMatch(/header/i);
   });
 
+  it("encodes the brackets, so a mail app can't drop a trailing ) and cut the search", () => {
+    const link = gmailSearchLink("user@example.com", { from: ["news@shop.example"] });
+    expect(link?.url).toBe("https://mail.google.com/mail/u/user@example.com/#search/from%3A%28news%40shop.example%29");
+    expect(link?.url).not.toMatch(/[()!'*]/);
+  });
+
   it("gives no link when nothing but a header is left to search", () => {
-    expect(gmailSearchLink("user@example.com", { header: { name: "X-Mailer", value: "shop" } } as never)).toBeUndefined();
+    expect(gmailSearchLink("user@example.com", { header: { name: "X-Mailer", value: "shop" } })).toEqual({ missing: "header-only" });
   });
 
   it("gives no link when it would be too long to use", () => {
     const from = Array.from({ length: 200 }, (_, i) => `sender${i}@example${i}.com`);
-    expect(gmailSearchLink("user@example.com", { from })).toBeUndefined();
+    expect(gmailSearchLink("user@example.com", { from })).toEqual({ missing: "too-long" });
     const short = gmailSearchLink("user@example.com", { from: from.slice(0, 5) });
-    expect(short!.url.length).toBeLessThanOrEqual(MAX_GMAIL_LINK_LENGTH);
+    expect("url" in short && short.url!.length).toBeLessThanOrEqual(MAX_GMAIL_LINK_LENGTH);
   });
 });

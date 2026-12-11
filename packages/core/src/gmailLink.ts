@@ -8,7 +8,11 @@ import type { Criteria } from "./rules.js";
  */
 export const MAX_GMAIL_LINK_LENGTH = 2000;
 
+/** Why there is no link: too long to use, only a header to search (Gmail search can't), or an account that isn't a plain address. */
+export type NoGmailLink = { missing: "too-long" | "header-only" | "account" };
+
 export interface GmailSearchLink {
+  missing?: undefined;
   /** Opens the search in Gmail web, in the account's own mailbox. */
   url: string;
   /** The Gmail search the link runs, to paste into a Gmail app's search box. */
@@ -18,20 +22,22 @@ export interface GmailSearchLink {
 }
 
 /** A plain address only: nothing that could change the link's path, fragment or query. */
-const ACCOUNT = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
+const ACCOUNT = /^[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
 
 /**
  * A Gmail web link that searches for the mail the criteria match:
  * https://mail.google.com/mail/u/<account>/#search/<query>. The account
  * address, not an index, picks the mailbox when several are signed in.
- * Undefined when there is nothing to search or the link would be too long.
+ * The search is fully percent-encoded, ( ) ! ' * included, so a mail app
+ * that makes the link from plain text can't drop a trailing ")" and cut it.
  */
-export function gmailSearchLink(account: string, criteria: Criteria): GmailSearchLink | undefined {
-  if (!ACCOUNT.test(account) || account.includes("%")) return undefined;
+export function gmailSearchLink(account: string, criteria: Criteria): GmailSearchLink | NoGmailLink {
+  if (!ACCOUNT.test(account)) return { missing: "account" };
   const { header, ...rest } = criteria;
   const query = toGmailSearchQuery(rest as Criteria);
-  if (!query.trim()) return undefined;
-  const url = `https://mail.google.com/mail/u/${account}/#search/${encodeURIComponent(query)}`;
-  if (url.length > MAX_GMAIL_LINK_LENGTH) return undefined;
+  if (!query.trim()) return { missing: "header-only" };
+  const encoded = encodeURIComponent(query).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  const url = `https://mail.google.com/mail/u/${account}/#search/${encoded}`;
+  if (url.length > MAX_GMAIL_LINK_LENGTH) return { missing: "too-long" };
   return { url, query, withoutHeader: header !== undefined };
 }
