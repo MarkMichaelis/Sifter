@@ -34,7 +34,8 @@ const ACCOUNT = /^[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
 export function gmailSearchLink(account: string, criteria: Criteria): GmailSearchLink | NoGmailLink {
   if (!ACCOUNT.test(account)) return { missing: "account" };
   const { header, ...rest } = criteria;
-  const query = toGmailSearchQuery(rest as Criteria);
+  // A lone surrogate can't be encoded; replacing it keeps one odd rule from failing a whole list.
+  const query = toGmailSearchQuery(rest as Criteria).replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
   if (!query.trim()) return { missing: "header-only" };
   const encoded = encodeURIComponent(query).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
   const url = `https://mail.google.com/mail/u/${account}/#search/${encoded}`;
