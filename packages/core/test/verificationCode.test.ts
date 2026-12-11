@@ -63,6 +63,10 @@ describe("findVerificationCode", () => {
     expect(findVerificationCode("Your code", "otp ".repeat(100_000))).toBeUndefined();
     expect(performance.now() - started).toBeLessThan(500);
   });
+  it("doesn't push a code cut short where a long body is cut", () => {
+    const body = `${"x".repeat(19_972)} verification code is 482913. ${"y".repeat(100)}`;
+    expect(findVerificationCode("Sign in", body)).toBeUndefined();
+  });
   it("doesn't take the tail of a longer number, or letters glued to a code", () => {
     expect(findVerificationCode("Your code", "Your verification code: 123 4567890")).toBeUndefined();
     expect(findVerificationCode("Your code", "Passcode: 1234usd")).toBeUndefined();
