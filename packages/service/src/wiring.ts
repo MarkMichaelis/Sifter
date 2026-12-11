@@ -10,6 +10,7 @@ import { FirestoreAccountSettingsStore, FirestoreChangeStore, FirestoreImportPla
 import { offerFirstImport, type ImportOffers } from "./firstRun.js";
 import { createMessageHandler } from "./messageHandler.js";
 import { NotificationProcessor, type ProcessingStateStore } from "./notifications.js";
+import { pushVerificationCode } from "./verificationCodes.js";
 import { createPushoverNotifier, pushForReply, type Notifier, type ReplyKind } from "./pushover.js";
 import { log, RetryLaterError, type ServiceHandlers } from "./server.js";
 
@@ -78,14 +79,20 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     return app;
   }
   const notifiers = new Map<string, Notifier>();
+  /** The account's Pushover notifier, when it has keys and the use is turned on (codes by default, replies only when asked). */
+  function notifierOf(account: string, use: "codes" | "replies"): Notifier | undefined {
+    const key = account.toLowerCase();
+    const settings = config.accounts.find((a) => a.address === key)?.pushover;
+    if (!settings || !settings[use] || !deps.notifierFor) return undefined;
+    let notifier = notifiers.get(key);
+    if (!notifier) notifiers.set(key, (notifier = deps.notifierFor({ userKey: settings.userKey, appToken: settings.appToken })));
+    return notifier;
+  }
   /** Tells the owner by Pushover that Sifter emailed, for an account that has Pushover keys. */
   function notifyFor(account: string): { notify: (kind: ReplyKind) => Promise<void> } | Record<string, never> {
     const key = account.toLowerCase();
-    const keys = config.accounts.find((a) => a.address === key)?.pushover;
-    if (!keys || !deps.notifierFor) return {};
-    let notifier = notifiers.get(key);
-    if (!notifier) notifiers.set(key, (notifier = deps.notifierFor(keys)));
-    const n = notifier;
+    const n = notifierOf(key, "replies");
+    if (!n) return {};
     // A notification is a courtesy: whatever a notifier does, it can't fail the email reply or the first-import offer.
     return {
       notify: (kind) =>
@@ -103,7 +110,14 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
       await respondToCommand({ mail: mailFor(account), ai: deps.ai, app: appFor(account), owner: owner(account), ...notifyFor(account) }, ctxFor(account), command);
     },
   });
-  const handleMessage = createMessageHandler(handleCommand, (account, messageId) => appFor(account).enforceRules(ctxFor(account), messageId));
+  const handleMessage = createMessageHandler(
+    handleCommand,
+    (account, messageId) => appFor(account).enforceRules(ctxFor(account), messageId),
+    async (account, messageId) => {
+      const notifier = notifierOf(account, "codes");
+      if (notifier) await pushVerificationCode({ mail: mailFor(account), owner: owner(account), notifier, now }, messageId);
+    },
+  );
   // Every message, from a notification or the daily catch-up, waits for its account to be ready:
   // a failure is thrown, so the message is released and retried rather than handled without its rules Sheet.
   const handle: typeof handleMessage = async (account, messageId, signal) => {

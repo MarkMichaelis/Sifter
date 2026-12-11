@@ -15,6 +15,8 @@ export interface PushNote {
   message: string;
   url?: string;
   urlTitle?: string;
+  /** Seconds until Pushover deletes the notification from the owner's devices. */
+  ttl?: number;
 }
 
 /** Sends a notification. Never throws: a notification is a courtesy, and the email reply is what counts. */
@@ -48,6 +50,7 @@ export function createPushoverNotifier(options: PushoverOptions): Notifier {
         title: cut(note.title, LIMITS.title),
         message: cut(note.message, LIMITS.message),
       });
+      if (note.ttl !== undefined) body.set("ttl", String(Math.max(1, Math.floor(note.ttl))));
       if (note.url && note.url.length <= LIMITS.url) {
         body.set("url", note.url);
         if (note.urlTitle) body.set("url_title", cut(note.urlTitle, LIMITS.urlTitle));

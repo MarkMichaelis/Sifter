@@ -13,6 +13,8 @@ import type { MessageHandler } from "./notifications.js";
 export function createMessageHandler(
   handleCommand: MessageHandler,
   enforceRules: (account: string, messageId: string) => Promise<unknown>,
+  /** Pushes a verification code (decision 67). Last, once the rules are done, so a retried message isn't pushed twice; never throws. */
+  pushCode?: (account: string, messageId: string) => Promise<unknown>,
 ): MessageHandler {
   return async (account, messageId, signal) => {
     await handleCommand(account, messageId, signal);
@@ -24,6 +26,7 @@ export function createMessageHandler(
       const errors = error instanceof AggregateError ? error.errors : [error];
       log("ERROR", "Sifter's own rules failed on a message; it was left as it is.", { account, messageId, errors: errors.map(String) });
     }
+    await pushCode?.(account, messageId);
   };
 }
 

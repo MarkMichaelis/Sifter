@@ -19,10 +19,13 @@ describe("the settings file", () => {
   it("reads an account's Pushover keys, and refuses keys that aren't Pushover's form without quoting them", () => {
     const pushover = { userKey: "u".repeat(30), appToken: "A1".repeat(15) };
     const config = parseConfig(text({ ...valid, accounts: [{ address: "me@first.example", pushover }, { address: "me@second.example" }] }));
-    expect(config.accounts[0]!.pushover).toEqual(pushover);
+    // Codes are on and reply notes off unless the settings say otherwise.
+    expect(config.accounts[0]!.pushover).toEqual({ ...pushover, codes: true, replies: false });
+    const chosen = parseConfig(text({ ...valid, accounts: [{ address: "me@first.example", pushover: { ...pushover, codes: false, replies: true } }] }));
+    expect(chosen.accounts[0]!.pushover).toMatchObject({ codes: false, replies: true });
     expect(config.accounts[1]!.pushover).toBeUndefined();
     const secret = "s3cr3tT0kenThatIsTooShort";
-    for (const bad of [{ ...pushover, appToken: secret }, { userKey: pushover.userKey }, { ...pushover, extra: secret }]) {
+    for (const bad of [{ ...pushover, appToken: secret }, { userKey: pushover.userKey }, { ...pushover, extra: secret }, { ...pushover, replies: secret }]) {
       let message = "";
       try {
         parseConfig(text({ ...valid, accounts: [{ address: "me@first.example", pushover: bad }] }));

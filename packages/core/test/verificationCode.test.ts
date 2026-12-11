@@ -1,0 +1,66 @@
+import { describe, expect, it } from "vitest";
+import { findVerificationCode, looksLikeCodeEmail, verifiedSenderDomain } from "../src/verificationCode.js";
+import { headersFromList } from "../src/headers.js";
+
+describe("looksLikeCodeEmail", () => {
+  it("spots the usual wordings in a subject or snippet", () => {
+    for (const text of ["Your verification code", "Your one-time code for Acme", "Security code: 123456", "Acme passcode", "Your OTP is 4821", "Your sign-in code", "Use this code to log in", "2FA code"]) {
+      expect(looksLikeCodeEmail(text)).toBe(true);
+    }
+  });
+  it("ignores ordinary mail", () => {
+    for (const text of ["Your March invoice", "Discount code inside: SAVE20", "Postal code changed", "Code review requested"]) {
+      expect(looksLikeCodeEmail(text)).toBe(false);
+    }
+  });
+});
+
+describe("findVerificationCode", () => {
+  it("finds a digit code after the keyword", () => {
+    expect(findVerificationCode("Acme sign-in", "Hello,\nYour verification code is 482913. It expires in 10 minutes.")).toBe("482913");
+  });
+  it("finds the body's code after a keyword in the subject, wherever that keyword was", () => {
+    expect(findVerificationCode("Secret subject words: your verification code", "Your sign-in code is 482913.")).toBe("482913");
+  });
+  it("finds a code in the subject", () => {
+    expect(findVerificationCode("123456 is your Acme verification code", "")).toBe("123456");
+  });
+  it("keeps one space or hyphen inside a code, without it", () => {
+    expect(findVerificationCode("Your code", "Your verification code: 123 456")).toBe("123456");
+    expect(findVerificationCode("Your code", "Security code 482-913")).toBe("482913");
+  });
+  it("finds a letters-and-digits code with at least one digit", () => {
+    expect(findVerificationCode("Your code", "Your one-time code is K7QX2M.")).toBe("K7QX2M");
+  });
+  it("skips years, prices and long numbers near the keyword", () => {
+    expect(findVerificationCode("Your code", "© 2026 Acme. Your verification code is 7731.")).toBe("7731");
+    expect(findVerificationCode("Your code", "Your verification code expires. Order 1234567890 total $1234")).toBeUndefined();
+    expect(findVerificationCode("Your code", "Verification code for your 2026 account")).toBeUndefined();
+  });
+  it("finds nothing without a keyword", () => {
+    expect(findVerificationCode("Invoice", "Invoice 482913 is attached.")).toBeUndefined();
+  });
+  it("gives up rather than guess when the keyword is followed by two different codes", () => {
+    expect(findVerificationCode("Codes", "Your verification code is 111111 or 222222.")).toBeUndefined();
+  });
+});
+
+describe("verifiedSenderDomain", () => {
+  const headers = (from: string, results: string[]) =>
+    headersFromList([{ name: "From", value: from }, ...results.map((value) => ({ name: "Authentication-Results", value }))]);
+
+  it("is the From domain when the receiving server saw it DKIM-signed by that domain", () => {
+    expect(verifiedSenderDomain(headers("Acme <no-reply@acme.example>", ["mx.google.com; dkim=pass header.i=@acme.example header.s=s1; spf=pass"]))).toBe("acme.example");
+  });
+  it("accepts a signature by the From domain's parent, or a subdomain of it", () => {
+    expect(verifiedSenderDomain(headers("no-reply@mail.acme.example", ["mx.google.com; dkim=pass header.d=acme.example"]))).toBe("acme.example");
+    expect(verifiedSenderDomain(headers("no-reply@acme.example", ["mx.google.com; dkim=pass header.d=mail.acme.example"]))).toBe("mail.acme.example");
+  });
+  it("refuses an unsigned message, a failed signature, another domain's signature, and a lower forged header", () => {
+    expect(verifiedSenderDomain(headers("no-reply@bank.example", []))).toBeUndefined();
+    expect(verifiedSenderDomain(headers("no-reply@bank.example", ["mx.google.com; dkim=fail header.d=bank.example"]))).toBeUndefined();
+    expect(verifiedSenderDomain(headers("no-reply@bank.example", ["mx.google.com; dkim=pass header.d=evil.example"]))).toBeUndefined();
+    expect(verifiedSenderDomain(headers("no-reply@bank.example", ["mx.google.com; dkim=pass header.d=evil.example", "x; dkim=pass header.d=bank.example"]))).toBeUndefined();
+    expect(verifiedSenderDomain(headers("no-reply@notbank.example", ["mx.google.com; dkim=pass header.d=bank.example"]))).toBeUndefined();
+  });
+});
