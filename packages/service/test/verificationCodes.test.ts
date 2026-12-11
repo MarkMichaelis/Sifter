@@ -41,9 +41,9 @@ describe("pushing verification codes", () => {
     expect((await t.mail.getMessage(id)).labelIds).toEqual(before.labelIds);
   });
 
-  it("doesn't push a code from a sender its domain didn't sign, a forged lower header included", async () => {
+  it("doesn't push a code from a sender its domain didn't sign, or one stamped by another server than Gmail", async () => {
     const t = setup();
-    for (const results of ["", "mx.google.com; dkim=fail header.d=acme.example", "mx.google.com; dkim=pass header.d=evil.example"]) {
+    for (const results of ["", "mx.google.com; dkim=fail header.d=acme.example", "mx.google.com; dkim=pass header.d=evil.example", "attacker.example; dkim=pass header.d=acme.example"]) {
       expect(await pushVerificationCode(t.deps, t.add({ headers: { "Authentication-Results": results } }))).toBe("skipped");
     }
     expect(t.notes).toEqual([]);
@@ -55,6 +55,8 @@ describe("pushing verification codes", () => {
     expect(await pushVerificationCode(t.deps, t.add({ internalDate: NOW - CODE_MAX_AGE_MS - 1 }))).toBe("skipped");
     expect(await pushVerificationCode(t.deps, t.add({ headers: { From: ACCOUNT, "Authentication-Results": "mx.google.com; dkim=pass header.d=example.com" } }))).toBe("skipped");
     expect(await pushVerificationCode(t.deps, t.add({ labelIds: ["SENT"] }))).toBe("skipped");
+    expect(await pushVerificationCode(t.deps, t.add({ labelIds: ["SPAM", "UNREAD"] }))).toBe("skipped");
+    expect(await pushVerificationCode(t.deps, t.add({ labelIds: ["TRASH"] }))).toBe("skipped");
     expect(await pushVerificationCode(t.deps, t.add({ headers: { Subject: "Invoice 482913" }, text: "Invoice 482913 is attached." }))).toBe("skipped");
     expect(t.notes).toEqual([]);
   });

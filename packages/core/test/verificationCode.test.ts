@@ -4,12 +4,15 @@ import { headersFromList } from "../src/headers.js";
 
 describe("looksLikeCodeEmail", () => {
   it("spots the usual wordings in a subject or snippet", () => {
-    for (const text of ["Your verification code", "Your one-time code for Acme", "Security code: 123456", "Acme passcode", "Your OTP is 4821", "Your sign-in code", "Use this code to log in", "2FA code"]) {
+    for (const text of ["Your one-time password", "Your single-use code", "Authorization code", "Your temporary code", "Your code is 123456", "Your verification code", "Your one-time code for Acme", "Security code: 123456", "Acme passcode", "Your OTP is 4821", "Your sign-in code", "Use this code to log in", "2FA code"]) {
       expect(looksLikeCodeEmail(text)).toBe(true);
     }
   });
   it("ignores ordinary mail", () => {
     for (const text of ["Your March invoice", "Discount code inside: SAVE20", "Postal code changed", "Code review requested"]) {
+      expect(looksLikeCodeEmail(text)).toBe(false);
+    }
+    for (const text of ["Your discount code is SAVE20"]) {
       expect(looksLikeCodeEmail(text)).toBe(false);
     }
   });
@@ -37,11 +40,20 @@ describe("findVerificationCode", () => {
     expect(findVerificationCode("Your code", "Your verification code expires. Order 1234567890 total $1234")).toBeUndefined();
     expect(findVerificationCode("Your code", "Verification code for your 2026 account")).toBeUndefined();
   });
+  it("ignores other numbers later in the email or in a later sentence", () => {
+    expect(findVerificationCode("Your code", "Your verification code is 482913. Call (800) 555-0199 for help.")).toBe("482913");
+    expect(findVerificationCode("Sign in", "Verification code:\n 482913\n Acme Inc, 1200 Market Street")).toBe("482913");
+    expect(findVerificationCode("Sign in", "Your code is 482913. Enter this passcode within 5 minutes. Ref 99812")).toBe("482913");
+  });
+  it("finds a code just before the keyword, when the subject has none", () => {
+    expect(findVerificationCode("Sign in to Acme", "Hello,\n482913 is your verification code.")).toBe("482913");
+  });
   it("finds nothing without a keyword", () => {
     expect(findVerificationCode("Invoice", "Invoice 482913 is attached.")).toBeUndefined();
   });
-  it("gives up rather than guess when the keyword is followed by two different codes", () => {
-    expect(findVerificationCode("Codes", "Your verification code is 111111 or 222222.")).toBeUndefined();
+  it("gives up rather than guess when keywords point to different codes", () => {
+    expect(findVerificationCode("Codes", "Your verification code is 111111. Your backup passcode is 222222.")).toBeUndefined();
+    expect(findVerificationCode("Security code 111111", "Your security code is 222222.")).toBeUndefined();
   });
 });
 
@@ -62,5 +74,7 @@ describe("verifiedSenderDomain", () => {
     expect(verifiedSenderDomain(headers("no-reply@bank.example", ["mx.google.com; dkim=pass header.d=evil.example"]))).toBeUndefined();
     expect(verifiedSenderDomain(headers("no-reply@bank.example", ["mx.google.com; dkim=pass header.d=evil.example", "x; dkim=pass header.d=bank.example"]))).toBeUndefined();
     expect(verifiedSenderDomain(headers("no-reply@notbank.example", ["mx.google.com; dkim=pass header.d=bank.example"]))).toBeUndefined();
+    // Only Gmail's own stamp: one another server wrote (or a sender, on mail Gmail didn't receive) doesn't count.
+    expect(verifiedSenderDomain(headers("no-reply@bank.example", ["attacker.example; dkim=pass header.d=bank.example"]))).toBeUndefined();
   });
 });
