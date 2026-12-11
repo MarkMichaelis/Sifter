@@ -869,7 +869,7 @@ describe("respondToCommand", () => {
     const headerOnly = renderPreview({ ...change, rule: { ...change.rule, criteria: { header: { name: "X-Mailer", value: "shop" } } } });
     expect(headerOnly).toMatch(/No Gmail link for these messages: Gmail can't search a header/);
     expect(headerOnly).not.toMatch(/too long/);
-    const stored = { ...(await t.app.listRules(ctx))[0], id: "h", name: "Header only", criteria: { header: { name: "X-Mailer", value: "shop" } } };
+    const stored = { id: "h", name: "Header only", criteria: { header: { name: "X-Mailer", value: "shop" } }, actions: { skipInbox: true }, enforcement: "sifter", filterIds: [] };
     expect(renderRules(ctx.account, [stored as never], [])).toContain("Gmail: no link, Gmail can't search a header.");
     const odd = renderPreview({ ...change, account: "user@example.com/x" });
     expect(odd).not.toMatch(/mail\.google\.com|No Gmail link/);
