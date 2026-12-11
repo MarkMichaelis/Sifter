@@ -47,9 +47,11 @@ export function looksLikeCodeEmail(text: string): boolean {
 export function findVerificationCode(subject: string, text: string): string | undefined {
   const found = new Set<string>();
   if (looksLikeCodeEmail(subject) && !PROMO.test(subject)) codesIn(allCodes(subject), 0, subject.length).forEach((c) => found.add(c));
+  const cut = text.length > MAX_TEXT;
   text = text.slice(0, MAX_TEXT);
   // Every code in the text is found once, in one pass; each keyword then picks from them by position.
-  const codes = allCodes(text);
+  // A code that runs into the cap may be cut short, so it doesn't count.
+  const codes = allCodes(text).filter((c) => !cut || c.end < MAX_TEXT);
   let keywords = 0;
   for (const match of text.matchAll(KEYWORD)) {
     if (++keywords > MAX_KEYWORDS) break;
@@ -76,7 +78,7 @@ interface FoundCode {
   code: string;
 }
 
-/** Every code in the text, in order, read in the whole text so no bound can cut one short. */
+/** Every code in the text, in order, read in the whole text so a keyword's window can't cut one short. */
 function allCodes(text: string): FoundCode[] {
   return [...text.matchAll(CODE)]
     .map((m) => ({ index: m.index, end: m.index + m[0].length, code: m[1]!.replace(/[ -]/g, "") }))
