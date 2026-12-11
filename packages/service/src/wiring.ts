@@ -79,14 +79,18 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
   }
   const notifiers = new Map<string, Notifier>();
   /** Tells the owner by Pushover that Sifter emailed, for an account that has Pushover keys. */
-  function notifyFor(account: string): { notify: (kind: ReplyKind, text: string) => Promise<void> } | Record<string, never> {
+  function notifyFor(account: string): { notify: (kind: ReplyKind) => Promise<void> } | Record<string, never> {
     const key = account.toLowerCase();
     const keys = config.accounts.find((a) => a.address === key)?.pushover;
     if (!keys || !deps.notifierFor) return {};
     let notifier = notifiers.get(key);
     if (!notifier) notifiers.set(key, (notifier = deps.notifierFor(keys)));
     const n = notifier;
-    return { notify: (kind, text) => n.notify(pushForReply(key, kind, text)) };
+    // A notification is a courtesy: whatever a notifier does, it can't fail the email reply or the first-import offer.
+    return {
+      notify: (kind) =>
+        n.notify(pushForReply(key, kind)).catch((error: unknown) => log("WARNING", "A notification failed; dropped.", { account: key, error: error instanceof Error ? error.name : "error" })),
+    };
   }
   function ctxFor(account: string): CallerContext {
     return { account: account.toLowerCase(), ownerAddresses: owner(account).addresses, channel: "email" };

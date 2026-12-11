@@ -57,7 +57,20 @@ function setup(answers: Array<Interpretation | Error>) {
     if (before?.status === "pending") applied.push({ id: changeId, version: expectedVersion });
     return result;
   };
-  const deps = { mail, ai, app, owner: OWNER };
+  // Each Pushover notification, with whether Sifter's latest email was in the inbox by then.
+  const notes: Array<{ kind: string; inInbox: boolean }> = [];
+  let lastSentId: string | undefined;
+  const send = mail.send.bind(mail);
+  mail.send = async (message) => {
+    const sent = await send(message);
+    lastSentId = sent.id;
+    return sent;
+  };
+  const notify = async (kind: string) => {
+    const labels = lastSentId ? (await mail.getMessage(lastSentId, { headers: [] })).labelIds : [];
+    notes.push({ kind, inInbox: labels.includes("INBOX") });
+  };
+  const deps = { mail, ai, app, owner: OWNER, notify };
   function command(text: string, extra: { inReplyTo?: string; headers?: Record<string, string> } = {}) {
     return mail.addMessage({
       threadId: "t1",
@@ -82,7 +95,7 @@ function setup(answers: Array<Interpretation | Error>) {
     const m = await mail.getMessage(id, { headers: ["Message-ID"] });
     return m.headers.find((h) => h.name === "Message-ID")!.value;
   }
-  return { mail, newsletter, requests, applied, store, rules, app, command, run, messageIdOf };
+  return { mail, newsletter, requests, applied, store, rules, app, command, run, messageIdOf, notes };
 }
 
 describe("respondToCommand", () => {
@@ -827,6 +840,15 @@ describe("respondToCommand", () => {
     const applied = renderApplied(await t.app.apply(ctx, "s1", 1));
     expect(applied).toMatch(/Sifter checks it itself; no Gmail filter/);
     expect(renderRules(ctx.account, await t.app.listRules(ctx), [])).toMatch(/checked by Sifter/);
+  });
+
+  it("notifies once per reply, after the reply is in the inbox, and not for a confirmation that goes straight to Trash", async () => {
+    const t = setup([createRule, createRule]);
+    expect((await t.run(t.command("Label these Receipts and skip the inbox."))).kind).toBe("previewed");
+    expect(t.notes).toEqual([{ kind: "previewed", inInbox: true }]);
+    const confirm = t.command("Label these Receipts. Confirm.\n\nOn Mon, Acme Billing <billing@acme.example> wrote:\n> Your invoice is attached.\n");
+    expect((await t.run(confirm)).kind).toBe("applied");
+    expect(t.notes).toHaveLength(1);
   });
 
   it("links to the matching mail in Gmail from the preview, the confirmation and the list", async () => {

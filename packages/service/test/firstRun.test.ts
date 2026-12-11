@@ -34,10 +34,10 @@ function setup(plans: ImportPlanStore = new InMemoryImportPlanStore()) {
 describe("offering the first import", () => {
   it("tells the owner by Pushover once the plan email is in the inbox", async () => {
     const t = setup();
-    const notes: Array<{ kind: string; text: string }> = [];
-    expect(await offerFirstImport({ ...t.deps, notify: async (kind, text) => void notes.push({ kind, text }) }, ctx)).toBe("offered");
-    expect(notes).toEqual([{ kind: "import-plan", text: t.mail.sent[0]!.text }]);
-    expect(t.shown).toHaveLength(1);
+    const notes: Array<{ kind: string; shown: number }> = [];
+    expect(await offerFirstImport({ ...t.deps, notify: async (kind) => void notes.push({ kind, shown: t.shown.length }) }, ctx)).toBe("offered");
+    // Sent once the email is in the inbox, not before.
+    expect(notes).toEqual([{ kind: "import-plan", shown: 1 }]);
   });
 
   it("plans the takeover once and emails the plan to the command address, in the inbox, for a reply to answer", async () => {
@@ -83,7 +83,9 @@ describe("offering the first import", () => {
       throw new RecordTooLargeError(plan.id, 800_000, 750_000);
     };
     const t = setup(plans);
-    expect(await offerFirstImport(t.deps, ctx)).toBe("refused");
+    const notes: string[] = [];
+    expect(await offerFirstImport({ ...t.deps, notify: async (kind) => void notes.push(kind) }, ctx)).toBe("refused");
+    expect(notes).toEqual(["import-refused"]);
     expect(t.mail.sent).toHaveLength(1);
     expect(t.mail.sent[0]!.text).toMatch(/too many/i);
     expect(t.mail.sent[0]!.text).toMatch(/backed up/i);

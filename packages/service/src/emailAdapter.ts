@@ -48,7 +48,7 @@ export interface EmailAdapterDeps {
   app: App;
   owner: OwnerConfig;
   /** Tells the owner by Pushover that Sifter replied, when the account has it (spec: Notifications). Never throws. */
-  notify?: (kind: ReplyKind, text: string) => Promise<void>;
+  notify?: (kind: ReplyKind) => Promise<void>;
 }
 
 export type CommandOutcome =
@@ -374,8 +374,9 @@ async function reply(
   });
   if (options.silent) await deps.mail.trash([sent.id]);
   else await deps.mail.showInInbox([sent.id]);
-  // After the email is sent and placed, so a notification never stands for an email that isn't there.
-  await deps.notify?.(kind, text);
+  // After the email is sent and placed in the inbox, so a notification never stands for an email that isn't there;
+  // a silent reply goes straight to Trash, so it gets none.
+  if (!options.silent) await deps.notify?.(kind);
   return { kind, sentId: sent.id };
 }
 

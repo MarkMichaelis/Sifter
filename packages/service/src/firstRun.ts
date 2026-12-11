@@ -23,7 +23,7 @@ export interface FirstRunDependencies {
   offers: ImportOffers;
   now: () => number;
   /** Tells the owner by Pushover that Sifter emailed, when the account has it (spec: Notifications). Never throws. */
-  notify?: (kind: ReplyKind, text: string) => Promise<void>;
+  notify?: (kind: ReplyKind) => Promise<void>;
 }
 
 /**
@@ -82,7 +82,7 @@ async function send(deps: FirstRunDependencies, kind: ReplyKind, message: { to: 
   const sent = await deps.mail.send({ ...message, to: [message.to] });
   // The command filter archives mail to the command address; the owner should see this.
   await deps.mail.showInInbox([sent.id]);
-  await deps.notify?.(kind, message.text);
+  await deps.notify?.(kind);
 }
 
 /** The account's own `+sift` address. */
