@@ -32,6 +32,14 @@ function setup(plans: ImportPlanStore = new InMemoryImportPlanStore()) {
 }
 
 describe("offering the first import", () => {
+  it("tells the owner by Pushover once the plan email is in the inbox", async () => {
+    const t = setup();
+    const notes: Array<{ kind: string; text: string }> = [];
+    expect(await offerFirstImport({ ...t.deps, notify: async (kind, text) => void notes.push({ kind, text }) }, ctx)).toBe("offered");
+    expect(notes).toEqual([{ kind: "import-plan", text: t.mail.sent[0]!.text }]);
+    expect(t.shown).toHaveLength(1);
+  });
+
   it("plans the takeover once and emails the plan to the command address, in the inbox, for a reply to answer", async () => {
     const t = setup();
     expect(await offerFirstImport(t.deps, ctx)).toBe("offered");

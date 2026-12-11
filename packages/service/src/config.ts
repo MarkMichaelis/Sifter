@@ -36,6 +36,14 @@ const Account = z
     aliases: z.array(address).max(20).optional(),
     /** The rules Sheet, made by Sifter in the account's own Drive. */
     spreadsheetId: z.string().regex(/^[A-Za-z0-9_-]{20,100}$/, "must be the ID from the Sheet's URL, not the URL").optional(),
+    /** Pushover keys: a notification for each email Sifter sends this account (spec: Notifications). */
+    pushover: z
+      .object({
+        userKey: z.string().regex(/^[A-Za-z0-9]{30}$/, "must be the 30-character Pushover user or group key"),
+        appToken: z.string().regex(/^[A-Za-z0-9]{30}$/, "must be the 30-character Pushover application token"),
+      })
+      .strict()
+      .optional(),
   })
   .strict()
   .superRefine((account, ctx) => {
@@ -77,6 +85,7 @@ export interface AccountSettings {
   address: string;
   aliases: string[];
   spreadsheetId?: string;
+  pushover?: { userKey: string; appToken: string };
 }
 
 export interface SifterConfig {
@@ -125,6 +134,7 @@ export function parseConfig(text: string): SifterConfig {
       address: a.address,
       aliases: a.aliases ?? [],
       ...(a.spreadsheetId === undefined ? {} : { spreadsheetId: a.spreadsheetId }),
+      ...(a.pushover === undefined ? {} : { pushover: { userKey: a.pushover.userKey, appToken: a.pushover.appToken } }),
     })),
     topicName: `projects/${settings.projectId}/topics/${TOPIC_ID}`,
   };

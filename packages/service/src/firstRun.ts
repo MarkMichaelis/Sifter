@@ -3,6 +3,7 @@ import type { MailProvider } from "@sifter/gmail";
 import { COMMAND_TAGS, SIFTER_COMMAND_HEADER, SIFTER_IMPORT_HEADER, SIFTER_KIND_HEADER } from "./commandIntake.js";
 import { renderConsolidationPlan } from "./emailAdapter.js";
 import { RecordTooLargeError } from "./firestoreStore.js";
+import type { ReplyKind } from "./pushover.js";
 
 /** The change ID of the import Sifter offers on its first run in an account, so planning it again finds the same plan. */
 export const FIRST_IMPORT_ID = "first-run";
@@ -21,6 +22,8 @@ export interface FirstRunDependencies {
   app: Pick<App, "planImport" | "backupFilters">;
   offers: ImportOffers;
   now: () => number;
+  /** Tells the owner by Pushover that Sifter emailed, when the account has it (spec: Notifications). Never throws. */
+  notify?: (kind: ReplyKind, text: string) => Promise<void>;
 }
 
 /**
@@ -47,7 +50,7 @@ export async function offerFirstImport(deps: FirstRunDependencies, ctx: CallerCo
     plan = await deps.app.planImport(ctx, { changeId: FIRST_IMPORT_ID, backupFileIds });
   } catch (error) {
     if (!(error instanceof RecordTooLargeError)) throw error;
-    await send(deps.mail, {
+    await send(deps, "import-refused", {
       to,
       subject: "Sifter: your existing Gmail filters",
       text: [
@@ -65,7 +68,7 @@ export async function offerFirstImport(deps: FirstRunDependencies, ctx: CallerCo
     await deps.offers.markOffered(ctx.account);
     return "expired";
   }
-  await send(deps.mail, {
+  await send(deps, "import-plan", {
     to,
     subject: "Sifter: your existing Gmail filters",
     text: renderConsolidationPlan(plan),
@@ -75,10 +78,11 @@ export async function offerFirstImport(deps: FirstRunDependencies, ctx: CallerCo
   return "offered";
 }
 
-async function send(mail: MailProvider, message: { to: string; subject: string; text: string; headers: Record<string, string> }): Promise<void> {
-  const sent = await mail.send({ ...message, to: [message.to] });
+async function send(deps: FirstRunDependencies, kind: ReplyKind, message: { to: string; subject: string; text: string; headers: Record<string, string> }): Promise<void> {
+  const sent = await deps.mail.send({ ...message, to: [message.to] });
   // The command filter archives mail to the command address; the owner should see this.
-  await mail.showInInbox([sent.id]);
+  await deps.mail.showInInbox([sent.id]);
+  await deps.notify?.(kind, message.text);
 }
 
 /** The account's own `+sift` address. */
