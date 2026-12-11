@@ -41,10 +41,15 @@ describe("gmailSearchLink", () => {
     expect(gmailSearchLink("user@example.com", { header: { name: "X-Mailer", value: "shop" } })).toEqual({ missing: "header-only" });
   });
 
+  it("still links a search holding a lone surrogate, instead of throwing", () => {
+    expect(gmailSearchLink("user@example.com", { hasWords: "deal \uD800" }).missing).toBeUndefined();
+  });
+
   it("gives no link when it would be too long to use", () => {
     const from = Array.from({ length: 200 }, (_, i) => `sender${i}@example${i}.com`);
     expect(gmailSearchLink("user@example.com", { from })).toEqual({ missing: "too-long" });
     const short = gmailSearchLink("user@example.com", { from: from.slice(0, 5) });
-    expect("url" in short && short.url!.length).toBeLessThanOrEqual(MAX_GMAIL_LINK_LENGTH);
+    expect(short.missing).toBeUndefined();
+    expect(short.url!.length).toBeLessThanOrEqual(MAX_GMAIL_LINK_LENGTH);
   });
 });

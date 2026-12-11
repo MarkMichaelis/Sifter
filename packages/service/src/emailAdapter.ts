@@ -760,6 +760,7 @@ export function linkLines(account: string, criteria: Criteria, what: string): st
 function listLink(account: string, criteria: Criteria): string {
   const link = gmailSearchLink(account, criteria);
   if (link.missing === "too-long") return "\n  Gmail: no link, the search is too long.";
+  if (link.missing === "header-only") return "\n  Gmail: no link, Gmail can't search a header.";
   if (link.missing) return "";
   return `\n  Gmail${link.withoutHeader ? " (without the header)" : ""}: ${link.url}`;
 }
