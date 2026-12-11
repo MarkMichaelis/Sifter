@@ -50,8 +50,8 @@ export function findVerificationCode(subject: string, text: string): string | un
   const cut = text.length > MAX_TEXT;
   text = text.slice(0, MAX_TEXT);
   // Every code in the text is found once, in one pass; each keyword then picks from them by position.
-  // A code that runs into the cap may be cut short, so it doesn't count.
-  const codes = allCodes(text).filter((c) => !cut || c.end < MAX_TEXT);
+  // A code near the cap may be cut short, or misread for want of what follows it (CODE looks up to 9 characters on), so it does not count.
+  const codes = allCodes(text).filter((c) => !cut || c.end <= MAX_TEXT - 10);
   let keywords = 0;
   for (const match of text.matchAll(KEYWORD)) {
     if (++keywords > MAX_KEYWORDS) break;
