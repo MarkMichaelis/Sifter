@@ -13,6 +13,18 @@ describe("handling one new message", () => {
     expect(calls).toEqual(["command user@example.com m1", "rules user@example.com m1"]);
   });
 
+  it("checks for a verification code last, and not on a run the rules will retry, so a code is pushed once", async () => {
+    const calls: string[] = [];
+    const push = async (_account: string, id: string) => void calls.push(`code ${id}`);
+    const handle = createMessageHandler(async () => void calls.push("command"), async () => void calls.push("rules"), push);
+    await handle("user@example.com", "m1", new AbortController().signal);
+    expect(calls).toEqual(["command", "rules", "code m1"]);
+    calls.length = 0;
+    const retried = createMessageHandler(async () => {}, async () => { throw Object.assign(new Error("Gmail is down"), { status: 503 }); }, push);
+    await expect(retried("user@example.com", "m1", new AbortController().signal)).rejects.toThrow();
+    expect(calls).toEqual([]);
+  });
+
   it("stops before Sifter's rules when the time budget ran out, and lets a failure through for a retry", async () => {
     const calls: string[] = [];
     const aborted = new AbortController();

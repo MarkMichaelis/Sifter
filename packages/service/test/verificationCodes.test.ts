@@ -1,0 +1,70 @@
+import { describe, expect, it } from "vitest";
+import { FakeMailProvider } from "@sifter/gmail";
+import type { PushNote } from "../src/pushover.js";
+import { CODE_MAX_AGE_MS, pushVerificationCode } from "../src/verificationCodes.js";
+
+const ACCOUNT = "user@example.com";
+const NOW = Date.UTC(2026, 11, 11, 12);
+const SIGNED = "mx.google.com; dkim=pass header.i=@acme.example";
+
+function setup() {
+  const mail = new FakeMailProvider(ACCOUNT);
+  const notes: PushNote[] = [];
+  const logs: string[] = [];
+  const deps = {
+    mail,
+    owner: { addresses: [ACCOUNT] },
+    notifier: { notify: async (note: PushNote) => void notes.push(note) },
+    now: () => NOW,
+    log: (_severity: string, message: string, fields: Record<string, unknown> = {}) => void logs.push(`${message} ${JSON.stringify(fields)}`),
+  };
+  const add = (extra: { headers?: Record<string, string>; text?: string; labelIds?: string[]; internalDate?: number } = {}) =>
+    mail.addMessage({
+      threadId: "t1",
+      labelIds: extra.labelIds ?? ["INBOX", "UNREAD"],
+      headers: { From: "Acme <no-reply@acme.example>", To: ACCOUNT, Subject: "Your Acme sign-in code", "Authentication-Results": SIGNED, ...extra.headers },
+      text: extra.text ?? "Your sign-in code is 482913.",
+      snippet: (extra.text ?? "Your sign-in code is 482913.").slice(0, 100),
+      internalDate: extra.internalDate ?? NOW - 60_000,
+    });
+  return { mail, notes, logs, deps, add };
+}
+
+describe("pushing verification codes", () => {
+  it("pushes the code and the signing domain only, for 15 minutes, and leaves the message as it was", async () => {
+    const t = setup();
+    const id = t.add({ headers: { Subject: "Secret subject words: your verification code" } });
+    const before = await t.mail.getMessage(id);
+    expect(await pushVerificationCode(t.deps, id)).toBe("pushed");
+    expect(t.notes).toEqual([{ title: "Code from acme.example", message: "482913", ttl: 900 }]);
+    expect(JSON.stringify(t.notes)).not.toMatch(/Secret|no-reply/);
+    expect((await t.mail.getMessage(id)).labelIds).toEqual(before.labelIds);
+  });
+
+  it("doesn't push a code from a sender its domain didn't sign, a forged lower header included", async () => {
+    const t = setup();
+    for (const results of ["", "mx.google.com; dkim=fail header.d=acme.example", "mx.google.com; dkim=pass header.d=evil.example"]) {
+      expect(await pushVerificationCode(t.deps, t.add({ headers: { "Authentication-Results": results } }))).toBe("skipped");
+    }
+    expect(t.notes).toEqual([]);
+    expect(t.logs.join("\n")).not.toContain("482913");
+  });
+
+  it("doesn't push an old message, the owner's own mail or ordinary mail", async () => {
+    const t = setup();
+    expect(await pushVerificationCode(t.deps, t.add({ internalDate: NOW - CODE_MAX_AGE_MS - 1 }))).toBe("skipped");
+    expect(await pushVerificationCode(t.deps, t.add({ headers: { From: ACCOUNT, "Authentication-Results": "mx.google.com; dkim=pass header.d=example.com" } }))).toBe("skipped");
+    expect(await pushVerificationCode(t.deps, t.add({ labelIds: ["SENT"] }))).toBe("skipped");
+    expect(await pushVerificationCode(t.deps, t.add({ headers: { Subject: "Invoice 482913" }, text: "Invoice 482913 is attached." }))).toBe("skipped");
+    expect(t.notes).toEqual([]);
+  });
+
+  it("logs and skips when Gmail fails, rather than holding up the account's mail", async () => {
+    const t = setup();
+    t.mail.getMessage = async () => {
+      throw new Error("Gmail is down");
+    };
+    expect(await pushVerificationCode(t.deps, "m1")).toBe("skipped");
+    expect(t.logs).toHaveLength(1);
+  });
+});

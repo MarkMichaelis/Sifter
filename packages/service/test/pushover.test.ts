@@ -43,6 +43,12 @@ describe("Pushover notifier", () => {
     });
   });
 
+  it("passes a time to live, so a pushed code leaves the devices", async () => {
+    const t = setup([200]);
+    await t.notifier.notify({ title: "Code from acme.example", message: "482913", ttl: 900 });
+    expect(t.calls[0]!.body.get("ttl")).toBe("900");
+  });
+
   it("doesn't retry a refusal (4xx), as Pushover asks, and never throws", async () => {
     const t = setup([400]);
     await expect(t.notifier.notify({ title: "Sifter", message: "x" })).resolves.toBeUndefined();

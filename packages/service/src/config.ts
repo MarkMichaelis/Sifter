@@ -41,6 +41,10 @@ const Account = z
       .object({
         userKey: z.string().regex(/^[A-Za-z0-9]{30}$/, "must be the 30-character Pushover user or group key"),
         appToken: z.string().regex(/^[A-Za-z0-9]{30}$/, "must be the 30-character Pushover application token"),
+        /** Push verification codes from new mail. Default on. */
+        codes: z.boolean().optional(),
+        /** Push a note for each email Sifter puts in the inbox. Default off. */
+        replies: z.boolean().optional(),
       })
       .strict()
       .optional(),
@@ -85,7 +89,7 @@ export interface AccountSettings {
   address: string;
   aliases: string[];
   spreadsheetId?: string;
-  pushover?: { userKey: string; appToken: string };
+  pushover?: { userKey: string; appToken: string; codes: boolean; replies: boolean };
 }
 
 export interface SifterConfig {
@@ -134,7 +138,7 @@ export function parseConfig(text: string): SifterConfig {
       address: a.address,
       aliases: a.aliases ?? [],
       ...(a.spreadsheetId === undefined ? {} : { spreadsheetId: a.spreadsheetId }),
-      ...(a.pushover === undefined ? {} : { pushover: { userKey: a.pushover.userKey, appToken: a.pushover.appToken } }),
+      ...(a.pushover === undefined ? {} : { pushover: { userKey: a.pushover.userKey, appToken: a.pushover.appToken, codes: a.pushover.codes ?? true, replies: a.pushover.replies ?? false } }),
     })),
     topicName: `projects/${settings.projectId}/topics/${TOPIC_ID}`,
   };

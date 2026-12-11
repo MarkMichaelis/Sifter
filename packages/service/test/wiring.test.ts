@@ -310,7 +310,7 @@ describe("Pushover notifications", () => {
     JSON.stringify({
       projectId: "my-sifter",
       ai: { provider: "gemini", model: "gemini-model", location: "us-central1" },
-      accounts: [{ address: ACCOUNT, aliases: ["alias@example.com"], pushover: keys }, { address: "other@example.com" }],
+      accounts: [{ address: ACCOUNT, aliases: ["alias@example.com"], pushover: { ...keys, replies: true } }, { address: "other@example.com" }],
     }),
   );
 
@@ -337,7 +337,7 @@ describe("Pushover notifications", () => {
       });
       await handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: mail.historyId });
     };
-    return { mail, notes, send };
+    return { mail, notes, send, handlers };
   }
 
   it("push one notification per reply, with the account's own keys, Sifter's own words and the inbox link", async () => {
@@ -364,6 +364,34 @@ describe("Pushover notifications", () => {
     mail.addMessage({ threadId: "t1", labelIds: ["SENT"], headers: { From: ACCOUNT, To: "user+sift@example.com", Subject: "Sifter", "Message-ID": "<cmd-1@mail.example.com>" }, text: "Label mail from the Acme billing list Receipts and skip the inbox.", internalDate: NOW });
     await expect(handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: mail.historyId })).resolves.toBeUndefined();
     expect(mail.sent).toHaveLength(1);
+  });
+
+  it("push no reply notes unless the settings turn them on", async () => {
+    const codesOnly = parseConfig(
+      JSON.stringify({ projectId: "my-sifter", ai: { provider: "gemini", model: "gemini-model", location: "us-central1" }, accounts: [{ address: ACCOUNT, pushover: keys }] }),
+    );
+    const t = wired(codesOnly);
+    await t.send();
+    expect(t.mail.sent).toHaveLength(1);
+    expect(t.notes).toHaveLength(0);
+  });
+
+  it("push a verification code from new mail, signed by its sender, with only the code and the domain", async () => {
+    const codesOnly = parseConfig(
+      JSON.stringify({ projectId: "my-sifter", ai: { provider: "gemini", model: "gemini-model", location: "us-central1" }, accounts: [{ address: ACCOUNT, pushover: keys }] }),
+    );
+    const t = wired(codesOnly);
+    await t.send();
+    t.mail.addMessage({
+      threadId: "t9",
+      labelIds: ["INBOX", "UNREAD"],
+      headers: { From: "Acme <no-reply@acme.example>", To: ACCOUNT, Subject: "Your Acme verification code", "Authentication-Results": "mx.google.com; dkim=pass header.i=@acme.example", "Message-ID": "<code-1@acme.example>" },
+      text: "Your verification code is 482913. It expires in 10 minutes.",
+      snippet: "Your verification code is 482913.",
+      internalDate: NOW,
+    });
+    await t.handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: t.mail.historyId });
+    expect(t.notes.map((n) => n.note)).toEqual([{ title: "Code from acme.example", message: "482913", ttl: 900 }]);
   });
 
   it("push nothing for an account without Pushover keys", async () => {
