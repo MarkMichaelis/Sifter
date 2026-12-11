@@ -42,7 +42,9 @@ describe("gmailSearchLink", () => {
   });
 
   it("still links a search holding a lone surrogate, instead of throwing", () => {
-    expect(gmailSearchLink("user@example.com", { hasWords: "deal \uD800" }).missing).toBeUndefined();
+    const link = gmailSearchLink("user@example.com", { hasWords: "deal \uD800" });
+    expect(link.missing).toBeUndefined();
+    expect(link.url).toContain("%EF%BF%BD");
   });
 
   it("gives no link when it would be too long to use", () => {
