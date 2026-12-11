@@ -58,6 +58,15 @@ describe("findVerificationCode", () => {
     expect(findVerificationCode("Sign in", `Your verification code ${pad}482913 is ready`)).toBeUndefined();
     expect(findVerificationCode("Sign in", "Passcode: 1234 USD")).toBeUndefined();
   });
+  it("stays fast on a huge email full of keywords", () => {
+    const started = performance.now();
+    expect(findVerificationCode("Your code", "otp ".repeat(100_000))).toBeUndefined();
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+  it("doesn't take the tail of a longer number, or letters glued to a code", () => {
+    expect(findVerificationCode("Your code", "Your verification code: 123 4567890")).toBeUndefined();
+    expect(findVerificationCode("Your code", "Passcode: 1234usd")).toBeUndefined();
+  });
   it("finds nothing without a keyword", () => {
     expect(findVerificationCode("Invoice", "Invoice 482913 is attached.")).toBeUndefined();
   });
