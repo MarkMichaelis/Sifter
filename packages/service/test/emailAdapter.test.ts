@@ -5,6 +5,10 @@ import { ChangeConflictError, ChangeNotPendingError, createApp, InMemoryChangeSt
 import { readCommand, type OwnerConfig } from "../src/commandIntake.js";
 import { renderApplied, renderPreview, renderRules, respondToCommand, type CommandOutcome } from "../src/emailAdapter.js";
 
+function never(): never {
+  throw new Error("unreachable");
+}
+
 function sentIdOf(outcome: CommandOutcome): string {
   if (!("sentId" in outcome)) throw new Error(`nothing was sent (${outcome.kind})`);
   return outcome.sentId;
@@ -822,7 +826,38 @@ describe("respondToCommand", () => {
     expect(capped).toMatch(/This matches at least 7 messages among the newest 200 Sifter checked/);
     const applied = renderApplied(await t.app.apply(ctx, "s1", 1));
     expect(applied).toMatch(/Sifter checks it itself; no Gmail filter/);
-    expect(renderRules(await t.app.listRules(ctx), [])).toMatch(/checked by Sifter/);
+    expect(renderRules(ctx.account, await t.app.listRules(ctx), [])).toMatch(/checked by Sifter/);
+  });
+
+  it("links to the matching mail in Gmail from the preview, the confirmation and the list", async () => {
+    const t = setup([]);
+    const link = "https://mail.google.com/mail/u/user@example.com/#search/list%3Abilling.acme.example";
+    const change = await t.app.planRule(ctx, createRule.intent === "create" ? createRule.rule : never(), { changeId: "l1", processInbox: false });
+    expect(renderPreview(change)).toContain(`Open these messages in Gmail: ${link}`);
+    expect(renderApplied(await t.app.apply(ctx, "l1", 1))).toContain(`Open the mail it matches in Gmail: ${link}`);
+    const group = { name: "News", actions: { skipInbox: true }, members: [{ kind: "address" as const, value: "news@shop.example" }], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] };
+    const list = renderRules(ctx.account, await t.app.listRules(ctx), [group]);
+    expect(list).toContain(`\n  Gmail: ${link}`);
+    expect(list).toContain("\n  Gmail: https://mail.google.com/mail/u/user@example.com/#search/from%3A(news%40shop.example)");
+  });
+
+  it("says a header rule's link leaves the header out, and that it can show more mail", async () => {
+    const t = setup([]);
+    const rule = { name: "Shop news", criteria: { from: ["family@example.org"], header: { name: "X-Original-From", value: "news@shop.example" } }, actions: { skipInbox: true } };
+    const preview = renderPreview(await t.app.planRule(ctx, rule, { changeId: "h1", processInbox: false }));
+    expect(preview).toContain("#search/from%3A(family%40example.org)");
+    expect(preview).toMatch(/Gmail can't search the header, so the link shows the mail the rest of the rule matches/);
+    expect(preview).not.toMatch(/#search\/[^\s]*header/i);
+  });
+
+  it("says so when the search is too long to link, rather than leaving a broken link", async () => {
+    const t = setup([]);
+    const from = Array.from({ length: 150 }, (_, i) => `sender${i}@example${i}.com`);
+    // A group's senders can be far more than one filter holds; the preview's link covers them all.
+    const change = await t.app.planRule(ctx, { name: "Many", criteria: { from: from.slice(0, 2) }, actions: { skipInbox: true } }, { changeId: "m1", processInbox: false });
+    const preview = renderPreview({ ...change, rule: { ...change.rule, criteria: { from } } });
+    expect(preview).toMatch(/No Gmail link for these messages: the search is too long/);
+    expect(preview).not.toContain("mail.google.com");
   });
 
   it("answers anything but yes to a removal preview without asking the AI", async () => {

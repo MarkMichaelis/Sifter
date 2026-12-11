@@ -1,11 +1,13 @@
 import {
   firstHeader,
+  gmailSearchLink,
   headersFromList,
   identifySender,
   readPlanApproval,
   suggestMatch,
   toGmailSearchQuery,
   type Actions,
+  type Criteria,
   type GroupMember,
 } from "@sifter/core";
 import { GmailApiError, type MailMessage, type MailProvider } from "@sifter/gmail";
@@ -474,6 +476,8 @@ export function renderPreview(change: Change): string {
     "",
     "Reply \"yes\" to apply, or reply with what to change.",
   ];
+  const shown = change.kind === "remove_member" ? memberCriteria([change.member!]) : change.rule.criteria;
+  lines.push("", ...linkLines(change.account, shown, "these messages"));
   if (preview.rows.length) {
     const columns = ["Date", "Sender", "To", "Subject", "List", "Where", ...preview.columns, ...(preview.rows.some((r) => r.snippet) ? ["Match"] : [])];
     lines.push("", preview.total > preview.rows.length ? `The ${preview.rows.length} most recent of ${preview.total}:` : "Matching messages:", "", columns.join(" | "));
@@ -706,33 +710,54 @@ async function listText(deps: EmailAdapterDeps, ctx: CallerContext, groupName?: 
     const group = await deps.app.getGroup(ctx, groupName);
     if (!group) return `There is no group named "${clean(groupName, 80)}". Send "list my rules" to see your rules and groups.`;
     const entries = (await deps.app.listRules(ctx)).filter((r) => r.group?.toLowerCase() === group.name.toLowerCase() && r.filterIds.length > 0);
-    return renderGroup(group, entries);
+    return renderGroup(ctx.account, group, entries);
   }
   const rules = await deps.app.listRules(ctx, query);
   const groups = query ? [] : await deps.app.listGroups(ctx);
-  return renderRules(rules, groups, query);
+  return renderRules(ctx.account, rules, groups, query);
 }
 
-export function renderRules(rules: StoredRule[], groups: StoredGroup[], query?: string): string {
+/** Each rule and group is followed by a Gmail link to the mail it matches, where there is one (spec: How you use it). */
+export function renderRules(account: string, rules: StoredRule[], groups: StoredGroup[], query?: string): string {
   const q = query ? clean(query, 80) : undefined;
   if (!rules.length && !groups.length) return q ? `No rules match "${q}".` : "You have no rules yet.";
   const lines = [rules.length ? `${rules.length} rule${rules.length === 1 ? "" : "s"}${q ? ` matching "${q}"` : ""}:` : "You have no rules of your own yet."];
-  lines.push(...capped(rules, (rule) => `- ${describeRule(rule)}`, 'Send "list" with a few words, such as a sender, to narrow it.'));
+  lines.push(...capped(rules, (rule) => `- ${describeRule(rule)}${listLink(account, rule.criteria)}`, 'Send "list" with a few words, such as a sender, to narrow it.'));
   if (groups.length) {
     lines.push("", "Groups (send \"list\" and a group's name to see its senders):");
-    lines.push(...capped(groups, (g) => `- ${groupSummary(g)}`));
+    lines.push(...capped(groups, (g) => `- ${groupSummary(g)}${listLink(account, memberCriteria(g.members))}`));
   }
   return lines.join("\n");
 }
 
-export function renderGroup(group: StoredGroup, entries: StoredRule[]): string {
-  const lines = [groupSummary(group)];
+export function renderGroup(account: string, group: StoredGroup, entries: StoredRule[]): string {
+  const lines = [`${groupSummary(group)}${listLink(account, memberCriteria(group.members))}`];
   lines.push(...capped(group.members, (m) => `- ${clean(m.kind === "listId" ? `list:${m.value}` : m.value, 200)}`));
   if (entries.length) {
     lines.push("", "Rules in the group with conditions of their own:");
-    lines.push(...capped(entries, (rule) => `- "${clean(rule.name)}": \`${clean(toGmailSearchQuery(rule.criteria), 300)}\``));
+    lines.push(...capped(entries, (rule) => `- "${clean(rule.name)}": \`${clean(toGmailSearchQuery(rule.criteria), 300)}\`${listLink(account, rule.criteria)}`));
   }
   return lines.join("\n");
+}
+
+/**
+ * The lines that link to the mail the criteria match in Gmail web (spec: How
+ * you use it): for a header rule, the search leaves the header out, so it
+ * says the link shows more; a search too long to link is said, not dropped.
+ */
+export function linkLines(account: string, criteria: Criteria, what: string): string[] {
+  const link = gmailSearchLink(account, criteria);
+  if (!link) return [`No Gmail link for ${what}: the search is too long. Search Gmail for the filter above instead.`];
+  return [
+    `Open ${what} in Gmail: ${link.url}`,
+    ...(link.withoutHeader ? ["Gmail can't search the header, so the link shows the mail the rest of the rule matches, which can be more."] : []),
+  ];
+}
+
+/** A list line's link: on the next line, indented, or nothing when there isn't one. */
+function listLink(account: string, criteria: Criteria): string {
+  const link = gmailSearchLink(account, criteria);
+  return link ? `\n  Gmail${link.withoutHeader ? " (without the header)" : ""}: ${link.url}` : "";
 }
 
 /** At most LIST_LIMIT lines, then how many more there are. */
@@ -800,6 +825,7 @@ export function renderApplied(change: Change): string {
         : `${filters} Gmail filter${filters === 1 ? "" : "s"}.`,
   ];
   if (change.processInbox) lines.push(`${result?.processed ?? 0} message${result?.processed === 1 ? "" : "s"} in your inbox updated.`);
+  lines.push(...linkLines(change.account, change.rule.criteria, "the mail it matches"));
   lines.push('Reply "undo" to reverse it.');
   return lines.join("\n");
 }
