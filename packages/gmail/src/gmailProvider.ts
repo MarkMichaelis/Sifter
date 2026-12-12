@@ -499,12 +499,13 @@ export function linksIn(html: string): MailLink[] {
         break;
       }
     }
+    // A tag without an address is skipped on its own, so an unclosed one can't hide the link after it.
+    if (href === undefined) continue;
     close.lastIndex = end;
     const stop = close.exec(body)?.index ?? body.length;
     at = stop;
-    if (href === undefined) continue;
     const inner = body.slice(end + 1, Math.min(stop, end + 1 + MAX_LINK_INNER));
-    links.push({ url: decodeEntities(href).trim(), text: htmlToText(inner).replace(/\s+/g, " ").trim() });
+    links.push({ url: decodeEntities(href, { attribute: true }).trim(), text: htmlToText(inner).replace(/\s+/g, " ").trim() });
   }
   return links;
 }
@@ -612,8 +613,10 @@ const NAMED_ENTITIES: Record<string, string> = {
 };
 
 /** Decodes character references (decimal, hex and the common named ones) in one pass, so none is decoded twice. */
-export function decodeEntities(text: string): string {
-  return text.replace(/&#(\d+);?|&#x([0-9a-f]+);?|&([a-z]+);?/gi, decodeEntity);
+export function decodeEntities(text: string, options: { attribute?: boolean } = {}): string {
+  if (!options.attribute) return text.replace(/&#(\d+);?|&#x([0-9a-f]+);?|&([a-z]+);?/gi, decodeEntity);
+  // In an attribute, as in a browser, a named reference without ";" before "=" or a letter or digit stays as written.
+  return text.replace(/&#(\d+);?|&#x([0-9a-f]+);?|&([a-z]+)(?:;|(?![=a-z0-9]))/gi, decodeEntity);
 }
 
 function decodeEntity(entity: string, dec?: string, hex?: string, name?: string): string {

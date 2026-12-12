@@ -25,6 +25,10 @@ describe("links in an HTML body", () => {
     expect(linksIn(`<a href="https://a.example/?a=1&#38;amp;b=<x>">Go</a>`)).toEqual([{ url: "https://a.example/?a=1&amp;b=<x>", text: "Go" }]);
   });
 
+  it("doesn't let an unclosed link without an address hide the next one, and decodes hrefs as a browser does", () => {
+    expect(linksIn(`<a name=x><a href="https://a.example/?x=1&lt=2&amp;y=3">Go</a>`)).toEqual([{ url: "https://a.example/?x=1&lt=2&y=3", text: "Go" }]);
+  });
+
   it("stays fast on a huge or broken body", () => {
     for (const html of [`<a href="x">${"<br ".repeat(120_000)}`, `<a href="x">${"<style>".repeat(70_000)}`, "<a ".repeat(200_000), `<a href="${"x".repeat(400_000)}`, `<a ${"h".repeat(400_000)}>x</a>`, "<!--".repeat(100_000), "<a href=x>".repeat(100_000)]) {
       const started = performance.now();

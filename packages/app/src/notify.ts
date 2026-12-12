@@ -92,8 +92,11 @@ export function verifiedLink(signingDomain: string, words: string | readonly str
 
 /** A plain https link: an ASCII host with no user name or port, then printable ASCII only (no spaces). */
 const PLAIN_HTTPS = /^https:\/\/([A-Za-z0-9.-]+)(?:[/?#][\x21-\x7E]*)?$/;
-/** A place named inside a link (a redirect target): an optional scheme, then // and a host. */
-const NESTED = /(?:([A-Za-z][A-Za-z0-9+.-]*):)?\/\/+([^/?#&;=]*)/g;
+/**
+ * A place named inside a link (a redirect target), read as a browser reads it: a scheme where a value
+ * starts, with or without slashes after it, or // with no scheme; then the authority, up to /, ? or #.
+ */
+const NESTED = /(?:(?:^|[?&=;#/])([A-Za-z][A-Za-z0-9+.-]*):\/*|\/\/+)([^/?#]*)/g;
 
 const onSite = (site: string, host: string) => {
   const h = host.toLowerCase();
@@ -121,9 +124,10 @@ function safeUrl(site: string, raw: string): string | undefined {
   for (let round = 0; round < 4; round++) {
     const read = rest.replace(/\\/g, "/").replace(/[\t\r\n]/g, "");
     for (const m of read.matchAll(NESTED)) {
-      if (m[1] && !/^https?$/i.test(m[1])) return undefined;
+      // Any scheme but http or https is refused; the host is what follows the authority's last @, without a port.
+      if (m[1] !== undefined && !/^https?$/i.test(m[1])) return undefined;
       const host = m[2]!.slice(m[2]!.lastIndexOf("@") + 1).replace(/:\d*$/, "");
-      if (!host || !onSite(site, host)) return undefined;
+      if (!host || !onSite(site, host) || !/^[A-Za-z0-9.-]+$/.test(host)) return undefined;
     }
     let decoded: string;
     try {
