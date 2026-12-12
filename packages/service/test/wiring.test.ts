@@ -346,7 +346,7 @@ describe("Pushover notifications", () => {
     expect(t.mail.sent).toHaveLength(1);
     expect(t.notes).toHaveLength(1);
     expect(t.notes[0]!.keys).toEqual(keys);
-    expect(t.notes[0]!.note).toEqual({ title: `Sifter: ${ACCOUNT}`, message: 'Your preview is ready. Reply "yes" in Gmail to apply it.', url: `https://mail.google.com/mail/u/${ACCOUNT}/#inbox`, urlTitle: "Open Gmail" });
+    expect(t.notes[0]!.note).toEqual({ title: `Sifter: ${ACCOUNT}`, message: 'Your preview is ready. Reply "yes" in Gmail to apply it.', url: `https://mail.google.com/mail/?authuser=${encodeURIComponent(ACCOUNT)}#inbox`, urlTitle: "Open Gmail" });
   });
 
   it("still answer the command when the notifier throws", async () => {

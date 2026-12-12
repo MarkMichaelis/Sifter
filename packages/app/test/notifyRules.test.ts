@@ -56,7 +56,7 @@ describe("rules that send a Pushover notification", () => {
     expect(t.notes).toHaveLength(1);
     expect(t.notes[0]!.title).toBe("Mail from accounts.provider.example");
     expect(t.notes[0]!.message).toBe("Security alert");
-    expect(t.notes[0]!.url).toBe("https://mail.google.com/mail/u/user@example.com/#search/rfc822msgid%3Aalert-1%40accounts.provider.example%20in%3Aanywhere");
+    expect(t.notes[0]!.url).toBe("https://mail.google.com/mail/?authuser=user%40example.com#search/rfc822msgid%3Aalert-1%40accounts.provider.example%20in%3Aanywhere");
     const after = await t.mail.getMessage(id);
     expect(after.labelIds).toContain("TRASH");
     expect(after.labelIds).not.toContain("INBOX");
@@ -152,7 +152,7 @@ describe("notificationFor", () => {
     const note = notificationFor("user@example.com", headers({ From: "x@phish.example", Subject: "Security  alert\r\n click", "Message-ID": "<m1@phish.example>" }), true);
     expect(note.title).toBe("Mail from phish.example (not verified)");
     expect(note.message).toBe("Security alert click");
-    expect(note.url).toMatch(/^https:\/\/mail\.google\.com\/mail\/u\/user@example\.com\/#search\/rfc822msgid%3Am1%40phish\.example%20in%3Aanywhere$/);
+    expect(note.url).toMatch(/^https:\/\/mail\.google\.com\/mail\/\?authuser=user%40example\.com#search\/rfc822msgid%3Am1%40phish\.example%20in%3Aanywhere$/);
   });
 
   it("never pushes a link, or a hidden direction change, written in the subject", () => {
@@ -177,12 +177,12 @@ describe("notificationFor", () => {
   });
 
   it("falls back when the Message-ID isn't a plain msg-id or its link would be too long for Pushover", () => {
-    expect(notificationFor("user@example.com", headers({ From: "a@b.example", Subject: "s", "Message-ID": "<(x)@b.example>" }), true).url).toBe("https://mail.google.com/mail/u/user@example.com/#search/in%3Atrash");
-    expect(notificationFor("user@example.com", headers({ From: "a@b.example", Subject: "s", "Message-ID": `<${"+".repeat(200)}@b.example>` }), false).url).toBe("https://mail.google.com/mail/u/user@example.com/#search/in%3Ainbox");
+    expect(notificationFor("user@example.com", headers({ From: "a@b.example", Subject: "s", "Message-ID": "<(x)@b.example>" }), true).url).toBe("https://mail.google.com/mail/?authuser=user%40example.com#search/in%3Atrash");
+    expect(notificationFor("user@example.com", headers({ From: "a@b.example", Subject: "s", "Message-ID": `<${"+".repeat(200)}@b.example>` }), false).url).toBe("https://mail.google.com/mail/?authuser=user%40example.com#search/in%3Ainbox");
   });
 
   it("falls back to Trash or the inbox when the Message-ID can't be searched", () => {
-    expect(notificationFor("user@example.com", headers({ From: "a@b.example", Subject: "s", "Message-ID": "<has space@x>" }), true).url).toBe("https://mail.google.com/mail/u/user@example.com/#search/in%3Atrash");
-    expect(notificationFor("user@example.com", headers({ From: "a@b.example", Subject: "s" }), false).url).toBe("https://mail.google.com/mail/u/user@example.com/#search/in%3Ainbox");
+    expect(notificationFor("user@example.com", headers({ From: "a@b.example", Subject: "s", "Message-ID": "<has space@x>" }), true).url).toBe("https://mail.google.com/mail/?authuser=user%40example.com#search/in%3Atrash");
+    expect(notificationFor("user@example.com", headers({ From: "a@b.example", Subject: "s" }), false).url).toBe("https://mail.google.com/mail/?authuser=user%40example.com#search/in%3Ainbox");
   });
 });

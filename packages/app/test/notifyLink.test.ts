@@ -55,7 +55,7 @@ describe("a notification with the email's own link", () => {
       await t.app.apply(ctx, "c1", 1);
       const id = t.alert(signedBy, html);
       await t.app.enforceRules(ctx, id);
-      expect(t.notes[0]!.url).toMatch(/^https:\/\/mail\.google\.com\/mail\/u\/user@example\.com\/#search\/rfc822msgid/);
+      expect(t.notes[0]!.url).toMatch(/^https:\/\/mail\.google\.com\/mail\/\?authuser=user%40example\.com#search\/rfc822msgid/);
       expect(t.notes[0]!.urlTitle).toBe("Open this email in Gmail");
     }
   });

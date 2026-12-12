@@ -32,12 +32,13 @@ const ACCOUNT = /^[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
 export function gmailSearchUrl(account: string, query: string): string | undefined {
   if (!ACCOUNT.test(account)) return undefined;
   const encoded = encodeURIComponent(query).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
-  return `https://mail.google.com/mail/u/${account}/#search/${encoded}`;
+  // The account goes in authuser: Gmail stopped accepting an address in /mail/u/<address>/ with a fragment (#134).
+  return `https://mail.google.com/mail/?authuser=${encodeURIComponent(account)}#search/${encoded}`;
 }
 
 /**
  * A Gmail web link that searches for the mail the criteria match:
- * https://mail.google.com/mail/u/<account>/#search/<query>. The account
+ * https://mail.google.com/mail/?authuser=<account>#search/<query>. The account
  * address, not an index, picks the mailbox when several are signed in.
  * The search is fully percent-encoded, ( ) ! ' * included, so a mail app
  * that makes the link from plain text can't drop a trailing ")" and cut it.
