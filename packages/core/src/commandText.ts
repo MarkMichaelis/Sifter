@@ -49,7 +49,7 @@ const CLOSING = /^(?:thanks(?: again| so much| very much)?|thank you(?: so much|
 /** A name: one to four capitalised words of letters, dots, apostrophes and hyphens, up to 40 characters. */
 const NAME = /^(?=.{1,40}$)\p{Lu}[\p{L}.'-]*( \p{Lu}[\p{L}.'-]*){0,3}$/u;
 /** Words that make a "name" an instruction ("Wait", "Not Bills", "Archive Them"), so it is never dropped. */
-const NOT_A_NAME = /^(no|not|nope|wait|stop|cancel|don't|dont|do|undo|but|also|except|only|and|or|archive|delete|trash|remove|label|star|skip|mark|move|keep|change|add|use|instead|never|always|buy|nevermind|nvm|nah|hold|actually|sorry|oops|just|too|inbox|unread|read|spam|without|unless|forget|ignore|western)$/;
+const NOT_A_NAME = /^(no|not|nope|wait|stop|cancel|don't|dont|do|undo|but|also|except|only|and|or|archive|delete|trash|remove|label|star|skip|move|keep|change|add|use|instead|never|always|buy|nevermind|nvm|nah|hold|actually|sorry|oops|just|too|inbox|unread|read|spam|without|unless|forget|ignore|western|important|starred|done|them|it|as|all|none|nothing|everything|notify|push|forward|unsubscribe|new|yes|ok|okay|sure|confirm|apply)$/;
 /** A mobile mail client's tag line: "Sent from my iPhone", "Sent from my Galaxy S24". */
 const SENT_FROM = /^sent from my \w+(?: \w+){0,3}[.!]?$/i;
 /** Lines longer than this are never part of a sign-off, which also keeps the patterns fast. */
