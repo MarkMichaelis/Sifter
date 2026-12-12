@@ -6,6 +6,7 @@ import {
   readPlanApproval,
   suggestMatch,
   toGmailSearchQuery,
+  withoutSignOff,
   type Actions,
   type Criteria,
   type GroupMember,
@@ -158,8 +159,8 @@ function tooLate(deps: EmailAdapterDeps, command: Command, change: Change, appli
 
 async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, changeId: string): Promise<CommandOutcome> {
   const change = await deps.app.getChange(ctx, changeId);
-  if (UNDO.test(command.text.trim())) return undoAndConfirm(deps, ctx, command, changeId, change);
-  if ((!change || change.status !== "pending") && !YES.test(command.text.trim())) {
+  if (UNDO.test(withoutSignOff(command.text))) return undoAndConfirm(deps, ctx, command, changeId, change);
+  if ((!change || change.status !== "pending") && !YES.test(withoutSignOff(command.text))) {
     // Nothing left to revise, but a list asked for in reply is still answered.
     const asked = await deps.ai.interpret({ command: command.text }).catch((error: unknown) => {
       if (error instanceof AiOutputError) return undefined;
@@ -170,7 +171,7 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
   if (!change || change.status === "undoing" || change.status === "undone") {
     return reply(deps, command, "not-pending", "That preview is no longer pending (it expired after 7 days, or was undone). Send the command again for a new preview.");
   }
-  if (YES.test(command.text.trim())) {
+  if (YES.test(withoutSignOff(command.text))) {
     // Applying or applied already: finish or report it, never apply it twice.
     if (change.status !== "pending") return applyAndConfirm(deps, ctx, command, change);
     // A yes applies only the version the replied-to preview showed.
@@ -865,7 +866,7 @@ async function answerImportPlan(deps: EmailAdapterDeps, ctx: CallerContext, comm
   const text = command.text.trim();
   const answer = (kind: Exclude<CommandOutcome["kind"], "already-answered">, body: string) => reply(deps, command, kind, body, undefined, undefined, { importId: planId });
   try {
-    if (UNDO.test(text)) return answer("undone", renderImportUndone(await deps.app.undoImport(ctx, planId)));
+    if (UNDO.test(withoutSignOff(text))) return answer("undone", renderImportUndone(await deps.app.undoImport(ctx, planId)));
     const approval = readPlanApproval(text);
     if (!approval) return answer("not-available", PLAN_HOW);
     const plan = await deps.app.applyImport(ctx, planId, "numbers" in approval ? approval.numbers : undefined);
