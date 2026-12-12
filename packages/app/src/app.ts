@@ -1,4 +1,4 @@
-import { type Actions, type AnalysisFinding, analyzeRules, buildConsolidationPlan, criteriaLength, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, type GroupMember, type SenderIdentity } from "@sifter/core";
+import { type Actions, type AnalysisFinding, analyzeRules, buildConsolidationPlan, criteriaLength, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, verifiedSenderDomain, type GroupMember, type SenderIdentity } from "@sifter/core";
 import { notificationFor, type RuleNotifier } from "./notify.js";
 import type { MailProvider } from "@sifter/gmail";
 import { applyChange, checkGroupFits, filtersFor, groupMembers, mergeMembers, sameMember } from "./apply.js";
@@ -185,10 +185,11 @@ export function createApp(deps: AppDependencies) {
       // inbox, so an alert is never trashed unseen (decision 68).
       if (notifies) {
         // A notifier that throws counts as not sent.
-        // A rule that names a link in the email has the body's links read, once, for the push.
-        const words = matching.find((r) => r.actions.notify && r.actions.notifyLink)?.actions.notifyLink;
-        const links = words ? ((await getIfExists(deps.mail, messageId, [], true))?.links ?? []) : [];
-        const note = notificationFor(ctx.account, headers, matching.some((r) => r.actions.trash), words ? { words, links } : undefined);
+        // A rule that names a link has the body's links read, once, and only from a verified sender, the only
+        // mail whose link can be pushed. A failed read pushes the Gmail link: the alert matters more than its button.
+        const words = matching.flatMap((r) => (r.actions.notify && r.actions.notifyLink ? [r.actions.notifyLink] : []));
+        const links = words.length && verifiedSenderDomain(headers) ? ((await getIfExists(deps.mail, messageId, [], true).catch(() => undefined))?.links ?? []) : [];
+        const note = notificationFor(ctx.account, headers, matching.some((r) => r.actions.trash), words.length ? { words, links } : undefined);
         const sent = deps.notifier ? await deps.notifier.notify(note).catch(() => false) : false;
         if (!sent) return matching.map((r) => r.id);
       }

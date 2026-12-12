@@ -465,30 +465,33 @@ const MAX_TAG = 4000;
 /** One attribute of a tag: a name, then a quoted or bare value. */
 const ATTRIBUTE = /([^\s"'>\/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
 
+/** A link's opening tag, and its closing tag (not </abbr> or </address>). */
+const LINK_OPEN = /<a(?=[\s>\/])/gi;
+const LINK_CLOSE = /<\/a(?=[\s>])/gi;
+/** No more of a link's inner HTML is read for its text than this: link text is short. */
+const MAX_LINK_INNER = 1000;
+
 /**
- * The links in an HTML body: each `<a>` tag's href (entities decoded) and the
- * text between it and the next `</a>` (as text). It scans forward once, tag by
- * tag, so its time grows with the body's length only.
+ * The links in an HTML body: each `<a>` tag's href (character references
+ * decoded) and the text up to its `</a>`. It scans forward tag by tag, and
+ * each step reads a bounded piece, so its time grows with the body's length.
  */
 export function linksIn(html: string): MailLink[] {
   const body = html.slice(0, MAX_LINK_HTML).replace(/<!--[\s\S]*?(?:-->|$)/g, "");
-  const lower = body.toLowerCase();
   const links: MailLink[] = [];
+  const open = new RegExp(LINK_OPEN.source, "gi");
+  const close = new RegExp(LINK_CLOSE.source, "gi");
   let at = 0;
   while (links.length < MAX_LINKS) {
-    const start = lower.indexOf("<a", at);
-    if (start < 0) break;
-    at = start + 2;
-    // "<a" must be the whole tag name: "<abbr>" and "<area>" aren't links.
-    if (!/[\s>\/]/.test(lower[start + 2] ?? "")) continue;
+    open.lastIndex = at;
+    const start = open.exec(body)?.index;
+    if (start === undefined) break;
     const end = tagEnd(body, start);
     if (end < 0) break;
+    at = end + 1;
     const tag = body.slice(start + 2, end);
     // A real link tag is short; a huge one is skipped rather than parsed.
-    if (tag.length > MAX_TAG) {
-      at = end + 1;
-      continue;
-    }
+    if (tag.length > MAX_TAG) continue;
     let href: string | undefined;
     for (const m of tag.matchAll(ATTRIBUTE)) {
       if (m[1]!.toLowerCase() === "href") {
@@ -496,11 +499,12 @@ export function linksIn(html: string): MailLink[] {
         break;
       }
     }
-    const close = lower.indexOf("</a", end);
-    const inner = body.slice(end + 1, close < 0 ? body.length : close);
-    at = close < 0 ? body.length : close;
+    close.lastIndex = end;
+    const stop = close.exec(body)?.index ?? body.length;
+    at = stop;
     if (href === undefined) continue;
-    links.push({ url: htmlToText(href).trim(), text: htmlToText(inner).replace(/\s+/g, " ").trim() });
+    const inner = body.slice(end + 1, Math.min(stop, end + 1 + MAX_LINK_INNER));
+    links.push({ url: decodeEntities(href).trim(), text: htmlToText(inner).replace(/\s+/g, " ").trim() });
   }
   return links;
 }
@@ -569,9 +573,7 @@ export function htmlToText(html: string, options: { everyTagBreaks?: boolean } =
     .replace(/<\/?(p|div|li|tr|td|th|h[1-6]|blockquote|table|section|article|header|footer|pre|ul|ol|dl|dt|dd|hr)\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi, "\n")
     // A tag starts only with "<" and a letter, "/", "!" or "?", as in a browser.
     .replace(/<[a-z\/!?](?:[^>"']|"[^"]*"|'[^']*')*>/gi, options.everyTagBreaks ? "\n" : "")
-    .replace(/&#(\d+);?/g, (_, n: string) => codePoint(Number(n)))
-    .replace(/&#x([0-9a-f]+);?/gi, (_, n: string) => codePoint(parseInt(n, 16)))
-    .replace(/&([a-z]+);?/gi, (entity, name: string) => NAMED_ENTITIES[name.toLowerCase()] ?? entity)
+    .replace(/&#(\d+);?|&#x([0-9a-f]+);?|&([a-z]+);?/gi, decodeEntity)
     .replace(INVISIBLE, "")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
@@ -608,6 +610,17 @@ const NAMED_ENTITIES: Record<string, string> = {
   ldquo: "\u201c",
   rdquo: "\u201d",
 };
+
+/** Decodes character references (decimal, hex and the common named ones) in one pass, so none is decoded twice. */
+export function decodeEntities(text: string): string {
+  return text.replace(/&#(\d+);?|&#x([0-9a-f]+);?|&([a-z]+);?/gi, decodeEntity);
+}
+
+function decodeEntity(entity: string, dec?: string, hex?: string, name?: string): string {
+  if (dec !== undefined) return codePoint(Number(dec));
+  if (hex !== undefined) return codePoint(parseInt(hex, 16));
+  return NAMED_ENTITIES[name!.toLowerCase()] ?? entity;
+}
 
 function codePoint(n: number): string {
   return Number.isSafeInteger(n) && n > 0 && n <= 0x10ffff && (n < 0xd800 || n > 0xdfff) ? String.fromCodePoint(n) : "\ufffd";
