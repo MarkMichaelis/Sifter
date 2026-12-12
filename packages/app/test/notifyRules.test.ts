@@ -103,6 +103,17 @@ describe("rules that send a Pushover notification", () => {
     }
   });
 
+  it("mark read in the same step that moves the message to Trash, after the push", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, { ...rule, actions: { notify: true, markRead: true, trash: true } }, { changeId: "c1", processInbox: false });
+    await t.app.apply(ctx, "c1", 1);
+    const id = t.alert("Security alert");
+    await t.app.enforceRules(ctx, id);
+    const labels = (await t.mail.getMessage(id)).labelIds;
+    expect(labels).toContain("TRASH");
+    expect(labels).not.toContain("UNREAD");
+  });
+
   it("never push mail already in the inbox when applied to it, but still act on it", async () => {
     const t = setup();
     const old = t.alert("Security alert");
@@ -149,6 +160,10 @@ describe("notificationFor", () => {
     expect(note.message).toBe("Security alert: verify at [link removed] or [link removed] now");
     const bare = notificationFor("user@example.com", headers({ From: "x@phish.example", Subject: "Sign in at evil.example/reset today", "Message-ID": "<m1@phish.example>" }), true);
     expect(bare.message).toBe("Sign in at [link removed] today");
+    const push = (subject: string) => notificationFor("user@example.com", headers({ From: "x@phish.example", Subject: subject }), true).message;
+    for (const link of ["evil.com", "evil.com:443/login", "evil.com?x=1", "evil.com#a", "xn--80ak6aa92e.com", "evil\u3002com/login", "\uff57\uff57\uff57.evil.com", "mailto:a@evil.com", "tel:+15551234567", "sms:+15551234567"]) {
+      expect(push(`visit ${link} now`)).toBe("visit [link removed] now");
+    }
   });
 
   it("falls back when the Message-ID isn't a plain msg-id or its link would be too long for Pushover", () => {
