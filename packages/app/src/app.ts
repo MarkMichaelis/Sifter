@@ -165,9 +165,12 @@ export function createApp(deps: AppDependencies) {
       const matching = rules.filter((r) => matchesHeaders(r.criteria, headers));
       if (!matching.length) return [];
       // Everything but taking the message out of the inbox first, rule by rule; one failing doesn't stop the others.
+      // With a notification due, marking it read waits for the push too, so an alert nobody was told of stays unread.
+      const notifies = matching.some((r) => r.actions.notify);
       const failures: unknown[] = [];
       for (const rule of matching) {
         const { skipInbox: _skip, trash: _trash, notify: _notify, ...rest } = rule.actions;
+        if (notifies) delete rest.markRead;
         if (!Object.values(rest).some((v) => v === true || (Array.isArray(v) && v.length > 0))) continue;
         try {
           await deps.mail.applyActions([messageId], rest as Actions);
@@ -180,15 +183,18 @@ export function createApp(deps: AppDependencies) {
       if (failures.length > 1) throw new AggregateError(failures, `${failures.length} of Sifter's rules failed on message ${messageId}.`);
       // Then one notification, however many rules ask. If it didn't go through, the message stays in the
       // inbox, so an alert is never trashed unseen (decision 68).
-      if (matching.some((r) => r.actions.notify)) {
+      if (notifies) {
         // A notifier that throws counts as not sent.
         const note = notificationFor(ctx.account, headers, matching.some((r) => r.actions.trash));
         const sent = deps.notifier ? await deps.notifier.notify(note).catch(() => false) : false;
         if (!sent) return matching.map((r) => r.id);
       }
-      // Then out of the inbox in one call: Trash when any rule asks (it leaves the inbox too), else archive.
-      if (matching.some((r) => r.actions.trash)) await deps.mail.applyActions([messageId], { trash: true } as Actions);
-      else if (matching.some((r) => r.actions.skipInbox)) await deps.mail.applyActions([messageId], { skipInbox: true } as Actions);
+      // Then out of the inbox in one call: Trash when any rule asks (it leaves the inbox too), else archive;
+      // with a notification, marking read goes in the same call.
+      const markRead = notifies && matching.some((r) => r.actions.markRead) ? { markRead: true } : {};
+      if (matching.some((r) => r.actions.trash)) await deps.mail.applyActions([messageId], { trash: true, ...markRead } as Actions);
+      else if (matching.some((r) => r.actions.skipInbox)) await deps.mail.applyActions([messageId], { skipInbox: true, ...markRead } as Actions);
+      else if (markRead.markRead) await deps.mail.applyActions([messageId], markRead as Actions);
       return matching.map((r) => r.id);
     },
 
