@@ -60,6 +60,31 @@ describe("a notification with the email's own link", () => {
     }
   });
 
+  it("doesn't read the body of mail from an unverified sender", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, rule, { changeId: "c1", processInbox: false });
+    await t.app.apply(ctx, "c1", 1);
+    const id = t.alert(undefined, `<a href="${CHECK}">Check activity</a>`);
+    const read = t.mail.getMessage.bind(t.mail);
+    const bodies: string[] = [];
+    t.mail.getMessage = async (m, o) => (o?.body && bodies.push(m), read(m, o));
+    await t.app.enforceRules(ctx, id);
+    expect(bodies).toEqual([]);
+    expect(t.notes).toHaveLength(1);
+  });
+
+  it("pushes with the Gmail link when reading the body fails", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, rule, { changeId: "c1", processInbox: false });
+    await t.app.apply(ctx, "c1", 1);
+    const id = t.alert("accounts.google.com", `<a href="${CHECK}">Check activity</a>`);
+    const read = t.mail.getMessage.bind(t.mail);
+    t.mail.getMessage = async (m, o) => (o?.body ? Promise.reject(new Error("boom")) : read(m, o));
+    await t.app.enforceRules(ctx, id);
+    expect(t.notes[0]!.urlTitle).toBe("Open this email in Gmail");
+    expect((await t.mail.getMessage(id)).labelIds).toContain("TRASH");
+  });
+
   it("is refused without a notification", async () => {
     const t = setup();
     await expect(t.app.planRule(ctx, { ...rule, actions: { trash: true, notifyLink: "Check activity" } }, { changeId: "c1", processInbox: false })).rejects.toThrow(PlanError);
@@ -73,6 +98,8 @@ describe("verifiedLink", () => {
     expect(link(CHECK)?.url).toBe(CHECK);
     expect(link("https://myaccount.google.com/notifications")?.url).toBe("https://myaccount.google.com/notifications");
     expect(link("https://google.com/x#https://accounts.google.com/y")?.url).toBeDefined();
+    expect(link("https://accounts.google.com/x?continue=https://google.com/y?next=https://google.com/z")?.url).toBeDefined();
+    expect(verifiedLink("accounts.google.com", ["Other", "Check activity"], [{ url: CHECK, text: "Check activity" }])?.url).toBe(CHECK);
   });
 
   it("refuses anything a sender could aim elsewhere", () => {
@@ -85,7 +112,25 @@ describe("verifiedLink", () => {
       "https://www.google.com/url?q=https://evil.example/login",
       "https://www.google.com/url?q=//evil.example/login",
       "https://www.google.com/url?q=https%3A%2F%2Fevil.example",
-      "https://accounts.google.com/x?continue=https://google.com/y?next=https://google.com/z?u=https://google.com/w",
+      "https://accounts.google.com/x?continue=https://google.com/y?next=https://evil.example/z",
+      "https://accounts.google.com\\@evil.example/x",
+      "https:\\\\accounts.google.com/x",
+      "https:accounts.google.com/x",
+      "https:///accounts.google.com/x",
+      "https://accounts.google.com/x\ty",
+      "https://\uff41ccounts.google.com/x",
+      "HTTPS://evil.example@accounts.google.com/x",
+      "https://accounts.google.com/x?https://evil.example",
+      "https://accounts.google.com/x?//evil.example",
+      "https://accounts.google.com/x?next=/\\evil.example",
+      "https://accounts.google.com/x?next=\\\\evil.example",
+      "https://accounts.google.com/x?u=/%5Cevil.example",
+      "https://accounts.google.com/x?u=/%09/evil.example",
+      "https://accounts.google.com/x#/\\evil.example",
+      "https://accounts.google.com/redirect/https://evil.example",
+      "https://accounts.google.com/x;next=https://evil.example",
+      "https://accounts.google.com/x?u=%2568ttps%253A%252F%252Fevil.example",
+      "https://accounts.google.com/x?u=javascript://alert(1)",
       "javascript:alert(1)",
       `https://myaccount.google.com/${"x".repeat(520)}`,
       "not a url",

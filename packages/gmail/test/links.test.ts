@@ -17,8 +17,16 @@ describe("links in an HTML body", () => {
     expect(linksIn(html)).toEqual([{ url: "https://ok.example", text: "OK" }]);
   });
 
+  it("reads links after text whose case folds to a different length, and doesn't stop at </abbr>", () => {
+    expect(linksIn(`\u0130\u0130\u0130\u0130<a href="https://a.example/9">Check <abbr>x</abbr> activity</a>`)).toEqual([{ url: "https://a.example/9", text: "Check x activity" }]);
+  });
+
+  it("decodes an href's character references once, and keeps tag-like text in it", () => {
+    expect(linksIn(`<a href="https://a.example/?a=1&#38;amp;b=<x>">Go</a>`)).toEqual([{ url: "https://a.example/?a=1&amp;b=<x>", text: "Go" }]);
+  });
+
   it("stays fast on a huge or broken body", () => {
-    for (const html of ["<a ".repeat(200_000), `<a href="${"x".repeat(400_000)}`, `<a ${"h".repeat(400_000)}>x</a>`, "<!--".repeat(100_000), "<a href=x>".repeat(100_000)]) {
+    for (const html of [`<a href="x">${"<br ".repeat(120_000)}`, `<a href="x">${"<style>".repeat(70_000)}`, "<a ".repeat(200_000), `<a href="${"x".repeat(400_000)}`, `<a ${"h".repeat(400_000)}>x</a>`, "<!--".repeat(100_000), "<a href=x>".repeat(100_000)]) {
       const started = performance.now();
       linksIn(html);
       expect(performance.now() - started).toBeLessThan(500);

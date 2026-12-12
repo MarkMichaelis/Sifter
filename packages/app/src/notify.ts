@@ -50,7 +50,7 @@ const MESSAGE_ID = /^[A-Za-z0-9._%+=$#-]+@[A-Za-z0-9._-]+$/;
  * from the message's body is ever pushed: an alert is a classic phishing
  * form, and the real message's own buttons are one tap away.
  */
-export function notificationFor(account: string, headers: HeaderMap, trashed: boolean, wanted?: { words: string; links: readonly MailLink[] }): RuleNote {
+export function notificationFor(account: string, headers: HeaderMap, trashed: boolean, wanted?: { words: readonly string[]; links: readonly MailLink[] }): RuleNote {
   const verified = verifiedSenderDomain(headers);
   const from = parseAddress(firstHeader(headers, "From"))?.address;
   const title = verified ? `Mail from ${verified}` : from ? `Mail from ${domainOf(from)} (not verified)` : "Mail from an unknown sender";
@@ -72,40 +72,69 @@ export function notificationFor(account: string, headers: HeaderMap, trashed: bo
 const fold = (text: string) => text.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase();
 
 /**
- * The first link whose text is the rule's words, when it is safe to push: an
- * https address with no user name or port, on the signing domain's own
- * registrable domain, and every address inside its query (a redirect's
- * continue= and the like) on that domain too, within Pushover's 512
- * characters. A link a sender could aim elsewhere is never pushed.
+ * The first link whose text is one of the rule's words, when it is safe to
+ * push (decision 69), as the URL that was checked. A link a sender could aim
+ * elsewhere is never pushed.
  */
-export function verifiedLink(signingDomain: string, words: string, links: readonly MailLink[]): MailLink | undefined {
+export function verifiedLink(signingDomain: string, words: string | readonly string[], links: readonly MailLink[]): MailLink | undefined {
   // Private suffixes (github.io and the like) count, so one user's site can never vouch for another's.
   const site = getDomain(signingDomain, { allowPrivateDomains: true });
   if (!site) return undefined;
-  const want = fold(words);
-  for (const link of links) {
-    if (fold(link.text) !== want) continue;
-    if (link.url.length <= MAX_URL && safeOn(site, link.url, 0)) return { url: link.url, text: [...link.text.replace(/\s+/g, " ").trim()].slice(0, 100).join("") };
+  for (const want of (typeof words === "string" ? [words] : words).map(fold)) {
+    for (const link of links) {
+      if (fold(link.text) !== want) continue;
+      const url = safeUrl(site, link.url);
+      if (url) return { url, text: [...link.text.replace(/\s+/g, " ").trim()].slice(0, 100).join("") };
+    }
   }
   return undefined;
 }
 
-function safeOn(site: string, address: string, depth: number): boolean {
+/** A plain https link: an ASCII host with no user name or port, then printable ASCII only (no spaces). */
+const PLAIN_HTTPS = /^https:\/\/([A-Za-z0-9.-]+)(?:[/?#][\x21-\x7E]*)?$/;
+/** A place named inside a link (a redirect target): an optional scheme, then // and a host. */
+const NESTED = /(?:([A-Za-z][A-Za-z0-9+.-]*):)?\/\/+([^/?#&;=]*)/g;
+
+const onSite = (site: string, host: string) => {
+  const h = host.toLowerCase();
+  return h === site || h.endsWith(`.${site}`);
+};
+
+/**
+ * The link as parsed, when it is safe: a plain https link on the site, whose
+ * path, query and fragment, as written and decoded up to three times (with
+ * backslashes read as slashes and tabs and line breaks dropped, as browsers
+ * do), name no place (`//host`, with or without a scheme) off the site and no
+ * scheme but http or https, within Pushover's 512 characters.
+ */
+function safeUrl(site: string, raw: string): string | undefined {
+  const plain = raw.length <= MAX_URL && !raw.includes("\\") ? PLAIN_HTTPS.exec(raw) : null;
+  if (!plain || !onSite(site, plain[1]!)) return undefined;
   let parsed: URL;
   try {
-    parsed = new URL(address);
+    parsed = new URL(raw);
   } catch {
-    return false;
+    return undefined;
   }
-  if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port) return false;
-  const host = parsed.hostname.toLowerCase();
-  if (host !== site && !host.endsWith(`.${site}`)) return false;
-  // A value that names any other place (a URL, or // in it) must be on the site too; nested only so deep.
-  for (const value of [...parsed.searchParams.values(), parsed.hash.slice(1)]) {
-    if (!/[a-z][a-z0-9+.-]*:|\/\/|%2f%2f|%3a/i.test(value)) continue;
-    if (depth >= 2 || !safeOn(site, value.startsWith("//") ? `https:${value}` : value, depth + 1)) return false;
+  if (!onSite(site, parsed.hostname) || parsed.href.length > MAX_URL) return undefined;
+  let rest = raw.slice(`https://${plain[1]}`.length);
+  for (let round = 0; round < 4; round++) {
+    const read = rest.replace(/\\/g, "/").replace(/[\t\r\n]/g, "");
+    for (const m of read.matchAll(NESTED)) {
+      if (m[1] && !/^https?$/i.test(m[1])) return undefined;
+      const host = m[2]!.slice(m[2]!.lastIndexOf("@") + 1).replace(/:\d*$/, "");
+      if (!host || !onSite(site, host)) return undefined;
+    }
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(rest);
+    } catch {
+      decoded = rest.replace(/%([0-9a-f]{2})/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16)));
+    }
+    if (decoded === rest) break;
+    rest = decoded;
   }
-  return true;
+  return parsed.href;
 }
 
 /** The subject as pushed: hidden characters dropped, spacing folded, and every link replaced, since the sender wrote it. */
