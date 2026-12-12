@@ -161,8 +161,17 @@ describe("notificationFor", () => {
     const bare = notificationFor("user@example.com", headers({ From: "x@phish.example", Subject: "Sign in at evil.example/reset today", "Message-ID": "<m1@phish.example>" }), true);
     expect(bare.message).toBe("Sign in at [link removed] today");
     const push = (subject: string) => notificationFor("user@example.com", headers({ From: "x@phish.example", Subject: subject }), true).message;
-    for (const link of ["evil.com", "evil.com:443/login", "evil.com?x=1", "evil.com#a", "xn--80ak6aa92e.com", "evil\u3002com/login", "\uff57\uff57\uff57.evil.com", "mailto:a@evil.com", "tel:+15551234567", "sms:+15551234567"]) {
+    for (const link of ["evil.com", "evil.com:443/login", "evil.com?x=1", "evil.com#a", "xn--80ak6aa92e.com", "evil\u3002com/login", "\uff57\uff57\uff57.evil.com", "mailto:a@evil.com", "tel:+15551234567", "sms:+15551234567", "1.2.3.4", "1.2.3.4:8080", "evil.xn--p1ai"]) {
       expect(push(`visit ${link} now`)).toBe("visit [link removed] now");
+    }
+  });
+
+  it("cleans a long subject quickly, even one that grows when folded", () => {
+    for (const subject of ["\u3316".repeat(5000), "\u30a2".repeat(5000), "\u30a2.".repeat(3000), "a".repeat(100_000)]) {
+      const started = performance.now();
+      const note = notificationFor("user@example.com", headers({ From: "x@phish.example", Subject: subject }), true);
+      expect(performance.now() - started).toBeLessThan(250);
+      expect([...note.message].length).toBeLessThanOrEqual(1024);
     }
   });
 
