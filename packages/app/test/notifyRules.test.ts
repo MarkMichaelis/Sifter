@@ -47,6 +47,16 @@ describe("rules that send a Pushover notification", () => {
     await expect(t.app.planRule(ctx, rule, { changeId: "c1", processInbox: false })).rejects.toThrow(/Pushover isn't set up/);
   });
 
+  it("name one of the owner's addresses from unsigned mail, so each account's alerts can be told apart", async () => {
+    const t = setup();
+    const owner: CallerContext = { ...ctx, ownerAddresses: ["user@example.com", "alias@example.org"] };
+    await t.app.planRule(owner, rule, { changeId: "c1", processInbox: false });
+    await t.app.apply(owner, "c1", 1);
+    const id = t.alert("Security alert", { To: "alias@example.org", "Delivered-To": "user@example.com", "Authentication-Results": "mx.google.com; dkim=none" });
+    await t.app.enforceRules(owner, id);
+    expect(t.notes[0]!.message).toBe("Security alert\nTo: alias@example.org");
+  });
+
   it("push a new matching message once, then move it to Trash", async () => {
     const t = setup();
     await t.app.planRule(ctx, rule, { changeId: "c1", processInbox: false });
@@ -189,6 +199,11 @@ describe("notificationFor", () => {
     expect(note({ To: "www.paypal.com@evil.example", "Delivered-To": "user@example.com" })).toBe("Security alert\nTo: user@example.com");
     expect(note({ To: "x@y.example, Me <ME@example.org>", "Delivered-To": "user@example.com" }, ["me@example.org"])).toBe("Security alert\nTo: me@example.org");
     expect(note({ To: "undisclosed-recipients:;", "Delivered-To": "user@example.com" })).toBe("Security alert\nTo: user@example.com");
+    // Your own address wins over another recipient, even from a verified sender.
+    expect(note({ To: "colleague@x.example, me@example.org", "Authentication-Results": signed }, ["me@example.org"])).toBe("Security alert\nTo: me@example.org");
+    // An unverified sender can't add text through a plus tag on your address.
+    expect(note({ To: "me+click.here.now@example.org", "Delivered-To": "user@example.com" }, ["me@example.org"])).toBe("Security alert\nTo: me@example.org");
+    expect(note({ To: "me+news@example.org", "Authentication-Results": signed }, ["me@example.org"])).toBe("Security alert\nTo: me+news@example.org");
     expect(note({ To: "a!b@x.example", "Authentication-Results": signed })).toBe("Security alert");
     expect(note({ "Delivered-To": "<user@example.com>" })).toBe("Security alert");
   });
