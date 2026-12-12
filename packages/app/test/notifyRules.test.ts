@@ -160,8 +160,9 @@ describe("notificationFor", () => {
     expect(note.message).toBe("Security alert: verify at [link removed] or [link removed] now");
     const bare = notificationFor("user@example.com", headers({ From: "x@phish.example", Subject: "Sign in at evil.example/reset today", "Message-ID": "<m1@phish.example>" }), true);
     expect(bare.message).toBe("Sign in at [link removed] today");
+    expect(notificationFor("user@example.com", headers({ From: "x@phish.example", Subject: "see a.1.2.3.4 at 10:30\nnow" }), true).message).toBe("see a.[link removed] at 10:30 now");
     const push = (subject: string) => notificationFor("user@example.com", headers({ From: "x@phish.example", Subject: subject }), true).message;
-    for (const link of ["evil.com", "evil.com:443/login", "evil.com?x=1", "evil.com#a", "xn--80ak6aa92e.com", "evil\u3002com/login", "\uff57\uff57\uff57.evil.com", "mailto:a@evil.com", "tel:+15551234567", "sms:+15551234567", "1.2.3.4", "1.2.3.4:8080", "evil.xn--p1ai"]) {
+    for (const link of ["evil.com", "evil.com:443/login", "evil.com?x=1", "evil.com#a", "xn--80ak6aa92e.com", "evil\u3002com/login", "\uff57\uff57\uff57.evil.com", "mailto:a@evil.com", "tel:+15551234567", "sms:+15551234567", "1.2.3.4", "1.2.3.4:8080", "evil.xn--p1ai", "1-http://2130706433/pay", "2+https://0x7f000001/x", "-http://[2001:db8::1]/x"]) {
       expect(push(`visit ${link} now`)).toBe("visit [link removed] now");
     }
   });

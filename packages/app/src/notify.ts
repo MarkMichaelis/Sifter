@@ -26,10 +26,10 @@ const MAX_SUBJECT_READ = 2048;
  */
 const LINK = new RegExp(
   [
-    String.raw`(?<![\p{L}\p{N}+.-])\p{L}[\p{L}\p{N}+.-]*:\/\/\S*`,
+    String.raw`(?<![\p{L}\p{N}+.-])[\p{L}\p{N}+.-]*:\/\/\S*`,
     String.raw`(?<![\p{L}\p{N}])(?:mailto|tel|sms|callto|facetime|skype):\S*`,
     String.raw`(?<![\p{L}\p{N}.])www\.\S*`,
-    String.raw`(?<![\p{L}\p{N}.])\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:[/?#]\S*)?(?![\p{L}\p{N}])`,
+    String.raw`(?<![\p{L}\p{N}])(?<!\p{N}\.)\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:[/?#]\S*)?(?![\p{L}\p{N}])`,
     String.raw`(?<![\p{L}\p{N}-])[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.(?:xn--[\p{L}\p{N}-]+|\p{L}{2,})(?::\d+)?(?:[/?#]\S*)?(?![\p{L}\p{N}])`,
     String.raw`(?<![\p{L}\p{N}-])[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+\/\S*`,
   ].join("|"),
@@ -70,5 +70,5 @@ function cleanSubject(raw: string): string {
   // Capped again after folding, since one character can fold into several.
   const cap = (text: string) => [...text].slice(0, MAX_SUBJECT_READ).join("");
   const read = cap(cap(raw).normalize("NFKC")).replace(/[\u3002\uff61]/g, ".");
-  return read.replace(HIDDEN, "").replace(/\s+/g, " ").replace(LINK, "[link removed]").trim();
+  return read.replace(/\s+/g, " ").replace(HIDDEN, "").replace(/\s+/g, " ").replace(LINK, "[link removed]").trim();
 }
