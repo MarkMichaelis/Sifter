@@ -38,7 +38,7 @@ export function gmailSearchUrl(account: string, query: string): string | undefin
 
 /**
  * A Gmail web link that searches for the mail the criteria match:
- * https://mail.google.com/mail/?authuser=<account>#search/<query>. The account
+ * https://mail.google.com/mail/?authuser=<account, percent-encoded>#search/<query>. The account
  * address, not an index, picks the mailbox when several are signed in.
  * The search is fully percent-encoded, ( ) ! ' * included, so a mail app
  * that makes the link from plain text can't drop a trailing ")" and cut it.
