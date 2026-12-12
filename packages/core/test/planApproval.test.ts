@@ -11,6 +11,7 @@ describe("reading an answer to a consolidation plan", () => {
     expect(readPlanApproval("Yes\n1 and 3")).toEqual({ numbers: [1, 3] });
     expect(readPlanApproval("yes 1 2\n3")).toEqual({ numbers: [1, 2, 3] });
     expect(readPlanApproval("yes\n\n-- \nSent from my phone")).toEqual({ all: true });
+    expect(readPlanApproval("yes 1 3\nThanks,\nMark")).toEqual({ numbers: [1, 3] });
   });
 
   it("reads anything else as no approval", () => {

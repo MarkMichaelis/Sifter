@@ -44,6 +44,43 @@ export function extractCommand(body: string): ExtractedCommand {
   return { text: result, quoteFound: cut >= 0 || hasQuoteLines };
 }
 
+/** A closing line: "Thanks," "Thank you!" "Best regards," and the like, optionally with a name after it on the same line. */
+const CLOSING = /^(?:thanks(?: again| so much| very much)?|thank you(?: so much| very much)?|many thanks|thx|ty|cheers|best regards|kind regards|warm regards|regards|all the best|best|sincerely|yours|talk soon)[,.!]*(?:,? +(.*))?$/i;
+/** A name line after a closing: one to four capitalised words of letters, dots, apostrophes and hyphens, up to 40 characters. */
+const NAME = /^(?=.{1,40}$)\p{Lu}[\p{L}.'-]*( \p{Lu}[\p{L}.'-]*){0,3}$/u;
+/** A mobile mail client's tag line. */
+const SENT_FROM = /^sent from my [^\n]{1,60}$/i;
+
+/**
+ * Drops a sign-off that mail clients and people add after a short reply, so
+ * "yes" followed by "Thanks, Mark" still reads as "yes". Only a closing word
+ * (and up to two name lines after it) or a "Sent from my ..." line at the end
+ * is dropped; any other words are kept, so an instruction after "yes" is never lost.
+ */
+export function withoutSignOff(text: string): string {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const trimmedEnd = () => {
+    while (lines.length && !lines.at(-1)!.trim()) lines.pop();
+  };
+  trimmedEnd();
+  if (lines.length && SENT_FROM.test(lines.at(-1)!.trim())) {
+    lines.pop();
+    trimmedEnd();
+  }
+  // The closing is the last line, or one or two lines before the end with only names after it.
+  for (let names = 0; names <= 2 && names < lines.length - 1; names++) {
+    const after = lines.slice(lines.length - names);
+    if (!after.every((line) => NAME.test(line.trim()))) break;
+    const closing = CLOSING.exec(lines[lines.length - 1 - names]!.trim());
+    if (closing && (closing[1] === undefined || NAME.test(closing[1]))) {
+      lines.length -= names + 1;
+      trimmedEnd();
+      break;
+    }
+  }
+  return lines.join("\n").trim() || text.trim();
+}
+
 /** Returns just the user's own words from a reply. */
 export function extractCommandText(body: string): string {
   return extractCommand(body).text;
@@ -182,7 +219,7 @@ export type PlanApproval = { all: true } | { numbers: number[] };
  */
 export function readPlanApproval(answer: string): PlanApproval | undefined {
   // The whole first paragraph, so "yes" with "but not 2" on the next line is not read as everything.
-  const paragraph = answer.trim().split(/\r?\n\s*\r?\n/)[0]!;
+  const paragraph = withoutSignOff(answer).split(/\r?\n\s*\r?\n/)[0]!;
   const line = paragraph.replace(/\s+/g, " ").trim().toLowerCase().replace(/[.!]+$/, "");
   const match = /^yes((?:[\s,]+(?:and\s+)?\d+)*)$/.exec(line);
   if (!match) return undefined;
