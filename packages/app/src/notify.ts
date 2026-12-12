@@ -81,15 +81,18 @@ export function notificationFor(
 const PLAIN_ADDRESS = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 
 /**
- * Who the email was sent to: the first plain To address that a DKIM-verified
- * sender wrote or that is one of the owner's own addresses, else the topmost
- * Delivered-To, which Gmail writes. An unverified sender never chooses the text.
+ * Who the email was sent to: one of the owner's own To addresses first, else
+ * the first plain To address a DKIM-verified sender wrote, else the topmost
+ * Delivered-To, which Gmail writes. From an unverified sender, an owner address
+ * is shown without its plus tag, so that sender never chooses the text.
  */
 function recipientOf(headers: HeaderMap, verified: boolean, owners: readonly string[]): string | undefined {
   const own = new Set(owners.map(canonicalAddress));
   const plain = (a: string) => a.length <= 254 && PLAIN_ADDRESS.test(a);
-  const to = parseAddressList(firstHeader(headers, "To")).find((a) => plain(a.address) && (verified || own.has(canonicalAddress(a.address))))?.address;
-  if (to) return to;
+  const to = parseAddressList(firstHeader(headers, "To")).map((a) => a.address).filter(plain);
+  const mine = to.find((a) => own.has(canonicalAddress(a)));
+  if (mine) return verified ? mine : canonicalAddress(mine);
+  if (verified && to[0]) return to[0];
   const delivered = firstHeader(headers, "Delivered-To")?.trim().toLowerCase();
   return delivered && plain(delivered) ? delivered : undefined;
 }
