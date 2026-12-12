@@ -501,8 +501,10 @@ export function linksIn(html: string): MailLink[] {
     }
     // A tag without an address is skipped on its own, so an unclosed one can't hide the link after it.
     if (href === undefined) continue;
+    // The link ends at its </a>, or where the next link starts if that comes first, as in a browser.
     close.lastIndex = end;
-    const stop = close.exec(body)?.index ?? body.length;
+    open.lastIndex = end;
+    const stop = Math.min(close.exec(body)?.index ?? body.length, open.exec(body)?.index ?? body.length);
     at = stop;
     const inner = body.slice(end + 1, Math.min(stop, end + 1 + MAX_LINK_INNER));
     links.push({ url: decodeEntities(href, { attribute: true }).trim(), text: htmlToText(inner).replace(/\s+/g, " ").trim() });
