@@ -99,6 +99,7 @@ describe("verifiedLink", () => {
     expect(link("https://myaccount.google.com/notifications")?.url).toBe("https://myaccount.google.com/notifications");
     expect(link("https://google.com/x#https://accounts.google.com/y")?.url).toBeDefined();
     expect(link("https://accounts.google.com/x?continue=https://google.com/y?next=https://google.com/z")?.url).toBeDefined();
+    expect(link("https://accounts.google.com/x?t=12:30")?.url).toBeDefined();
     expect(verifiedLink("accounts.google.com", ["Other", "Check activity"], [{ url: CHECK, text: "Check activity" }])?.url).toBe(CHECK);
   });
 
@@ -143,6 +144,14 @@ describe("verifiedLink", () => {
       "https://accounts.google.com/x?next=javascript:alert(1)",
       "https://accounts.google.com/x?next=data:text/html,x",
       "https://accounts.google.com/x?next=intent:evil.com",
+      "https://accounts.google.com/r?n=%20http:evil.com",
+      "https://accounts.google.com/r?n=+http:evil.com",
+      "https://accounts.google.com/r?n=%20javascript:alert(1)",
+      "https://accounts.google.com/r?n=%00http:evil.com",
+      "https://accounts.google.com/r?n=%0bhttp:evil.com",
+      "https://accounts.google.com/r?n=,http:evil.com",
+      "https://accounts.google.com/r?n=(http:evil.com",
+      "https://accounts.google.com/r?n=%7B%22u%22:%22http:evil.com%22%7D",
       "javascript:alert(1)",
       `https://myaccount.google.com/${"x".repeat(520)}`,
       "not a url",

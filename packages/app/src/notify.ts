@@ -46,9 +46,9 @@ const MESSAGE_ID = /^[A-Za-z0-9._%+=$#-]+@[A-Za-z0-9._-]+$/;
  * The notification a rule that notifies sends for one message (spec:
  * Notifications (Pushover), decision 68): "Mail from" the domain that
  * DKIM-signed it (or the From domain, marked not verified), its subject,
- * and a link that opens that message in Gmail web, in Trash too. No link
- * from the message's body is ever pushed: an alert is a classic phishing
- * form, and the real message's own buttons are one tap away.
+ * and a link that opens that message in Gmail web, in Trash too. A link
+ * from the message's body is pushed instead only when the rule names it and
+ * it passes verifiedLink (decision 69): an alert is a classic phishing form.
  */
 export function notificationFor(account: string, headers: HeaderMap, trashed: boolean, wanted?: { words: readonly string[]; links: readonly MailLink[] }): RuleNote {
   const verified = verifiedSenderDomain(headers);
@@ -93,10 +93,11 @@ export function verifiedLink(signingDomain: string, words: string | readonly str
 /** A plain https link: an ASCII host with no user name or port, then printable ASCII only (no spaces). */
 const PLAIN_HTTPS = /^https:\/\/([A-Za-z0-9.-]+)(?:[/?#][\x21-\x7E]*)?$/;
 /**
- * A place named inside a link (a redirect target), read as a browser reads it: a scheme where a value
- * starts, with or without slashes after it, or // with no scheme; then the authority, up to /, ? or #.
+ * A place named inside a link (a redirect target), read as a browser reads it: a scheme wherever a run of
+ * letters starts (browsers skip leading spaces and controls), with or without slashes after it, or // with
+ * no scheme; then the authority, up to /, ? or #.
  */
-const NESTED = /(?:(?:^|[?&=;#/])([A-Za-z][A-Za-z0-9+.-]*):\/*|\/\/+)([^/?#]*)/g;
+const NESTED = /(?:(?<![A-Za-z0-9.-])([A-Za-z][A-Za-z0-9+.-]*):\/*|\/\/+)([^/?#]*)/g;
 
 const onSite = (site: string, host: string) => {
   const h = host.toLowerCase();
