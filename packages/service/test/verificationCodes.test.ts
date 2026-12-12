@@ -14,7 +14,7 @@ function setup() {
   const deps = {
     mail,
     owner: { addresses: [ACCOUNT] },
-    notifier: { notify: async (note: PushNote) => void notes.push(note) },
+    notifier: { notify: async (note: PushNote) => (notes.push(note), true) },
     now: () => NOW,
     log: (_severity: string, message: string, fields: Record<string, unknown> = {}) => void logs.push(`${message} ${JSON.stringify(fields)}`),
   };

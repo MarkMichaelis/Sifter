@@ -472,12 +472,17 @@ export function renderPreview(change: Change): string {
   ] : [
     preview.checkedNewest ? `This matches at least ${count} among the newest ${preview.checkedNewest} Sifter checked${samples}.` : `This matches ${count}${samples}.`,
     change.enforcement === "sifter"
-      ? `Sifter checks this rule itself, with no Gmail filter, since Gmail filters can't match the header: \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}. It acts on new inbox mail within about a minute, and only while Sifter is running.`
+      ? `Sifter checks this rule itself, with no Gmail filter, since Gmail filters can't ${change.rule.criteria.header ? "match the header" : "send a notification"}: \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}. It acts on new inbox mail within about a minute, and only while Sifter is running.`
       : `Filter: \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}.`,
+    ...(change.rule.actions.notify
+      ? ["The notification names the sender's domain and the subject, and links to the email in Gmail; it never carries links from the email itself. If Pushover doesn't take it, the email stays in your inbox."]
+      : []),
     `Rule name (the AI's wording): ${clean(change.rule.name)}`,
     ...(change.rule.group ? [`It joins the group "${clean(change.rule.group, 80)}".`] : []),
     change.processInbox
-      ? "It also applies to matching mail already in your inbox."
+      ? change.rule.actions.notify
+        ? "It also applies to matching mail already in your inbox, without notifications for that mail."
+        : "It also applies to matching mail already in your inbox."
       : "It applies to new mail only.",
     "",
     "Reply \"yes\" to apply, or reply with what to change.",
@@ -940,6 +945,7 @@ function describeActions(actions: Actions): string {
   if (actions.star) parts.push("star");
   if (actions.neverSpam) parts.push("never spam");
   if (actions.markNotImportant) parts.push("not important");
-  if (actions.trash) parts.push("move to Trash");
+  if (actions.notify) parts.push("send a Pushover notification");
+  if (actions.trash) parts.push(actions.notify ? "then move to Trash" : "move to Trash");
   return parts.join(", ");
 }

@@ -1,19 +1,25 @@
 import { allHeaders, domainOf, firstHeader, parseAddressList, parseListId, type HeaderMap } from "./headers.js";
-import type { Criteria, Enforcement } from "./rules.js";
+import type { Actions, Criteria, Enforcement } from "./rules.js";
 
 /**
  * The criteria Sifter can check from a message's headers alone, so the only
  * ones a rule it enforces itself may use (spec: Sifter-enforced rules).
  */
-export const SIFTER_CRITERIA: ReadonlySet<keyof Criteria> = new Set<keyof Criteria>(["from", "to", "cc", "deliveredTo", "listId", "header"]);
+export const SIFTER_CRITERIA: ReadonlySet<keyof Criteria> = new Set<keyof Criteria>(["from", "to", "cc", "deliveredTo", "listId", "header", "subjectWords"]);
+
+/** Subject words Sifter can check from the Subject header: plain words only, no Gmail operators, quotes or OR. */
+export function plainSubjectWords(words: string): boolean {
+  return /^[\p{L}\p{N}'’]+(?:[ -][\p{L}\p{N}'’]+)*$/u.test(words.trim()) && !/(^|\s)OR(\s|$)/.test(words);
+}
 
 /**
  * Who enforces a rule. A header condition goes to Sifter: Gmail search
  * documents `header:`, but whether filters honor it is untested (issue #33),
  * and a filter that silently matched nothing would look like a working rule.
  */
-export function enforcementFor(criteria: Criteria): Enforcement {
-  return criteria.header ? "sifter" : "gmail";
+export function enforcementFor(criteria: Criteria, actions?: Actions): Enforcement {
+  // A Gmail filter can't send a notification, and one that trashed the mail first would leave Sifter nothing to see.
+  return criteria.header || actions?.notify ? "sifter" : "gmail";
 }
 
 /**
@@ -39,6 +45,14 @@ export function matchesHeaders(criteria: Criteria, headers: HeaderMap): boolean 
   if (criteria.listId) {
     const id = parseListId(firstHeader(headers, "List-Id"));
     if (!id || !criteria.listId.some((l) => l.toLowerCase() === id)) return false;
+  }
+  if (criteria.subjectWords !== undefined) {
+    // Every word, as a whole word, in any case, as Gmail's subject: search reads plain words.
+    if (!plainSubjectWords(criteria.subjectWords)) return false;
+    const subject = (firstHeader(headers, "Subject") ?? "").toLowerCase();
+    const words = criteria.subjectWords.toLowerCase().split(/[ -]+/);
+    const isWord = (w: string) => new RegExp(`(?<![\\p{L}\\p{N}])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "u").test(subject);
+    if (!words.every(isWord)) return false;
   }
   if (criteria.header) {
     const { name, value } = criteria.header;

@@ -19,9 +19,13 @@ export interface PushNote {
   ttl?: number;
 }
 
-/** Sends a notification. Never throws: a notification is a courtesy, and the email reply is what counts. */
+/**
+ * Sends a notification and says whether Pushover took it. Never throws: a
+ * notification is a courtesy, and the email reply is what counts. A rule that
+ * notifies reads the answer, so mail it would trash stays put when no push went out.
+ */
 export interface Notifier {
-  notify(note: PushNote): Promise<void>;
+  notify(note: PushNote): Promise<boolean>;
 }
 
 export interface PushoverOptions {
@@ -66,10 +70,10 @@ export function createPushoverNotifier(options: PushoverOptions): Notifier {
           });
           // The answer isn't needed; reading it frees the connection.
           await response.body?.cancel().catch(() => undefined);
-          if (response.ok) return;
+          if (response.ok) return true;
           if (response.status >= 400 && response.status < 500) {
             log("WARNING", "Pushover refused a notification; not retried.", { status: response.status });
-            return;
+            return false;
           }
           outcome = `status ${response.status}`;
         } catch (error) {
@@ -77,7 +81,7 @@ export function createPushoverNotifier(options: PushoverOptions): Notifier {
         }
         if (attempt >= 2) {
           log("WARNING", "Pushover didn't take a notification; dropped.", { outcome });
-          return;
+          return false;
         }
         await sleep(PUSHOVER_RETRY_MS);
       }

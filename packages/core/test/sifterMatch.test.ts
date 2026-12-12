@@ -18,7 +18,30 @@ describe("deciding who enforces a rule", () => {
   });
 
   it("lists the criteria Sifter can check from headers alone", () => {
-    expect([...SIFTER_CRITERIA].sort()).toEqual(["cc", "deliveredTo", "from", "header", "listId", "to"]);
+    expect([...SIFTER_CRITERIA].sort()).toEqual(["cc", "deliveredTo", "from", "header", "listId", "subjectWords", "to"]);
+  });
+
+  it("leaves a rule that sends a notification to Sifter, since a Gmail filter can't send one", () => {
+    expect(enforcementFor({ from: ["news@shop.example"] }, { notify: true, trash: true })).toBe("sifter");
+    expect(enforcementFor({ from: ["news@shop.example"] }, { trash: true })).toBe("gmail");
+  });
+});
+
+describe("matching subject words from the Subject header", () => {
+  const withSubject = (subject: string) => headers({ From: "no-reply@accounts.example", Subject: subject });
+  const rule: Criteria = { from: ["no-reply@accounts.example"], subjectWords: "security alert" };
+
+  it("matches every word as a whole word, in any case and order", () => {
+    expect(matchesHeaders(rule, withSubject("Security alert"))).toBe(true);
+    expect(matchesHeaders(rule, withSubject("ALERT: new security sign-in"))).toBe(true);
+    expect(matchesHeaders(rule, withSubject("Security alerts digest"))).toBe(false);
+    expect(matchesHeaders(rule, withSubject("Security notice"))).toBe(false);
+    expect(matchesHeaders(rule, headers({ From: "no-reply@accounts.example" }))).toBe(false);
+  });
+
+  it("matches nothing for words it can't read as plain words", () => {
+    expect(matchesHeaders({ ...rule, subjectWords: '"security alert"' }, withSubject("security alert"))).toBe(false);
+    expect(matchesHeaders({ ...rule, subjectWords: "security OR alert" }, withSubject("security OR alert"))).toBe(false);
   });
 });
 

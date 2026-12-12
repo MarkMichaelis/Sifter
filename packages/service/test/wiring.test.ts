@@ -314,16 +314,16 @@ describe("Pushover notifications", () => {
     }),
   );
 
-  function wired(settings = withPushover) {
+  function wired(settings = withPushover, interpretation: Interpretation = createRule) {
     const mail = new FakeMailProvider(ACCOUNT);
     const notes: Array<{ keys: unknown; note: PushNote }> = [];
     const handlers = createHandlers(settings, {
       mailFor: () => mail,
-      ai: { interpret: async () => createRule },
+      ai: { interpret: async () => interpretation },
       changes: new InMemoryChangeStore(),
       rules: new InMemoryRuleStore(),
       processing: new InMemoryProcessingStateStore(),
-      notifierFor: (k) => ({ notify: async (note) => void notes.push({ keys: k, note }) }),
+      notifierFor: (k) => ({ notify: async (note) => (notes.push({ keys: k, note }), true) }),
       now: () => NOW,
     });
     const send = async () => {
@@ -392,6 +392,24 @@ describe("Pushover notifications", () => {
     });
     await t.handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: t.mail.historyId });
     expect(t.notes.map((n) => n.note)).toEqual([{ title: "Code from acme.example", message: "482913", ttl: 900 }]);
+  });
+
+  it("let a rule send a notification whenever the account has keys, even with codes and reply notes off", async () => {
+    const keysOnly = parseConfig(
+      JSON.stringify({ projectId: "my-sifter", ai: { provider: "gemini", model: "gemini-model", location: "us-central1" }, accounts: [{ address: ACCOUNT, pushover: { ...keys, codes: false } }] }),
+    );
+    const notifyRule: Interpretation = {
+      intent: "create",
+      rule: { name: "Security alerts", criteria: { from: ["no-reply@accounts.provider.example"], subjectWords: "Security alert" }, actions: { notify: true, trash: true } },
+    };
+    const t = wired(keysOnly, notifyRule);
+    await t.send();
+    const preview = t.mail.sent[0]!.text;
+    expect(preview).toContain("send a Pushover notification, then move to Trash");
+    expect(preview).toContain("it never carries links from the email itself");
+    const without = wired(config, notifyRule);
+    await without.send();
+    expect(without.mail.sent[0]!.text).toContain("Pushover isn't set up");
   });
 
   it("push nothing for an account without Pushover keys", async () => {

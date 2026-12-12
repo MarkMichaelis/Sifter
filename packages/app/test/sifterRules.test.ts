@@ -59,7 +59,7 @@ describe("rules Sifter enforces itself", () => {
 
   it("refuses a header rule with criteria it can't check from headers, or with nothing but the header", async () => {
     const t = setup();
-    await expect(t.app.planRule(ctx, { ...rule, criteria: { ...rule.criteria, subjectWords: "sale" } }, { changeId: "c1", processInbox: false })).rejects.toThrow(PlanError);
+    await expect(t.app.planRule(ctx, { ...rule, criteria: { ...rule.criteria, hasWords: "sale" } }, { changeId: "c1", processInbox: false })).rejects.toThrow(PlanError);
     await expect(t.app.planRule(ctx, { ...rule, criteria: { header: { name: "X-Campaign", value: "spring" } } }, { changeId: "c2", processInbox: false })).rejects.toThrow(PlanError);
   });
 

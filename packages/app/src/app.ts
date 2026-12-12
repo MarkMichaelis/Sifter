@@ -1,4 +1,5 @@
 import { type Actions, type AnalysisFinding, analyzeRules, buildConsolidationPlan, criteriaLength, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, type GroupMember, type SenderIdentity } from "@sifter/core";
+import { notificationFor, type RuleNotifier } from "./notify.js";
 import type { MailProvider } from "@sifter/gmail";
 import { applyChange, checkGroupFits, filtersFor, groupMembers, mergeMembers, sameMember } from "./apply.js";
 import { memberCriteria, normalMember } from "./members.js";
@@ -18,7 +19,7 @@ const IMPORT_PREFIX = "import-";
 const UNUSED_AFTER_MS = 365 * 24 * 60 * 60 * 1000;
 
 /** The headers matchesHeaders reads, besides a rule's own header. */
-const SIFTER_HEADERS = ["From", "To", "Cc", "Delivered-To", "List-Id"];
+const SIFTER_HEADERS = ["From", "To", "Cc", "Delivered-To", "List-Id", "Subject", "Message-ID", "Authentication-Results"];
 
 /** Pending changes expire after 7 days (spec: MCP server and the application API). */
 export const CHANGE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -46,6 +47,8 @@ export interface AppDependencies {
   backups?: BackupStore;
   /** Where import plans are kept; without one, planImport refuses. */
   importPlans?: ImportPlanStore;
+  /** Sends a rule's Pushover notification (decision 68); without one, a rule that notifies is refused. */
+  notifier?: RuleNotifier;
   now?: () => number;
 }
 
@@ -84,7 +87,10 @@ export function createApp(deps: AppDependencies) {
     if (criteriaLength(rule.criteria) > DEFAULT_MAX_FILTER_CHARS) {
       throw new PlanError(`That filter is too long for Gmail (over ${DEFAULT_MAX_FILTER_CHARS} characters); split it or use a group.`);
     }
-    const enforcement = enforcementFor(rule.criteria);
+    if (rule.actions.notify && !deps.notifier) {
+      throw new PlanError('Pushover isn\'t set up for this mailbox, so Sifter can\'t send notifications. Add "pushover": { "userKey", "appToken" } to its settings, then send the command again.');
+    }
+    const enforcement = enforcementFor(rule.criteria, rule.actions);
     const preview = await buildPreview(deps.mail, ctx, rule.criteria, enforcement);
     // Sifter enforces a rule itself with no Gmail filter at all.
     return { rule, enforcement, filters: enforcement === "sifter" ? [] : filtersFor(rule.criteria, rule.actions), preview };
@@ -161,7 +167,7 @@ export function createApp(deps: AppDependencies) {
       // Everything but taking the message out of the inbox first, rule by rule; one failing doesn't stop the others.
       const failures: unknown[] = [];
       for (const rule of matching) {
-        const { skipInbox: _skip, trash: _trash, ...rest } = rule.actions;
+        const { skipInbox: _skip, trash: _trash, notify: _notify, ...rest } = rule.actions;
         if (!Object.values(rest).some((v) => v === true || (Array.isArray(v) && v.length > 0))) continue;
         try {
           await deps.mail.applyActions([messageId], rest as Actions);
@@ -172,6 +178,14 @@ export function createApp(deps: AppDependencies) {
       // While anything failed the message stays in the inbox, so a retry runs every matching rule again.
       if (failures.length === 1) throw failures[0];
       if (failures.length > 1) throw new AggregateError(failures, `${failures.length} of Sifter's rules failed on message ${messageId}.`);
+      // Then one notification, however many rules ask. If it didn't go through, the message stays in the
+      // inbox, so an alert is never trashed unseen (decision 68).
+      if (matching.some((r) => r.actions.notify)) {
+        // A notifier that throws counts as not sent.
+        const note = notificationFor(ctx.account, headers, matching.some((r) => r.actions.trash));
+        const sent = deps.notifier ? await deps.notifier.notify(note).catch(() => false) : false;
+        if (!sent) return matching.map((r) => r.id);
+      }
       // Then out of the inbox in one call: Trash when any rule asks (it leaves the inbox too), else archive.
       if (matching.some((r) => r.actions.trash)) await deps.mail.applyActions([messageId], { trash: true } as Actions);
       else if (matching.some((r) => r.actions.skipInbox)) await deps.mail.applyActions([messageId], { skipInbox: true } as Actions);
