@@ -159,7 +159,7 @@ describe("respondToCommand", () => {
     const t = setup([createRule]);
     const first = t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");
     const preview = sentIdOf(await t.run(first));
-    await t.run(t.command("yes\n\nThanks,\nMark", { inReplyTo: await t.messageIdOf(preview) }));
+    await t.run(t.command("yes\n\nThanks,\nAlex", { inReplyTo: await t.messageIdOf(preview) }));
     expect(t.applied).toEqual([{ id: first, version: 1 }]);
     expect(t.requests).toHaveLength(1);
   });
@@ -463,7 +463,7 @@ describe("respondToCommand", () => {
     expect(t.mail.sent.at(-1)?.text).toMatch(/Undid "Acme billing"/);
     expect(t.mail.sent.at(-1)?.text).toMatch(/the 1 Gmail filter Sifter made for it are removed/);
 
-    const again = await t.run(t.command("undo\n\nThanks,\nMark", { inReplyTo: await t.messageIdOf(confirmation) }));
+    const again = await t.run(t.command("undo\n\nThanks,\nAlex", { inReplyTo: await t.messageIdOf(confirmation) }));
     expect(again.kind).toBe("undone");
     expect(t.mail.sent.at(-1)?.text).toMatch(/was already undone/);
     expect(t.requests).toHaveLength(1);

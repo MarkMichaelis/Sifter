@@ -45,34 +45,47 @@ export function extractCommand(body: string): ExtractedCommand {
 }
 
 /** A closing line: "Thanks," "Thank you!" "Best regards," and the like, optionally with a name after it on the same line. */
-const CLOSING = /^(?:thanks(?: again| so much| very much)?|thank you(?: so much| very much)?|many thanks|thx|ty|cheers|best regards|kind regards|warm regards|regards|all the best|best|sincerely|yours|talk soon)[,.!]*(?:,? +(.*))?$/i;
-/** A name line after a closing: one to four capitalised words of letters, dots, apostrophes and hyphens, up to 40 characters. */
+const CLOSING = /^(?:thanks(?: again| so much| very much)?|thank you(?: so much| very much)?|many thanks|thx|ty|cheers|best regards|kind regards|warm regards|regards|all the best|best|sincerely|yours|talk soon)[,.!]*(?:,? +(\S.*))?$/i;
+/** A name: one to four capitalised words of letters, dots, apostrophes and hyphens, up to 40 characters. */
 const NAME = /^(?=.{1,40}$)\p{Lu}[\p{L}.'-]*( \p{Lu}[\p{L}.'-]*){0,3}$/u;
-/** A mobile mail client's tag line. */
-const SENT_FROM = /^sent from my [^\n]{1,60}$/i;
+/** Words that make a "name" an instruction ("Wait", "Not Bills", "Archive Them"), so it is never dropped. */
+const NOT_A_NAME = /^(no|not|nope|wait|stop|cancel|don't|dont|do|undo|but|also|except|only|and|or|archive|delete|trash|remove|label|star|skip|mark|move|keep|change|add|use|instead|never|always|buy)$/;
+/** A mobile mail client's tag line: "Sent from my iPhone", "Sent from my Galaxy S24". */
+const SENT_FROM = /^sent from my \w+(?: \w+){0,3}[.!]?$/i;
+/** Lines longer than this are never part of a sign-off, which also keeps the patterns fast. */
+const MAX_SIGN_OFF_LINE = 100;
+
+const isName = (text: string) =>
+  NAME.test(text) && !text.toLowerCase().split(" ").some((word) => NOT_A_NAME.test(word.replace(/[.']+$/, "")));
+/** Folds typographic apostrophes and no-break spaces, which phones and mail clients add. */
+const plain = (line: string) => line.replace(/[\u2018\u2019\u02BC]/g, "'").replace(/[\u00A0\u202F]/g, " ").trim();
 
 /**
  * Drops a sign-off that mail clients and people add after a short reply, so
- * "yes" followed by "Thanks, Mark" still reads as "yes". Only a closing word
- * (and up to two name lines after it) or a "Sent from my ..." line at the end
- * is dropped; any other words are kept, so an instruction after "yes" is never lost.
+ * "yes" followed by "Thanks, Alex" still reads as "yes". Only a closing word,
+ * with a name on its line or on up to two lines after it, or a "Sent from my
+ * ..." line at the end, is dropped. Other words stay, and so does a "name"
+ * holding a word such as "not", "wait" or "archive", so an instruction after
+ * "yes" is kept; only an instruction that looks like a plain name is lost.
  */
 export function withoutSignOff(text: string): string {
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const lines = text.replace(/\r\n/g, "\n").split("\n").map(plain);
   const trimmedEnd = () => {
-    while (lines.length && !lines.at(-1)!.trim()) lines.pop();
+    while (lines.length && !lines.at(-1)) lines.pop();
   };
   trimmedEnd();
-  if (lines.length && SENT_FROM.test(lines.at(-1)!.trim())) {
+  const last = () => lines.at(-1)!;
+  if (lines.length && last().length <= MAX_SIGN_OFF_LINE && SENT_FROM.test(last())) {
     lines.pop();
     trimmedEnd();
   }
   // The closing is the last line, or one or two lines before the end with only names after it.
   for (let names = 0; names <= 2 && names < lines.length - 1; names++) {
     const after = lines.slice(lines.length - names);
-    if (!after.every((line) => NAME.test(line.trim()))) break;
-    const closing = CLOSING.exec(lines[lines.length - 1 - names]!.trim());
-    if (closing && (closing[1] === undefined || NAME.test(closing[1]))) {
+    if (!after.every(isName)) break;
+    const line = lines[lines.length - 1 - names]!;
+    const closing = line.length <= MAX_SIGN_OFF_LINE ? CLOSING.exec(line) : null;
+    if (closing && (closing[1] === undefined || (names === 0 && isName(closing[1])))) {
       lines.length -= names + 1;
       trimmedEnd();
       break;
