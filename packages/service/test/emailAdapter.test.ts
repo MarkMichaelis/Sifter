@@ -853,14 +853,14 @@ describe("respondToCommand", () => {
 
   it("links to the matching mail in Gmail from the preview, the confirmation and the list", async () => {
     const t = setup([]);
-    const link = "https://mail.google.com/mail/u/user@example.com/#search/list%3Abilling.acme.example";
+    const link = "https://mail.google.com/mail/?authuser=user%40example.com#search/list%3Abilling.acme.example";
     const change = await t.app.planRule(ctx, createRule.intent === "create" ? createRule.rule : never(), { changeId: "l1", processInbox: false });
     expect(renderPreview(change)).toContain(`Open these messages in Gmail: ${link}`);
     expect(renderApplied(await t.app.apply(ctx, "l1", 1))).toContain(`Open the mail it matches in Gmail: ${link}`);
     const group = { name: "News", actions: { skipInbox: true }, members: [{ kind: "address" as const, value: "news@shop.example" }], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] };
     const list = renderRules(ctx.account, await t.app.listRules(ctx), [group]);
     expect(list).toContain(`\n  Gmail: ${link}`);
-    expect(list).toContain("\n  Gmail: https://mail.google.com/mail/u/user@example.com/#search/from%3A%28news%40shop.example%29");
+    expect(list).toContain("\n  Gmail: https://mail.google.com/mail/?authuser=user%40example.com#search/from%3A%28news%40shop.example%29");
   });
 
   it("says a header rule's link leaves the header out, and that it can show more mail", async () => {
@@ -900,12 +900,12 @@ describe("respondToCommand", () => {
   it("links a delete preview, a group-removal preview and a group's list to their mail", async () => {
     const member = { kind: "address" as const, value: "news@shop.example" };
     const t = setup([]);
-    const memberLink = "https://mail.google.com/mail/u/user@example.com/#search/from%3A%28news%40shop.example%29";
+    const memberLink = "https://mail.google.com/mail/?authuser=user%40example.com#search/from%3A%28news%40shop.example%29";
     await t.rules.putGroup(ctx.account, { name: "News", actions: { skipInbox: true }, members: [member], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] });
     expect(renderPreview(await t.app.planRemoveMember(ctx, "News", member, { changeId: "r1" }))).toContain(`Open these messages in Gmail: ${memberLink}`);
     await t.app.apply(ctx, (await t.app.planRule(ctx, createRule.intent === "create" ? createRule.rule : never(), { changeId: "d0", processInbox: false })).id, 1);
     const [rule] = await t.app.listRules(ctx);
-    expect(renderPreview(await t.app.planDelete(ctx, rule!.id, { changeId: "d1" }))).toContain("Open these messages in Gmail: https://mail.google.com/mail/u/user@example.com/#search/list%3Abilling.acme.example");
+    expect(renderPreview(await t.app.planDelete(ctx, rule!.id, { changeId: "d1" }))).toContain("Open these messages in Gmail: https://mail.google.com/mail/?authuser=user%40example.com#search/list%3Abilling.acme.example");
     const group = (await t.app.getGroup(ctx, "News"))!;
     const entry = { ...rule!, group: "News", criteria: { from: ["news@shop.example"], subjectWords: "sale" } };
     const text = renderGroup(ctx.account, group, [entry]);

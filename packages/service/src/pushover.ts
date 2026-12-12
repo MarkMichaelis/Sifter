@@ -121,7 +121,7 @@ export function pushForReply(account: string, kind: ReplyKind): PushNote {
   return {
     title: `Sifter: ${account}`,
     message: MESSAGES[kind],
-    url: `https://mail.google.com/mail/u/${account}/#inbox`,
+    url: `https://mail.google.com/mail/?authuser=${encodeURIComponent(account)}#inbox`,
     urlTitle: "Open Gmail",
   };
 }

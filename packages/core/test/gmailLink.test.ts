@@ -5,7 +5,7 @@ describe("gmailSearchLink", () => {
   it("opens the rule's Gmail search in the account's own Gmail", () => {
     const link = gmailSearchLink("user@example.com", { listId: ["billing.acme.example"], subjectWords: "March invoice" });
     expect(link).toEqual({
-      url: "https://mail.google.com/mail/u/user@example.com/#search/subject%3A%28March%20invoice%29%20list%3Abilling.acme.example",
+      url: "https://mail.google.com/mail/?authuser=user%40example.com#search/subject%3A%28March%20invoice%29%20list%3Abilling.acme.example",
       query: "subject:(March invoice) list:billing.acme.example",
       withoutHeader: false,
     });
@@ -33,7 +33,7 @@ describe("gmailSearchLink", () => {
 
   it("encodes the brackets, so a mail app can't drop a trailing ) and cut the search", () => {
     const link = gmailSearchLink("user@example.com", { from: ["news@shop.example"] });
-    expect(link?.url).toBe("https://mail.google.com/mail/u/user@example.com/#search/from%3A%28news%40shop.example%29");
+    expect(link?.url).toBe("https://mail.google.com/mail/?authuser=user%40example.com#search/from%3A%28news%40shop.example%29");
     expect(link?.url).not.toMatch(/[()!'*]/);
   });
 
