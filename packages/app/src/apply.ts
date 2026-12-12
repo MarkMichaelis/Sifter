@@ -134,8 +134,11 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
         change.enforcement === "sifter"
           ? (await sifterMatches(deps.mail, change.rule.criteria, { max: PROCESS_LIMIT, inboxOnly: true })).messages.map((m) => m.id)
           : (await deps.mail.search(change.rule.criteria, { max: PROCESS_LIMIT, inboxOnly: true })).ids;
-      if (ids.length) await deps.mail.applyActions(ids, change.rule.actions);
-      processed = ids.length;
+      // Mail already in the inbox is never pushed (decision 68): a notification is for new mail only.
+      const { notify: _notify, ...existing } = change.rule.actions;
+      const acts = Object.values(existing).some((v) => v === true || (Array.isArray(v) && v.length > 0));
+      if (ids.length && acts) await deps.mail.applyActions(ids, existing as Actions);
+      processed = acts ? ids.length : 0;
     }
     // Marked on the change first, so an attempt taking over after a crash never rolls it back.
     if (!committing) await save({ ...change, progress: { ...change.progress!, commitStarted: true } });

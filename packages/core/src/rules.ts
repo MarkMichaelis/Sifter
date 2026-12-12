@@ -136,6 +136,8 @@ export const Actions = z
     neverSpam: z.boolean().optional(),
     markNotImportant: z.boolean().optional(),
     trash: z.boolean().optional(),
+    /** Send the owner a Pushover notification for each matching new message; Sifter does this itself (decision 68). */
+    notify: z.boolean().optional(),
   })
   .strict()
   .refine((a) => Object.values(a).some((v) => v !== undefined && v !== false), {

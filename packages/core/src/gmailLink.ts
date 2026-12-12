@@ -25,6 +25,17 @@ export interface GmailSearchLink {
 const ACCOUNT = /^[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
 
 /**
+ * The Gmail web URL that runs a search in the account's own mailbox, or
+ * undefined for an account that isn't a plain address. The search is fully
+ * percent-encoded, so nothing in it can change the URL.
+ */
+export function gmailSearchUrl(account: string, query: string): string | undefined {
+  if (!ACCOUNT.test(account)) return undefined;
+  const encoded = encodeURIComponent(query).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `https://mail.google.com/mail/u/${account}/#search/${encoded}`;
+}
+
+/**
  * A Gmail web link that searches for the mail the criteria match:
  * https://mail.google.com/mail/u/<account>/#search/<query>. The account
  * address, not an index, picks the mailbox when several are signed in.
@@ -37,8 +48,7 @@ export function gmailSearchLink(account: string, criteria: Criteria): GmailSearc
   // A lone surrogate can't be encoded; replacing it keeps one odd rule from failing a whole list.
   const query = toGmailSearchQuery(rest as Criteria).replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
   if (!query.trim()) return { missing: "header-only" };
-  const encoded = encodeURIComponent(query).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
-  const url = `https://mail.google.com/mail/u/${account}/#search/${encoded}`;
-  if (url.length > MAX_GMAIL_LINK_LENGTH) return { missing: "too-long" };
+  const url = gmailSearchUrl(account, query);
+  if (!url || url.length > MAX_GMAIL_LINK_LENGTH) return { missing: url ? "too-long" : "account" };
   return { url, query, withoutHeader: header !== undefined };
 }

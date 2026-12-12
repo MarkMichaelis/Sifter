@@ -2,6 +2,7 @@ import { getPublicSuffix } from "tldts";
 import {
   canonicalAddress,
   enforcementFor,
+  plainSubjectWords,
   SIFTER_CRITERIA,
   isSharedDomain,
   type Criteria,
@@ -189,7 +190,9 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
   }
   const narrowedByContent = hasContentTerm(criteria, own);
 
-  const sifter = enforcementFor(criteria) === "sifter";
+  const sifter = enforcementFor(criteria, rule.actions) === "sifter";
+  // Who the refusals below are about: Sifter checks a rule itself when it matches a header or sends a notification.
+  const kind = criteria.header ? "A rule that matches a header" : "A rule that sends a notification";
   // Sifter checks a header and the From together, so your own address in From narrowed by
   // a sender header naming someone else is the group-and-original-sender rule (spec: mail that appears to be from you).
   const namesOther = (v: string) => (isAddress(v) ? !owners.has(canonicalAddress(v)) : !ownerDomains.has(v.replace(/^@/, "").toLowerCase()));
@@ -245,8 +248,8 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
   }
   if (sifter) {
     // Sifter acts only on inbox mail, so it can never rescue a message from spam.
-    if (rule.actions.neverSpam) throw new PlanError("A rule that matches a header is checked by Sifter on inbox mail, so it can't keep mail out of spam.");
-    if (rule.group) throw new PlanError("A rule that matches a header is checked by Sifter itself, so it can't join a group, whose senders become Gmail filters. Send it without the group.");
+    if (rule.actions.neverSpam) throw new PlanError(`${kind} is checked by Sifter on inbox mail, so it can't keep mail out of spam.`);
+    if (rule.group) throw new PlanError(`${kind} is checked by Sifter itself, so it can't join a group, whose senders become Gmail filters. Send it without the group.`);
     // Sifter matches a whole domain only when written @domain, so a bare one would match nothing.
     const bare = [
       ...(criteria.from ?? []),
@@ -258,14 +261,18 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
     ].find(
       (v) => !v.includes("@"),
     );
-    if (bare) throw new PlanError(`Write the whole domain as @${bare.toLowerCase()} in a rule that matches a header.`);
+    if (bare) throw new PlanError(`Write the whole domain as @${bare.toLowerCase()} in ${kind.charAt(0).toLowerCase()}${kind.slice(1)}.`);
     // Sifter checks these rules from headers alone, and finds their mail with a Gmail search on the rest.
     const unchecked = Object.keys(criteria).filter((k) => criteria[k as keyof typeof criteria] !== undefined && !SIFTER_CRITERIA.has(k as keyof typeof criteria));
     if (unchecked.length) {
-      throw new PlanError("A rule that matches a header is checked by Sifter itself, so it can only also match senders, recipients and the mailing list, not words, size, attachments or categories.");
+      throw new PlanError(`${kind} is checked by Sifter itself, so it can only match senders, recipients, the mailing list and plain subject words, not other words, size, attachments or categories.`);
+    }
+    // Subject words are checked against the Subject header as whole words, so only plain words can be.
+    if (criteria.subjectWords !== undefined && !plainSubjectWords(criteria.subjectWords)) {
+      throw new PlanError(`${kind} is checked by Sifter itself, so its subject words must be plain words, without quotes, OR or other symbols.`);
     }
     if (!criteria.from && !criteria.to && !criteria.cc && !criteria.deliveredTo && !criteria.listId) {
-      throw new PlanError("A rule that matches a header also needs a sender, recipient or mailing list, so Sifter knows which mail to check.");
+      throw new PlanError(`${kind} also needs a sender, recipient or mailing list, so Sifter knows which mail to check.`);
     }
   }
   return rule;

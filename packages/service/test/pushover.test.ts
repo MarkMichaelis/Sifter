@@ -30,7 +30,7 @@ function setup(answers: Array<number | Error>) {
 describe("Pushover notifier", () => {
   it("posts the title, message and link to Pushover's messages API with the account's keys", async () => {
     const t = setup([200]);
-    await t.notifier.notify({ title: "Sifter", message: "Preview ready.", url: "https://mail.google.com/mail/u/user@example.com/#inbox", urlTitle: "Open Gmail" });
+    await expect(t.notifier.notify({ title: "Sifter", message: "Preview ready.", url: "https://mail.google.com/mail/u/user@example.com/#inbox", urlTitle: "Open Gmail" })).resolves.toBe(true);
     expect(t.calls).toHaveLength(1);
     expect(t.calls[0]!.url).toBe(PUSHOVER_URL);
     expect(Object.fromEntries(t.calls[0]!.body)).toEqual({
@@ -51,7 +51,7 @@ describe("Pushover notifier", () => {
 
   it("doesn't retry a refusal (4xx), as Pushover asks, and never throws", async () => {
     const t = setup([400]);
-    await expect(t.notifier.notify({ title: "Sifter", message: "x" })).resolves.toBeUndefined();
+    await expect(t.notifier.notify({ title: "Sifter", message: "x" })).resolves.toBe(false);
     expect(t.calls).toHaveLength(1);
     expect(t.waits).toEqual([]);
     expect(t.logs[0]?.severity).toBe("WARNING");
@@ -59,11 +59,11 @@ describe("Pushover notifier", () => {
 
   it("retries a server error or no answer once, after at least 5 seconds, then gives up quietly", async () => {
     const t = setup([500, new TypeError("fetch failed")]);
-    await expect(t.notifier.notify({ title: "Sifter", message: "x" })).resolves.toBeUndefined();
+    await expect(t.notifier.notify({ title: "Sifter", message: "x" })).resolves.toBe(false);
     expect(t.calls).toHaveLength(2);
     expect(t.waits).toEqual([5000]);
     const ok = setup([503, 200]);
-    await ok.notifier.notify({ title: "Sifter", message: "x" });
+    await expect(ok.notifier.notify({ title: "Sifter", message: "x" })).resolves.toBe(true);
     expect(ok.calls).toHaveLength(2);
     expect(ok.logs).toEqual([]);
   });

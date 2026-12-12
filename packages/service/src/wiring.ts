@@ -75,15 +75,21 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
   function appFor(account: string) {
     const key = account.toLowerCase();
     let app = apps.get(key);
-    if (!app) apps.set(key, (app = createApp({ mail: mailFor(key), changes: deps.changes, rules: deps.rules, ...(deps.backups ? { backups: deps.backups } : {}), ...(deps.importPlans ? { importPlans: deps.importPlans } : {}), now })));
+    if (!app) {
+      const notifier = notifierOf(key, "rules");
+      apps.set(key, (app = createApp({ mail: mailFor(key), changes: deps.changes, rules: deps.rules, ...(deps.backups ? { backups: deps.backups } : {}), ...(deps.importPlans ? { importPlans: deps.importPlans } : {}), ...(notifier ? { notifier } : {}), now })));
+    }
     return app;
   }
   const notifiers = new Map<string, Notifier>();
-  /** The account's Pushover notifier, when it has keys and the use is turned on (codes by default, replies only when asked). */
-  function notifierOf(account: string, use: "codes" | "replies"): Notifier | undefined {
+  /**
+   * The account's Pushover notifier, when it has keys and the use is turned on: codes by default, replies only
+   * when asked, and rules always (a rule that notifies is the owner's own explicit ask, decision 68).
+   */
+  function notifierOf(account: string, use: "codes" | "replies" | "rules"): Notifier | undefined {
     const key = account.toLowerCase();
     const settings = config.accounts.find((a) => a.address === key)?.pushover;
-    if (!settings || !settings[use] || !deps.notifierFor) return undefined;
+    if (!settings || (use !== "rules" && !settings[use]) || !deps.notifierFor) return undefined;
     let notifier = notifiers.get(key);
     if (!notifier) notifiers.set(key, (notifier = deps.notifierFor({ userKey: settings.userKey, appToken: settings.appToken })));
     return notifier;
@@ -96,7 +102,7 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     // A notification is a courtesy: whatever a notifier does, it can't fail the email reply or the first-import offer.
     return {
       notify: (kind) =>
-        n.notify(pushForReply(key, kind)).catch((error: unknown) => log("WARNING", "A notification failed; dropped.", { account: key, error: error instanceof Error ? error.name : "error" })),
+        n.notify(pushForReply(key, kind)).then(() => undefined, (error: unknown) => log("WARNING", "A notification failed; dropped.", { account: key, error: error instanceof Error ? error.name : "error" })),
     };
   }
   function ctxFor(account: string): CallerContext {
