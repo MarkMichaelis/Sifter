@@ -100,6 +100,17 @@ export interface MailMessage {
    * separately, and mail clients may show or quote any of them.
    */
   texts?: string[];
+  /**
+   * The links in the message's own HTML body, when the body was asked for:
+   * each `<a href>` with its text, in order. The sender wrote every one.
+   */
+  links?: MailLink[];
+}
+
+/** One link in a message's HTML body: its address (entities decoded) and the text shown for it. */
+export interface MailLink {
+  url: string;
+  text: string;
 }
 
 export interface OutgoingMessage {

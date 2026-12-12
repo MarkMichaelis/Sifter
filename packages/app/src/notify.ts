@@ -1,4 +1,6 @@
+import { getDomain } from "tldts";
 import { domainOf, firstHeader, gmailSearchUrl, parseAddress, verifiedSenderDomain, type HeaderMap } from "@sifter/core";
+import type { MailLink } from "@sifter/gmail";
 
 /** One Pushover notification. */
 export interface RuleNote {
@@ -48,7 +50,7 @@ const MESSAGE_ID = /^[A-Za-z0-9._%+=$#-]+@[A-Za-z0-9._-]+$/;
  * from the message's body is ever pushed: an alert is a classic phishing
  * form, and the real message's own buttons are one tap away.
  */
-export function notificationFor(account: string, headers: HeaderMap, trashed: boolean): RuleNote {
+export function notificationFor(account: string, headers: HeaderMap, trashed: boolean, wanted?: { words: string; links: readonly MailLink[] }): RuleNote {
   const verified = verifiedSenderDomain(headers);
   const from = parseAddress(firstHeader(headers, "From"))?.address;
   const title = verified ? `Mail from ${verified}` : from ? `Mail from ${domainOf(from)} (not verified)` : "Mail from an unknown sender";
@@ -57,11 +59,53 @@ export function notificationFor(account: string, headers: HeaderMap, trashed: bo
   const id = firstHeader(headers, "Message-ID")?.trim().replace(/^<(.*)>$/, "$1");
   const byId = id && MESSAGE_ID.test(id) ? gmailSearchUrl(account, `rfc822msgid:${id} in:anywhere`) : undefined;
   const url = byId && byId.length <= MAX_URL ? byId : gmailSearchUrl(account, trashed ? "in:trash" : "in:inbox");
+  // The rule's named link, only from a verified sender and only to its own domain (decision 69).
+  const own = wanted && verified ? verifiedLink(verified, wanted.words, wanted.links) : undefined;
   return {
     title,
     message: [...subject].slice(0, MAX_SUBJECT).join(""),
-    ...(url ? { url, urlTitle: "Open this email in Gmail" } : {}),
+    ...(own ? { url: own.url, urlTitle: own.text } : url ? { url, urlTitle: "Open this email in Gmail" } : {}),
   };
+}
+
+/** Link text compared with the rule's words: folded, spacing collapsed, case ignored. */
+const fold = (text: string) => text.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase();
+
+/**
+ * The first link whose text is the rule's words, when it is safe to push: an
+ * https address with no user name or port, on the signing domain's own
+ * registrable domain, and every address inside its query (a redirect's
+ * continue= and the like) on that domain too, within Pushover's 512
+ * characters. A link a sender could aim elsewhere is never pushed.
+ */
+export function verifiedLink(signingDomain: string, words: string, links: readonly MailLink[]): MailLink | undefined {
+  // Private suffixes (github.io and the like) count, so one user's site can never vouch for another's.
+  const site = getDomain(signingDomain, { allowPrivateDomains: true });
+  if (!site) return undefined;
+  const want = fold(words);
+  for (const link of links) {
+    if (fold(link.text) !== want) continue;
+    if (link.url.length <= MAX_URL && safeOn(site, link.url, 0)) return { url: link.url, text: [...link.text.replace(/\s+/g, " ").trim()].slice(0, 100).join("") };
+  }
+  return undefined;
+}
+
+function safeOn(site: string, address: string, depth: number): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(address);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port) return false;
+  const host = parsed.hostname.toLowerCase();
+  if (host !== site && !host.endsWith(`.${site}`)) return false;
+  // A value that names any other place (a URL, or // in it) must be on the site too; nested only so deep.
+  for (const value of [...parsed.searchParams.values(), parsed.hash.slice(1)]) {
+    if (!/[a-z][a-z0-9+.-]*:|\/\/|%2f%2f|%3a/i.test(value)) continue;
+    if (depth >= 2 || !safeOn(site, value.startsWith("//") ? `https:${value}` : value, depth + 1)) return false;
+  }
+  return true;
 }
 
 /** The subject as pushed: hidden characters dropped, spacing folded, and every link replaced, since the sender wrote it. */

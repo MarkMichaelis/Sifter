@@ -135,7 +135,7 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
           ? (await sifterMatches(deps.mail, change.rule.criteria, { max: PROCESS_LIMIT, inboxOnly: true })).messages.map((m) => m.id)
           : (await deps.mail.search(change.rule.criteria, { max: PROCESS_LIMIT, inboxOnly: true })).ids;
       // Mail already in the inbox is never pushed (decision 68): a notification is for new mail only.
-      const { notify: _notify, ...existing } = change.rule.actions;
+      const { notify: _notify, notifyLink: _link, ...existing } = change.rule.actions;
       const acts = Object.values(existing).some((v) => v === true || (Array.isArray(v) && v.length > 0));
       if (ids.length && acts) await deps.mail.applyActions(ids, existing as Actions);
       processed = acts ? ids.length : 0;
