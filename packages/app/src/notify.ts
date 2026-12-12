@@ -19,12 +19,22 @@ const MAX_URL = 512;
 /** Read no more of a subject than this, so the clean-up below stays cheap on a huge header. */
 const MAX_SUBJECT_READ = 2048;
 /**
- * Anything a phone could open as a link: a scheme (https://, mailto:, tel:, sms:), www., a host name with a
- * path, or a bare domain (a dotted name ending in a top-level label of letters or xn--), with any port, path,
- * query or fragment. Each part is bounded by a literal, so matching stays linear for each start.
+ * Anything a phone could open as a link: a scheme (https://, mailto:, tel:, sms:), www., a bare IPv4 address,
+ * a bare domain (a dotted name ending in a top-level label of letters or xn--), or a host with a path; each
+ * with any port, path, query or fragment. Each alternative starts only where a run of letters and digits
+ * starts, so a long run is scanned once, not once per letter.
  */
-const LINK =
-  /[\p{L}][\p{L}\p{N}+.-]*:\/\/\S*|\b(?:mailto|tel|sms|callto|facetime|skype):\S*|\bwww\.\S*|[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.(?:\p{L}{2,}|xn--[\p{L}\p{N}-]+)(?::\d+)?(?:[/?#]\S*)?(?![\p{L}\p{N}])|[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+\/\S*/giu;
+const LINK = new RegExp(
+  [
+    String.raw`(?<![\p{L}\p{N}+.-])\p{L}[\p{L}\p{N}+.-]*:\/\/\S*`,
+    String.raw`(?<![\p{L}\p{N}])(?:mailto|tel|sms|callto|facetime|skype):\S*`,
+    String.raw`(?<![\p{L}\p{N}.])www\.\S*`,
+    String.raw`(?<![\p{L}\p{N}.])\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:[/?#]\S*)?(?![\p{L}\p{N}])`,
+    String.raw`(?<![\p{L}\p{N}-])[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.(?:xn--[\p{L}\p{N}-]+|\p{L}{2,})(?::\d+)?(?:[/?#]\S*)?(?![\p{L}\p{N}])`,
+    String.raw`(?<![\p{L}\p{N}-])[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+\/\S*`,
+  ].join("|"),
+  "giu",
+);
 /** Invisible and control characters, such as a right-to-left override that would reverse what the push shows. */
 const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 /** A Message-ID Sifter will search for: a plain id@domain, with nothing Gmail search might read as syntax. */
@@ -57,6 +67,8 @@ export function notificationFor(account: string, headers: HeaderMap, trashed: bo
 /** The subject as pushed: hidden characters dropped, spacing folded, and every link replaced, since the sender wrote it. */
 function cleanSubject(raw: string): string {
   // Folded to compatibility forms first, so a full-width "ｗｗｗ" or an ideographic full stop can't hide a link.
-  const read = [...raw].slice(0, MAX_SUBJECT_READ).join("").normalize("NFKC").replace(/[\u3002\uff61]/g, ".");
+  // Capped again after folding, since one character can fold into several.
+  const cap = (text: string) => [...text].slice(0, MAX_SUBJECT_READ).join("");
+  const read = cap(cap(raw).normalize("NFKC")).replace(/[\u3002\uff61]/g, ".");
   return read.replace(HIDDEN, "").replace(/\s+/g, " ").replace(LINK, "[link removed]").trim();
 }
