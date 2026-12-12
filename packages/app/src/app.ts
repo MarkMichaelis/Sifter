@@ -189,7 +189,7 @@ export function createApp(deps: AppDependencies) {
         // mail whose link can be pushed. A failed read pushes the Gmail link: the alert matters more than its button.
         const words = matching.flatMap((r) => (r.actions.notify && r.actions.notifyLink ? [r.actions.notifyLink] : []));
         const links = words.length && verifiedSenderDomain(headers) ? ((await getIfExists(deps.mail, messageId, [], true).catch(() => undefined))?.links ?? []) : [];
-        const note = notificationFor(ctx.account, headers, matching.some((r) => r.actions.trash), words.length ? { words, links } : undefined);
+        const note = notificationFor(ctx.account, headers, matching.some((r) => r.actions.trash), words.length ? { words, links } : undefined, ctx.ownerAddresses);
         const sent = deps.notifier ? await deps.notifier.notify(note).catch(() => false) : false;
         if (!sent) return matching.map((r) => r.id);
       }

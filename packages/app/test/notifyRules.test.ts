@@ -181,10 +181,25 @@ describe("notificationFor", () => {
     expect(notificationFor("user@example.com", headers({ From: "a@b.example", Subject: "s", "Message-ID": `<${"+".repeat(200)}@b.example>` }), false).url).toBe("https://mail.google.com/mail/?authuser=user%40example.com#search/in%3Ainbox");
   });
 
-  it("names the recipient: the first plain To address, else the topmost Delivered-To", () => {
-    expect(notificationFor("user@example.com", headers({ From: "a@b.example", To: "Other Me <Other.Me@example.org>, x@y.example", "Delivered-To": "user@example.com", Subject: "Security alert" }), true).message).toBe("Security alert\nTo: other.me@example.org");
-    expect(notificationFor("user@example.com", headers({ From: "a@b.example", To: "undisclosed-recipients:;", "Delivered-To": "user@example.com", Subject: "s" }), true).message).toBe("s\nTo: user@example.com");
-    expect(notificationFor("user@example.com", headers({ From: "a@b.example", To: "bad\u202e@evil.example", Subject: "s" }), true).message).toBe("s");
+  it("names the recipient: a To address from a verified sender or one of yours, else Gmail's own Delivered-To", () => {
+    const signed = "mx.google.com; dkim=pass header.i=@b.example";
+    const note = (h: Record<string, string>, owners: string[] = []) => notificationFor("user@example.com", headers({ From: "a@b.example", Subject: "Security alert", ...h }), true, undefined, owners).message;
+    expect(note({ To: "Other Me <Other.Me@example.org>, x@y.example", "Authentication-Results": signed })).toBe("Security alert\nTo: other.me@example.org");
+    // Unverified mail names only one of your own addresses, never a sender-chosen one.
+    expect(note({ To: "www.paypal.com@evil.example", "Delivered-To": "user@example.com" })).toBe("Security alert\nTo: user@example.com");
+    expect(note({ To: "x@y.example, Me <ME@example.org>", "Delivered-To": "user@example.com" }, ["me@example.org"])).toBe("Security alert\nTo: me@example.org");
+    expect(note({ To: "undisclosed-recipients:;", "Delivered-To": "user@example.com" })).toBe("Security alert\nTo: user@example.com");
+    expect(note({ To: "a!b@x.example", "Authentication-Results": signed })).toBe("Security alert");
+    expect(note({ "Delivered-To": "<user@example.com>" })).toBe("Security alert");
+  });
+
+  it("keeps the recipient line and the subject within Pushover's 1,024 characters", () => {
+    const signed = "mx.google.com; dkim=pass header.i=@b.example";
+    const long = `a@${"a.".repeat(1500)}com`;
+    const message = notificationFor("user@example.com", headers({ From: "a@b.example", To: long, "Delivered-To": "user@example.com", Subject: "s".repeat(2000), "Authentication-Results": signed }), true).message;
+    expect([...message].length).toBeLessThanOrEqual(1024);
+    expect(message.endsWith("\nTo: user@example.com")).toBe(true);
+    expect(message.startsWith("sss")).toBe(true);
   });
 
   it("falls back to Trash or the inbox when the Message-ID can't be searched", () => {

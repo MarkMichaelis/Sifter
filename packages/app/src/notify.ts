@@ -1,5 +1,5 @@
 import { getDomain } from "tldts";
-import { domainOf, firstHeader, gmailSearchUrl, parseAddress, parseAddressList, verifiedSenderDomain, type HeaderMap } from "@sifter/core";
+import { canonicalAddress, domainOf, firstHeader, gmailSearchUrl, parseAddress, parseAddressList, verifiedSenderDomain, type HeaderMap } from "@sifter/core";
 import type { MailLink } from "@sifter/gmail";
 
 /** One Pushover notification. */
@@ -15,8 +15,8 @@ export interface RuleNotifier {
   notify(note: RuleNote): Promise<boolean>;
 }
 
-/** Pushover's longest message, and its longest link. */
-const MAX_SUBJECT = 1024;
+/** Pushover's longest message (subject and recipient line together), and its longest link. */
+const MAX_MESSAGE = 1024;
 const MAX_URL = 512;
 /** Read no more of a subject than this, so the clean-up below stays cheap on a huge header. */
 const MAX_SUBJECT_READ = 2048;
@@ -50,7 +50,13 @@ const MESSAGE_ID = /^[A-Za-z0-9._%+=$#-]+@[A-Za-z0-9._-]+$/;
  * from the message's body is pushed instead only when the rule names it and
  * it passes verifiedLink (decision 69): an alert is a classic phishing form.
  */
-export function notificationFor(account: string, headers: HeaderMap, trashed: boolean, wanted?: { words: readonly string[]; links: readonly MailLink[] }): RuleNote {
+export function notificationFor(
+  account: string,
+  headers: HeaderMap,
+  trashed: boolean,
+  wanted?: { words: readonly string[]; links: readonly MailLink[] },
+  owners: readonly string[] = [],
+): RuleNote {
   const verified = verifiedSenderDomain(headers);
   const from = parseAddress(firstHeader(headers, "From"))?.address;
   const title = verified ? `Mail from ${verified}` : from ? `Mail from ${domainOf(from)} (not verified)` : "Mail from an unknown sender";
@@ -62,11 +68,11 @@ export function notificationFor(account: string, headers: HeaderMap, trashed: bo
   // The rule's named link, only from a verified sender and only to its own domain (decision 69).
   const own = wanted && verified ? verifiedLink(verified, wanted.words, wanted.links) : undefined;
   // Who it was sent to, so mail for each of the owner's accounts can be told apart (decision 70).
-  const to = recipientOf(headers);
+  const to = recipientOf(headers, !!verified, owners);
   const toLine = to ? `\nTo: ${to}` : "";
   return {
     title,
-    message: [...subject].slice(0, MAX_SUBJECT - toLine.length).join("") + toLine,
+    message: [...subject].slice(0, Math.max(0, MAX_MESSAGE - toLine.length)).join("") + toLine,
     ...(own ? { url: own.url, urlTitle: own.text } : url ? { url, urlTitle: "Open this email in Gmail" } : {}),
   };
 }
@@ -74,12 +80,18 @@ export function notificationFor(account: string, headers: HeaderMap, trashed: bo
 /** A plain address: nothing in it can hide text or change how the push reads. */
 const PLAIN_ADDRESS = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 
-/** The first plain address in To, else the topmost Delivered-To (the one Gmail adds), or undefined. */
-function recipientOf(headers: HeaderMap): string | undefined {
-  const to = parseAddressList(firstHeader(headers, "To")).find((a) => PLAIN_ADDRESS.test(a.address))?.address;
+/**
+ * Who the email was sent to: the first plain To address that a DKIM-verified
+ * sender wrote or that is one of the owner's own addresses, else the topmost
+ * Delivered-To, which Gmail writes. An unverified sender never chooses the text.
+ */
+function recipientOf(headers: HeaderMap, verified: boolean, owners: readonly string[]): string | undefined {
+  const own = new Set(owners.map(canonicalAddress));
+  const plain = (a: string) => a.length <= 254 && PLAIN_ADDRESS.test(a);
+  const to = parseAddressList(firstHeader(headers, "To")).find((a) => plain(a.address) && (verified || own.has(canonicalAddress(a.address))))?.address;
   if (to) return to;
-  const delivered = firstHeader(headers, "Delivered-To")?.trim();
-  return delivered && PLAIN_ADDRESS.test(delivered) && delivered.length <= 254 ? delivered : undefined;
+  const delivered = firstHeader(headers, "Delivered-To")?.trim().toLowerCase();
+  return delivered && plain(delivered) ? delivered : undefined;
 }
 
 /** Link text compared with the rule's words: folded, spacing collapsed, case ignored. */
