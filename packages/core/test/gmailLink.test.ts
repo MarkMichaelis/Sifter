@@ -18,7 +18,11 @@ describe("gmailSearchLink", () => {
     expect(decodeURIComponent(link!.url.split("#search/")[1]!)).toBe(link!.query);
   });
 
-  it("refuses an account that isn't a plain address, so it can't change the link's path", () => {
+  it("percent-encodes the account in authuser, so a + in it isn't read as a space", () => {
+    expect((gmailSearchLink("user+x@example.com", { from: ["a@b.example"] }) as { url: string }).url).toMatch(/^https:\/\/mail\.google\.com\/mail\/\?authuser=user%2Bx%40example\.com#search\//);
+  });
+
+  it("refuses an account that isn't a plain address, so it can't change the link", () => {
     for (const account of ["user@example.com/../x", "user@example.com#x", "not an address", "us%2Fer@example.com"]) {
       expect(gmailSearchLink(account, { from: ["a@b.example"] })).toEqual({ missing: "account" });
     }

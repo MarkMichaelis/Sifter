@@ -30,7 +30,7 @@ function setup(answers: Array<number | Error>) {
 describe("Pushover notifier", () => {
   it("posts the title, message and link to Pushover's messages API with the account's keys", async () => {
     const t = setup([200]);
-    await expect(t.notifier.notify({ title: "Sifter", message: "Preview ready.", url: "https://mail.google.com/mail/u/user@example.com/#inbox", urlTitle: "Open Gmail" })).resolves.toBe(true);
+    await expect(t.notifier.notify({ title: "Sifter", message: "Preview ready.", url: "https://mail.google.com/mail/?authuser=user%40example.com#inbox", urlTitle: "Open Gmail" })).resolves.toBe(true);
     expect(t.calls).toHaveLength(1);
     expect(t.calls[0]!.url).toBe(PUSHOVER_URL);
     expect(Object.fromEntries(t.calls[0]!.body)).toEqual({
@@ -38,7 +38,7 @@ describe("Pushover notifier", () => {
       user: KEYS.userKey,
       title: "Sifter",
       message: "Preview ready.",
-      url: "https://mail.google.com/mail/u/user@example.com/#inbox",
+      url: "https://mail.google.com/mail/?authuser=user%40example.com#inbox",
       url_title: "Open Gmail",
     });
   });
