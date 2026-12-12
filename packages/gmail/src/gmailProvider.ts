@@ -2,6 +2,7 @@ import { Actions, Criteria, toGmailFilterAction, toGmailFilterCriteria, toGmailS
 import type { TokenSource } from "./delegatedTokens.js";
 import {
   HistoryExpiredError,
+  type MailLink,
   type MailMessage,
   type MailProvider,
   type MessageHeader,
@@ -150,7 +151,7 @@ export class GmailProvider implements MailProvider {
     const parsed = Actions.parse(actions);
     // Trash goes through the trash call, which Gmail treats as the user's own move to Trash.
     // A notification is Sifter's own action, never a Gmail change.
-    const { trash, notify: _notify, ...rest } = parsed;
+    const { trash, notify: _notify, notifyLink: _link, ...rest } = parsed;
     const hasOther = Object.values(rest).some((v) => v !== undefined && v !== false);
     if (hasOther) {
       const labelIds = await this.labelIdsFor(rest.addLabels ?? []);
@@ -451,8 +452,70 @@ function toMailMessage(message: GmailMessage, withBody: boolean): MailMessage {
         htmlToText(decode(part), { everyTagBreaks: true }),
       ]),
     ];
+    const html = findPart(message.payload, "text/html");
+    result.links = html ? linksIn(decode(html)) : [];
   }
   return result;
+}
+
+/** Read no more of an HTML body than this, and keep no more links, so a huge email can't slow Sifter. */
+const MAX_LINK_HTML = 500_000;
+const MAX_LINKS = 200;
+const MAX_TAG = 4000;
+/** One attribute of a tag: a name, then a quoted or bare value. */
+const ATTRIBUTE = /([^\s"'>\/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
+
+/**
+ * The links in an HTML body: each `<a>` tag's href (entities decoded) and the
+ * text between it and the next `</a>` (as text). It scans forward once, tag by
+ * tag, so its time grows with the body's length only.
+ */
+export function linksIn(html: string): MailLink[] {
+  const body = html.slice(0, MAX_LINK_HTML).replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+  const lower = body.toLowerCase();
+  const links: MailLink[] = [];
+  let at = 0;
+  while (links.length < MAX_LINKS) {
+    const start = lower.indexOf("<a", at);
+    if (start < 0) break;
+    at = start + 2;
+    // "<a" must be the whole tag name: "<abbr>" and "<area>" aren't links.
+    if (!/[\s>\/]/.test(lower[start + 2] ?? "")) continue;
+    const end = tagEnd(body, start);
+    if (end < 0) break;
+    const tag = body.slice(start + 2, end);
+    // A real link tag is short; a huge one is skipped rather than parsed.
+    if (tag.length > MAX_TAG) {
+      at = end + 1;
+      continue;
+    }
+    let href: string | undefined;
+    for (const m of tag.matchAll(ATTRIBUTE)) {
+      if (m[1]!.toLowerCase() === "href") {
+        href = m[2] ?? m[3] ?? m[4];
+        break;
+      }
+    }
+    const close = lower.indexOf("</a", end);
+    const inner = body.slice(end + 1, close < 0 ? body.length : close);
+    at = close < 0 ? body.length : close;
+    if (href === undefined) continue;
+    links.push({ url: htmlToText(href).trim(), text: htmlToText(inner).replace(/\s+/g, " ").trim() });
+  }
+  return links;
+}
+
+/** Where the tag that starts at `start` ends (its ">"), skipping quoted values; -1 when it never does. */
+function tagEnd(html: string, start: number): number {
+  let quote = "";
+  for (let i = start; i < html.length; i++) {
+    const c = html[i]!;
+    if (quote) {
+      if (c === quote) quote = "";
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === ">") return i;
+  }
+  return -1;
 }
 
 /** The first text/plain part, or the first text/html part converted to text. */

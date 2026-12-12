@@ -169,7 +169,7 @@ export function createApp(deps: AppDependencies) {
       const notifies = matching.some((r) => r.actions.notify);
       const failures: unknown[] = [];
       for (const rule of matching) {
-        const { skipInbox: _skip, trash: _trash, notify: _notify, ...rest } = rule.actions;
+        const { skipInbox: _skip, trash: _trash, notify: _notify, notifyLink: _link, ...rest } = rule.actions;
         if (notifies) delete rest.markRead;
         if (!Object.values(rest).some((v) => v === true || (Array.isArray(v) && v.length > 0))) continue;
         try {
@@ -185,7 +185,10 @@ export function createApp(deps: AppDependencies) {
       // inbox, so an alert is never trashed unseen (decision 68).
       if (notifies) {
         // A notifier that throws counts as not sent.
-        const note = notificationFor(ctx.account, headers, matching.some((r) => r.actions.trash));
+        // A rule that names a link in the email has the body's links read, once, for the push.
+        const words = matching.find((r) => r.actions.notify && r.actions.notifyLink)?.actions.notifyLink;
+        const links = words ? ((await getIfExists(deps.mail, messageId, [], true))?.links ?? []) : [];
+        const note = notificationFor(ctx.account, headers, matching.some((r) => r.actions.trash), words ? { words, links } : undefined);
         const sent = deps.notifier ? await deps.notifier.notify(note).catch(() => false) : false;
         if (!sent) return matching.map((r) => r.id);
       }

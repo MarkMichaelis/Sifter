@@ -138,6 +138,11 @@ export const Actions = z
     trash: z.boolean().optional(),
     /** Send the owner a Pushover notification for each matching new message; Sifter does this itself (decision 68). */
     notify: z.boolean().optional(),
+    /**
+     * With notify: the words on a link in the email to push in place of the Gmail link, such as
+     * "Check activity"; pushed only from a DKIM-verified sender, to its own domain (decision 69).
+     */
+    notifyLink: z.string().trim().min(1).max(80).optional(),
   })
   .strict()
   .refine((a) => Object.values(a).some((v) => v !== undefined && v !== false), {

@@ -138,7 +138,7 @@ export const INTERPRETATION_JSON_SCHEMA = {
           additionalProperties: false,
           // Claude's structured output allows at most 24 optional properties in
           // a schema, so the yes/no actions are required (false when unused).
-          required: ["skipInbox", "markRead", "star", "neverSpam", "markNotImportant", "trash", "notify"],
+          required: ["skipInbox", "markRead", "star", "neverSpam", "markNotImportant", "trash", "notify", "notifyLink"],
           properties: {
             addLabels: tokenList,
             skipInbox: { type: "boolean" },
@@ -148,6 +148,7 @@ export const INTERPRETATION_JSON_SCHEMA = {
             markNotImportant: { type: "boolean" },
             trash: { type: "boolean" },
             notify: { type: "boolean", description: "Send the person a Pushover notification for each matching new message." },
+            notifyLink: { type: "string", description: 'With notify: the words on a link in the email to put in the notification, such as "Check activity"; "" for none.' },
           },
         },
       },

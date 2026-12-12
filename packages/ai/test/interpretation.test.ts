@@ -112,7 +112,7 @@ describe("INTERPRETATION_JSON_SCHEMA", () => {
   it("offers the model only the actions core allows", () => {
     const actions = (INTERPRETATION_JSON_SCHEMA as any).properties.rule.properties.actions;
     expect(Object.keys(actions.properties).sort()).toEqual(
-      ["addLabels", "markNotImportant", "markRead", "neverSpam", "notify", "skipInbox", "star", "trash"].sort(),
+      ["addLabels", "markNotImportant", "markRead", "neverSpam", "notify", "notifyLink", "skipInbox", "star", "trash"].sort(),
     );
     expect(actions.additionalProperties).toBe(false);
   });

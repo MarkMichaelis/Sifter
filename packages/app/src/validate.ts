@@ -246,6 +246,10 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
       );
     }
   }
+  if (rule.actions.notifyLink !== undefined) {
+    if (!rule.actions.notify) throw new PlanError("A link to include in the notification needs the rule to send a notification.");
+    if (/[\p{Cc}\p{Cf}]/u.test(rule.actions.notifyLink)) throw new PlanError("The link's words must be on one line, without control or invisible characters.");
+  }
   if (sifter) {
     // Sifter acts only on inbox mail, so it can never rescue a message from spam.
     if (rule.actions.neverSpam) throw new PlanError(`${kind} is checked by Sifter on inbox mail, so it can't keep mail out of spam.`);

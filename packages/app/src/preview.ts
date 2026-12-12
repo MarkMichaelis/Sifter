@@ -91,9 +91,9 @@ export async function buildPreview(mail: MailProvider, ctx: CallerContext, crite
 }
 
 /** The message, or undefined when it no longer exists. */
-export async function getIfExists(mail: MailProvider, id: string, headers: string[]): Promise<MailMessage | undefined> {
+export async function getIfExists(mail: MailProvider, id: string, headers: string[], body = false): Promise<MailMessage | undefined> {
   try {
-    return await mail.getMessage(id, { headers });
+    return await mail.getMessage(id, body ? { headers, body: true } : { headers });
   } catch (error) {
     if (error instanceof GmailApiError && error.status === 404) return undefined;
     throw error;
