@@ -90,6 +90,19 @@ describe("rules that send a Pushover notification", () => {
     expect((await t.mail.getMessage(other)).labelIds).toContain("INBOX");
   });
 
+  it("mark the message read only once the push went out, so an unpushed alert stays unread", async () => {
+    for (const answer of [false, true]) {
+      const t = setup(answer);
+      await t.app.planRule(ctx, { ...rule, actions: { notify: true, markRead: true, addLabels: ["Alerts"] } }, { changeId: "c1", processInbox: false });
+      await t.app.apply(ctx, "c1", 1);
+      const id = t.alert("Security alert");
+      await t.app.enforceRules(ctx, id);
+      const labels = (await t.mail.getMessage(id)).labelIds;
+      expect(labels.includes("UNREAD")).toBe(!answer);
+      expect(labels).toContain("INBOX");
+    }
+  });
+
   it("never push mail already in the inbox when applied to it, but still act on it", async () => {
     const t = setup();
     const old = t.alert("Security alert");
@@ -129,6 +142,18 @@ describe("notificationFor", () => {
     expect(note.title).toBe("Mail from phish.example (not verified)");
     expect(note.message).toBe("Security alert click");
     expect(note.url).toMatch(/^https:\/\/mail\.google\.com\/mail\/u\/user@example\.com\/#search\/rfc822msgid%3Am1%40phish\.example%20in%3Aanywhere$/);
+  });
+
+  it("never pushes a link, or a hidden direction change, written in the subject", () => {
+    const note = notificationFor("user@example.com", headers({ From: "x@phish.example", Subject: "Security alert: verify at https://evil.example/login or www.evil.example now\u202e\u200b", "Message-ID": "<m1@phish.example>" }), true);
+    expect(note.message).toBe("Security alert: verify at [link removed] or [link removed] now");
+    const bare = notificationFor("user@example.com", headers({ From: "x@phish.example", Subject: "Sign in at evil.example/reset today", "Message-ID": "<m1@phish.example>" }), true);
+    expect(bare.message).toBe("Sign in at [link removed] today");
+  });
+
+  it("falls back when the Message-ID isn't a plain msg-id or its link would be too long for Pushover", () => {
+    expect(notificationFor("user@example.com", headers({ From: "a@b.example", Subject: "s", "Message-ID": "<(x)@b.example>" }), true).url).toBe("https://mail.google.com/mail/u/user@example.com/#search/in%3Atrash");
+    expect(notificationFor("user@example.com", headers({ From: "a@b.example", Subject: "s", "Message-ID": `<${"+".repeat(200)}@b.example>` }), false).url).toBe("https://mail.google.com/mail/u/user@example.com/#search/in%3Ainbox");
   });
 
   it("falls back to Trash or the inbox when the Message-ID can't be searched", () => {

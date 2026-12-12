@@ -42,6 +42,13 @@ describe("matching subject words from the Subject header", () => {
   it("matches nothing for words it can't read as plain words", () => {
     expect(matchesHeaders({ ...rule, subjectWords: '"security alert"' }, withSubject("security alert"))).toBe(false);
     expect(matchesHeaders({ ...rule, subjectWords: "security OR alert" }, withSubject("security OR alert"))).toBe(false);
+    expect(matchesHeaders({ ...rule, subjectWords: "security-OR-alert" }, withSubject("security OR alert"))).toBe(false);
+    expect(matchesHeaders({ ...rule, subjectWords: "security AND alert" }, withSubject("security AND alert"))).toBe(false);
+  });
+
+  it("compares in one Unicode form, and doesn't match a word that a combining mark continues", () => {
+    expect(matchesHeaders({ ...rule, subjectWords: "caf\u00e9" }, withSubject("Caf\u0065\u0301 alert"))).toBe(true);
+    expect(matchesHeaders({ ...rule, subjectWords: "cafe" }, withSubject("cafe\u0301 alert"))).toBe(false);
   });
 });
 

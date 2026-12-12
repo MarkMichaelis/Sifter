@@ -7,9 +7,18 @@ import type { Actions, Criteria, Enforcement } from "./rules.js";
  */
 export const SIFTER_CRITERIA: ReadonlySet<keyof Criteria> = new Set<keyof Criteria>(["from", "to", "cc", "deliveredTo", "listId", "header", "subjectWords"]);
 
-/** Subject words Sifter can check from the Subject header: plain words only, no Gmail operators, quotes or OR. */
+/** A plain word: letters and digits, each with any combining marks (a mark is never first, so this stays linear). */
+const PLAIN_WORDS = /^(?:[\p{L}\p{N}'’]\p{M}*)+(?:[ -](?:[\p{L}\p{N}'’]\p{M}*)+)*$/u;
+
+/** The subject words, in one Unicode form and case, one per entry. */
+function subjectWordList(words: string): string[] {
+  return words.normalize("NFC").trim().toLowerCase().split(/[ -]+/);
+}
+
+/** Subject words Sifter can check from the Subject header: plain words only, no Gmail operators, quotes, OR or AND. */
 export function plainSubjectWords(words: string): boolean {
-  return /^[\p{L}\p{N}'’]+(?:[ -][\p{L}\p{N}'’]+)*$/u.test(words.trim()) && !/(^|\s)OR(\s|$)/.test(words);
+  const trimmed = words.normalize("NFC").trim();
+  return PLAIN_WORDS.test(trimmed) && !trimmed.split(/[ -]+/).some((w) => w === "OR" || w === "AND");
 }
 
 /**
@@ -49,9 +58,11 @@ export function matchesHeaders(criteria: Criteria, headers: HeaderMap): boolean 
   if (criteria.subjectWords !== undefined) {
     // Every word, as a whole word, in any case, as Gmail's subject: search reads plain words.
     if (!plainSubjectWords(criteria.subjectWords)) return false;
-    const subject = (firstHeader(headers, "Subject") ?? "").toLowerCase();
-    const words = criteria.subjectWords.toLowerCase().split(/[ -]+/);
-    const isWord = (w: string) => new RegExp(`(?<![\\p{L}\\p{N}])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "u").test(subject);
+    // The Gmail API gives header values decoded (no RFC 2047 encoded-words); an undecoded one would simply not match.
+    const subject = (firstHeader(headers, "Subject") ?? "").normalize("NFC").toLowerCase();
+    const words = subjectWordList(criteria.subjectWords);
+    // A combining mark continues a word, so "cafe" doesn't match "café" written with a separate accent.
+    const isWord = (w: string) => new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}\\p{M}])`, "u").test(subject);
     if (!words.every(isWord)) return false;
   }
   if (criteria.header) {
