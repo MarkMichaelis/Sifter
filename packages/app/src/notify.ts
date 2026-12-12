@@ -1,5 +1,5 @@
 import { getDomain } from "tldts";
-import { domainOf, firstHeader, gmailSearchUrl, parseAddress, verifiedSenderDomain, type HeaderMap } from "@sifter/core";
+import { domainOf, firstHeader, gmailSearchUrl, parseAddress, parseAddressList, verifiedSenderDomain, type HeaderMap } from "@sifter/core";
 import type { MailLink } from "@sifter/gmail";
 
 /** One Pushover notification. */
@@ -61,11 +61,25 @@ export function notificationFor(account: string, headers: HeaderMap, trashed: bo
   const url = byId && byId.length <= MAX_URL ? byId : gmailSearchUrl(account, trashed ? "in:trash" : "in:inbox");
   // The rule's named link, only from a verified sender and only to its own domain (decision 69).
   const own = wanted && verified ? verifiedLink(verified, wanted.words, wanted.links) : undefined;
+  // Who it was sent to, so mail for each of the owner's accounts can be told apart (decision 70).
+  const to = recipientOf(headers);
+  const toLine = to ? `\nTo: ${to}` : "";
   return {
     title,
-    message: [...subject].slice(0, MAX_SUBJECT).join(""),
+    message: [...subject].slice(0, MAX_SUBJECT - toLine.length).join("") + toLine,
     ...(own ? { url: own.url, urlTitle: own.text } : url ? { url, urlTitle: "Open this email in Gmail" } : {}),
   };
+}
+
+/** A plain address: nothing in it can hide text or change how the push reads. */
+const PLAIN_ADDRESS = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+
+/** The first plain address in To, else the topmost Delivered-To (the one Gmail adds), or undefined. */
+function recipientOf(headers: HeaderMap): string | undefined {
+  const to = parseAddressList(firstHeader(headers, "To")).find((a) => PLAIN_ADDRESS.test(a.address))?.address;
+  if (to) return to;
+  const delivered = firstHeader(headers, "Delivered-To")?.trim();
+  return delivered && PLAIN_ADDRESS.test(delivered) && delivered.length <= 254 ? delivered : undefined;
 }
 
 /** Link text compared with the rule's words: folded, spacing collapsed, case ignored. */

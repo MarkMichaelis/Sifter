@@ -55,7 +55,7 @@ describe("rules that send a Pushover notification", () => {
     expect(await t.app.enforceRules(ctx, id)).toEqual(["c1"]);
     expect(t.notes).toHaveLength(1);
     expect(t.notes[0]!.title).toBe("Mail from accounts.provider.example");
-    expect(t.notes[0]!.message).toBe("Security alert");
+    expect(t.notes[0]!.message).toBe("Security alert\nTo: user@example.com");
     expect(t.notes[0]!.url).toBe("https://mail.google.com/mail/?authuser=user%40example.com#search/rfc822msgid%3Aalert-1%40accounts.provider.example%20in%3Aanywhere");
     const after = await t.mail.getMessage(id);
     expect(after.labelIds).toContain("TRASH");
@@ -179,6 +179,12 @@ describe("notificationFor", () => {
   it("falls back when the Message-ID isn't a plain msg-id or its link would be too long for Pushover", () => {
     expect(notificationFor("user@example.com", headers({ From: "a@b.example", Subject: "s", "Message-ID": "<(x)@b.example>" }), true).url).toBe("https://mail.google.com/mail/?authuser=user%40example.com#search/in%3Atrash");
     expect(notificationFor("user@example.com", headers({ From: "a@b.example", Subject: "s", "Message-ID": `<${"+".repeat(200)}@b.example>` }), false).url).toBe("https://mail.google.com/mail/?authuser=user%40example.com#search/in%3Ainbox");
+  });
+
+  it("names the recipient: the first plain To address, else the topmost Delivered-To", () => {
+    expect(notificationFor("user@example.com", headers({ From: "a@b.example", To: "Other Me <Other.Me@example.org>, x@y.example", "Delivered-To": "user@example.com", Subject: "Security alert" }), true).message).toBe("Security alert\nTo: other.me@example.org");
+    expect(notificationFor("user@example.com", headers({ From: "a@b.example", To: "undisclosed-recipients:;", "Delivered-To": "user@example.com", Subject: "s" }), true).message).toBe("s\nTo: user@example.com");
+    expect(notificationFor("user@example.com", headers({ From: "a@b.example", To: "bad\u202e@evil.example", Subject: "s" }), true).message).toBe("s");
   });
 
   it("falls back to Trash or the inbox when the Message-ID can't be searched", () => {
