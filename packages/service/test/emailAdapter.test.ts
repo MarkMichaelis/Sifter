@@ -974,8 +974,9 @@ describe("respondToCommand", () => {
     const first = t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");
     const preview = await t.messageIdOf(sentIdOf(await t.run(first)));
     expect((await t.run(t.command("yes", { inReplyTo: preview }))).kind).toBe("applied");
-    expect((await t.run(t.command("ok", { inReplyTo: preview }))).kind).toBe("applied");
+    expect((await t.run(t.command("ok\n\nThanks,\nAlex", { inReplyTo: preview }))).kind).toBe("applied");
     expect(t.applied).toHaveLength(1);
+    expect(t.requests).toHaveLength(1);
   });
 
   it("asks for the command again when yes answers a change that has expired", async () => {

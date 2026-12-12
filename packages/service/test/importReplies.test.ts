@@ -99,7 +99,7 @@ describe("answering the consolidation plan email", () => {
   it("undoes an applied import on \"undo\" in reply to Sifter's confirmation of it", async () => {
     const t = await setup();
     const { reply } = await t.answer("yes");
-    const { outcome, sent } = await t.answer("undo", reply);
+    const { outcome, sent } = await t.answer("undo\n\nThanks,\nAlex", reply);
     expect(outcome.kind).toBe("undone");
     expect((await t.plans.get(ACCOUNT, FIRST_IMPORT_ID))?.status).toBe("undone");
     expect((await t.rules.getRule(ACCOUNT, `import-${t.dup}`))?.filterIds).toHaveLength(1);
