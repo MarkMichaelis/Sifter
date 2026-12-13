@@ -168,5 +168,5 @@ npm ci && npm run typecheck
 node scripts/live-checks.ts <your-project-id> <your-mailbox>
 ```
 
-It runs about 30 sample commands (example senders only) on your configured Gemini model and on Claude, both on Vertex AI, then makes two temporary filters, sends two messages from the mailbox to itself (one carrying a test header) and checks which filter labelled which. It deletes the filters and labels, moves the two messages to Trash, and prints one report with no mail content. The AI runs with a minimal context instead of your deployed one, so the report holds no personal details. A Claude model that your project hasn't enabled in Vertex AI's Model Garden shows up as errors in the report; nothing else fails.
+It runs about 30 sample commands (example senders only) on your configured AI model and on two Claude models, all on Vertex AI, then makes two temporary filters, sends two messages from the mailbox to itself (one carrying a test header) and checks which filter labelled which. It deletes the filters and labels, moves the two messages to Trash, and prints one report with no mail content, your mailbox or your project ID. The AI runs with a minimal context instead of your deployed one, so the report holds no personal details. A Claude model that your project hasn't enabled in Vertex AI's Model Garden shows up as errors in the report; nothing else fails.
 

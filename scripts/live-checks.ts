@@ -32,6 +32,8 @@ const CLAUDE_LOCATION = "global";
 const POLL_MS = 5_000;
 /** Polls to wait for the header filter after the control filter has labelled the message. */
 const POLLS_AFTER_CONTROL = 3;
+/** Searches tried before calling the search result inconclusive. */
+const SEARCH_ATTEMPTS = 6;
 
 // --- 1. AI comparison -------------------------------------------------------
 
@@ -169,6 +171,8 @@ export interface HeaderCheckResult {
   headerFilterTooBroad: boolean;
   /** Whether a mailbox search with the same header: query found the message with the header, and not the other one. */
   headerSearchFound: boolean;
+  /** Whether search found the test messages by their subject word at all; without it the search result means nothing. */
+  searchIndexed: boolean;
   /** Set when Gmail refused (400) to make the header: filter. */
   filterRefused?: string;
   /** What was left behind, if clean-up failed. */
@@ -178,15 +182,18 @@ export interface HeaderCheckResult {
 /** The result as one line for the report. */
 export function describeHeaderCheck(r: HeaderCheckResult): string {
   if (r.filterRefused) return `header: filter refused by Gmail: ${r.filterRefused}`;
-  if (!r.controlApplied) return "inconclusive: the control filter didn't label the test message either";
+  if (!r.controlApplied) return "inconclusive: the control filter didn't label both test messages";
   const filter = r.headerFilterApplied ? "WORKS" : r.headerFilterTooBroad ? "does NOT work (it also matched the message without the header)" : "does NOT work";
-  return `header: in a filter ${filter}; header: in search ${r.headerSearchFound ? "works" : "does not work"}`;
+  const search = !r.searchIndexed ? "header: in search: inconclusive (search hadn't indexed the test messages)" : `header: in search ${r.headerSearchFound ? "works" : "does not work"}`;
+  return `header: in a filter ${filter}; ${search}`;
 }
 
 /** An error from the check that carries what its clean-up left behind. */
 export class HeaderCheckError extends Error {
-  constructor(message: string, readonly leftovers: string[]) {
+  readonly leftovers: string[];
+  constructor(message: string, leftovers: string[]) {
     super(message);
+    this.leftovers = leftovers;
     this.name = "HeaderCheckError";
   }
 }
@@ -218,7 +225,7 @@ export async function runHeaderFilterCheck(options: HeaderCheckOptions): Promise
     return Buffer.from(lines.join("\r\n"), "utf8").toString("base64url");
   }
 
-  const result: HeaderCheckResult = { controlApplied: false, headerFilterApplied: false, headerFilterTooBroad: false, headerSearchFound: false, leftovers: [] };
+  const result: HeaderCheckResult = { controlApplied: false, headerFilterApplied: false, headerFilterTooBroad: false, headerSearchFound: false, searchIndexed: false, leftovers: [] };
   const headerQuery = `header:X-Sifter-Check:${headerValue}`;
   const made: { labels: string[]; filters: string[]; messages: string[] } = { labels: [], filters: [], messages: [] };
   try {
@@ -254,9 +261,18 @@ export async function runHeaderFilterCheck(options: HeaderCheckOptions): Promise
       // Both filters run on the same delivery; once the control has run on both, a few more polls are enough.
       if (result.controlApplied && (a.has(header.id) || ++pollsAfterControl >= POLLS_AFTER_CONTROL)) break;
     }
-    const searched = await gmail<{ messages?: Array<{ id: string }> }>(`/messages?includeSpamTrash=true&q=${encodeURIComponent(headerQuery)}`);
-    const hits = new Set((searched.messages ?? []).map((m) => m.id));
-    result.headerSearchFound = hits.has(withHeader.id) && !hits.has(without.id);
+    // Search can lag delivery; retry until the subject word finds both messages.
+    for (let attempt = 0; attempt < SEARCH_ATTEMPTS; attempt++) {
+      if (attempt > 0) await sleep(POLL_MS);
+      const indexed = await gmail<{ messages?: Array<{ id: string }> }>(`/messages?includeSpamTrash=true&q=${encodeURIComponent(`subject:${word}`)}`);
+      const found = new Set((indexed.messages ?? []).map((m) => m.id));
+      result.searchIndexed = found.has(withHeader.id) && found.has(without.id);
+      if (!result.searchIndexed) continue;
+      const searched = await gmail<{ messages?: Array<{ id: string }> }>(`/messages?includeSpamTrash=true&q=${encodeURIComponent(headerQuery)}`);
+      const hits = new Set((searched.messages ?? []).map((m) => m.id));
+      result.headerSearchFound = hits.has(withHeader.id) && !hits.has(without.id);
+      break;
+    }
     return result;
   } catch (error) {
     await cleanUp();
@@ -276,13 +292,21 @@ export async function runHeaderFilterCheck(options: HeaderCheckOptions): Promise
 }
 
 class GmailError extends Error {
-  constructor(readonly status: number, message: string) {
+  readonly status: number;
+  constructor(status: number, message: string) {
     super(message);
+    this.status = status;
     this.name = "GmailError";
   }
 }
 
 // --- main -------------------------------------------------------------------
+
+/** A report line with the mailbox and project replaced, so it can be pasted anywhere. */
+export function redact(line: string, projectId: string, account: string): string {
+  const escape = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return line.replace(new RegExp(escape(account), "gi"), "<mailbox>").replace(new RegExp(escape(projectId), "g"), "<project>");
+}
 
 interface AiSettings {
   provider: string;
@@ -331,7 +355,7 @@ async function main(args: string[]): Promise<void> {
     if (error instanceof HeaderCheckError && error.leftovers.length) lines.push(`  clean-up failed for: ${error.leftovers.join(", ")}`);
   }
   lines.push("=== end ===");
-  console.log(lines.join("\n"));
+  console.log(lines.map((line) => redact(line, projectId, account)).join("\n"));
 }
 
 if (isMain(import.meta.url, process.argv[1])) {
