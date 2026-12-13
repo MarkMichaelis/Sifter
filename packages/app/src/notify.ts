@@ -175,7 +175,7 @@ function safeUrl(site: string, raw: string): string | undefined {
  * A whole plain email address in running text: nothing address-like touching it on either side, a domain
  * ending in a label of letters, and no "www." host, so a phone shows it as an address, not a web link.
  */
-const ADDRESS_IN_TEXT = /(?<![A-Za-z0-9._%+@:/-])(?![Ww]{3}\.)[A-Za-z0-9._%+-]{1,64}@(?![Ww]{3}\.)(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?![A-Za-z0-9@/:?#-]|\.[A-Za-z0-9])/g;
+const ADDRESS_IN_TEXT = /(?<![\p{L}\p{N}\p{M}._%+@:/\\-])(?![Ww]{3}\.)[A-Za-z0-9._%+-]{1,64}@(?![Ww]{3}\.)(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?![\p{L}\p{N}\p{M}_%+@/:?#\\-]|\.[\p{L}\p{N}])/gu;
 
 /**
  * The subject as pushed: hidden characters dropped, spacing folded, and every link replaced, since the sender
