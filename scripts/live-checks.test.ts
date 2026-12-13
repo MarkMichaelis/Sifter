@@ -41,15 +41,15 @@ describe("AI cases", () => {
     expect(lines[0]).toBe("gemini test: 1/2 correct, 1 errors, median 10 ms");
     expect(lines[1]).toContain("list 1/1");
     expect(lines[1]).toContain("undo 0/1");
-    expect(lines[2]).toContain("miss undo: expected undo, got error (model not enabled)");
+    expect(lines[2]).toBe("  error x1: model not enabled");
   });
 });
 
 /** A fake Gmail that applies filters on delivery the way the test needs. */
-function fakeGmail(options: { headerFilterWorks: boolean; refuseHeaderFilter?: boolean; controlWorks?: boolean }) {
+function fakeGmail(options: { headerFilterWorks: boolean; refuseHeaderFilter?: boolean; controlWorks?: boolean; headerMatchesEverything?: boolean; searchLags?: boolean; refuseStatus?: number }) {
   const labels = new Map<string, string>();
   const filters = new Map<string, { criteria: { subject?: string; query?: string }; label: string }>();
-  const messages = new Map<string, { labelIds: string[]; trashed: boolean }>();
+  const messages = new Map<string, { labelIds: string[]; trashed: boolean; hasHeader: boolean }>();
   const calls: string[] = [];
   let n = 0;
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -65,25 +65,33 @@ function fakeGmail(options: { headerFilterWorks: boolean; refuseHeaderFilter?: b
       return json({ id });
     }
     if (method === "POST" && path === "/settings/filters") {
-      if (body.criteria.query && options.refuseHeaderFilter) return json({ error: "Invalid filter" }, 400);
+      if (body.criteria.query && options.refuseHeaderFilter) return json({ error: "Invalid filter" }, options.refuseStatus ?? 400);
       const id = `F${++n}`;
       filters.set(id, { criteria: body.criteria, label: body.action.addLabelIds[0] });
       return json({ id });
     }
     if (method === "POST" && path === "/messages/send") {
       const raw = Buffer.from(body.raw, "base64url").toString("utf8");
+      const headerValue = /^X-Sifter-Check: (\S+)/m.exec(raw)?.[1];
       const applied: string[] = ["INBOX", "SENT"];
       for (const f of filters.values()) {
         if (f.criteria.subject && options.controlWorks !== false && raw.includes(f.criteria.subject)) applied.push(f.label);
-        if (f.criteria.query && options.headerFilterWorks) applied.push(f.label);
+        const queryValue = f.criteria.query?.split(":").pop();
+        if (f.criteria.query && (options.headerMatchesEverything || (options.headerFilterWorks && headerValue === queryValue))) applied.push(f.label);
       }
-      messages.set(`M${++n}`, { labelIds: applied, trashed: false });
-      return json({ id: "sent" });
+      const id = `M${++n}`;
+      messages.set(id, { labelIds: applied, trashed: false, hasHeader: headerValue !== undefined });
+      return json({ id });
     }
     if (method === "GET" && path === "/messages") {
       const q = url.searchParams.get("q") ?? "";
-      if (q.startsWith("header:")) return json(options.headerFilterWorks ? { messages: [...messages.keys()].map((id) => ({ id })) } : {});
-      return json({ messages: [...messages.keys()].map((id) => ({ id })) });
+      if (options.searchLags) return json({});
+      const all = [...messages.entries()];
+      if (q.startsWith("header:")) {
+        const hits = options.headerMatchesEverything ? all : options.headerFilterWorks ? all.filter(([, m]) => m.hasHeader) : [];
+        return json({ messages: hits.map(([id]) => ({ id })) });
+      }
+      return json({ messages: all.map(([id]) => ({ id })) });
     }
     if (method === "GET" && path.startsWith("/messages/")) return json({ labelIds: messages.get(path.split("/")[2]!)!.labelIds });
     if (method === "POST" && path.endsWith("/trash")) {
@@ -134,6 +142,43 @@ describe("header: filter check", () => {
     const result = await runHeaderFilterCheck({ ...fast, fetch: gmail.fetchFn });
     expect(describeHeaderCheck(result)).toMatch(/^header: filter refused by Gmail/);
     expect(gmail.calls).not.toContain("POST /messages/send");
+    expect(gmail.filters.size).toBe(0);
+    expect(gmail.labels.size).toBe(0);
+  });
+  it("doesn't call it working when the header: filter also labels a message without the header", async () => {
+    const gmail = fakeGmail({ headerFilterWorks: false, headerMatchesEverything: true });
+    const result = await runHeaderFilterCheck({ ...fast, fetch: gmail.fetchFn });
+    expect(result.headerFilterApplied).toBe(false);
+    expect(result.headerFilterTooBroad).toBe(true);
+    expect(describeHeaderCheck(result)).toMatch(/^header: in a filter does NOT work \(it also matched the message without the header\)/);
+  });
+
+  it("keeps the header value out of the subject and sends a second message without the header", async () => {
+    const gmail = fakeGmail({ headerFilterWorks: true });
+    const sent: string[] = [];
+    const spy = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).endsWith("/messages/send")) sent.push(Buffer.from(JSON.parse(String(init!.body)).raw, "base64url").toString("utf8"));
+      return gmail.fetchFn(input, init);
+    }) as typeof fetch;
+    await runHeaderFilterCheck({ ...fast, fetch: spy });
+    expect(sent).toHaveLength(2);
+    const withHeader = sent.find((m) => /^X-Sifter-Check:/m.test(m))!;
+    const value = /^X-Sifter-Check: (\S+)/m.exec(withHeader)![1]!;
+    expect(sent.join("\n").split(value).length - 1).toBe(1);
+    expect(sent.filter((m) => /^X-Sifter-Check:/m.test(m))).toHaveLength(1);
+  });
+
+  it("trashes the sent messages by their IDs even when search never finds them", async () => {
+    const gmail = fakeGmail({ headerFilterWorks: true, searchLags: true });
+    const result = await runHeaderFilterCheck({ ...fast, fetch: gmail.fetchFn });
+    expect(gmail.messages.size).toBe(2);
+    expect([...gmail.messages.values()].every((m) => m.trashed)).toBe(true);
+    expect(result.headerFilterApplied).toBe(true);
+  });
+
+  it("reports a failure other than a 400 as a failure, not as Gmail refusing the filter", async () => {
+    const gmail = fakeGmail({ headerFilterWorks: false, refuseHeaderFilter: true, refuseStatus: 503 });
+    await expect(runHeaderFilterCheck({ ...fast, fetch: gmail.fetchFn })).rejects.toThrow(/503/);
     expect(gmail.filters.size).toBe(0);
     expect(gmail.labels.size).toBe(0);
   });
