@@ -3,7 +3,7 @@ import { FakeMailProvider, GmailApiError } from "@sifter/gmail";
 import { AiOutputError, type AiClient, type Interpretation, type InterpretRequest } from "@sifter/ai";
 import { ChangeConflictError, ChangeNotPendingError, createApp, InMemoryChangeStore, InMemoryRuleStore, PlanError, type CallerContext, type Change } from "@sifter/app";
 import { readCommand, type OwnerConfig } from "../src/commandIntake.js";
-import { renderApplied, renderGroup, renderPreview, renderRules, respondToCommand, type CommandOutcome } from "../src/emailAdapter.js";
+import { renderApplied, renderGroup, renderPreview, renderPreviewHtml, renderRules, respondToCommand, type CommandOutcome } from "../src/emailAdapter.js";
 
 function never(): never {
   throw new Error("unreachable");
@@ -865,9 +865,9 @@ describe("respondToCommand", () => {
     const link = "https://mail.google.com/mail/?authuser=user%40example.com#search/list%3Abilling.acme.example";
     const change = await t.app.planRule(ctx, createRule.intent === "create" ? createRule.rule : never(), { changeId: "o1", processInbox: false });
     const lines = renderPreview(change).split("\n");
-    expect(lines[0]).toBe("Mailbox: user@example.com");
-    expect(lines[1]).toBe(`Open these messages in Gmail: ${link}`);
-    expect(lines[2]).toBe("In the Gmail app, search for: list:billing.acme.example");
+    expect(lines[0]).toBe(`Open these messages in Gmail: ${link}`);
+    expect(lines[1]).toBe("In the Gmail app, search for: list:billing.acme.example");
+    expect(lines[2]).toBe("Mailbox: user@example.com");
     expect(lines.findIndex((l) => l.startsWith("This matches"))).toBeGreaterThan(2);
   });
 
@@ -880,7 +880,7 @@ describe("respondToCommand", () => {
     const html = t.mail.sent.at(-1)!.html!;
     expect(html).toBeDefined();
     const link = "https://mail.google.com/mail/?authuser=user%40example.com#search/list%3Abilling.acme.example";
-    const anchor = html.indexOf(`<a href="${link}">Open the 2 messages this rule matches in Gmail</a>`);
+    const anchor = html.indexOf(`<a href="${link}">Open the 2 messages from the list billing.acme.example in Gmail</a>`);
     expect(anchor).toBeGreaterThan(-1);
     expect(anchor).toBeLessThan(html.indexOf("This matches"));
     expect(html).toContain("Mailbox: user@example.com");
@@ -888,6 +888,13 @@ describe("respondToCommand", () => {
     expect(html).toMatch(/<table[^>]*>[\s\S]*<th[^>]*>Date<\/th>[\s\S]*<th[^>]*>Subject<\/th>/);
     expect(html).toContain("&lt;b&gt;Bold&lt;/b&gt; &amp; &quot;quoted&quot; &lt;script&gt;x&lt;/script&gt;");
     expect(html).not.toMatch(/<script|<b>/);
+    // The link's text says what the search looks for, escaped like everything else.
+    const change = (await t.store.get(ctx.account, t.mail.sent.at(-1)!.headers!["X-Sifter-Change"]!)) as Change;
+    const odd = renderPreviewHtml({ ...change, rule: { ...change.rule, name: "<i>AI</i>", criteria: { from: ["a@x.example"], subjectWords: "<b>Sale</b>" } } }, "Note <u>here</u>");
+    expect(odd).toContain("Open the 2 messages from a@x.example with &quot;&lt;b&gt;Sale&lt;/b&gt;&quot; in the subject in Gmail</a>");
+    expect(odd).toContain("&lt;i&gt;AI&lt;/i&gt;");
+    expect(odd).toContain("<p>Note &lt;u&gt;here&lt;/u&gt;</p>");
+    expect(odd).not.toMatch(/<i>|<u>/);
     // The plain-text part is still there, for mail apps that show text.
     expect(t.mail.sent.at(-1)!.text).toContain("Open these messages in Gmail:");
   });
