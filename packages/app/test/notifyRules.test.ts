@@ -191,6 +191,13 @@ describe("notificationFor", () => {
     expect(push("Go to a@1.2.3.4 now", signed)).toBe("Go to a@[link removed] now");
     expect(push(`Go to x:${"a".repeat(64)}@evil.example now`, signed)).not.toContain("evil.example");
     expect(push(`Go to ${"a".repeat(65)}@evil.example now`, signed)).not.toContain("evil.example");
+    // The length cut never leaves part of a kept address behind as a bare host.
+    for (let pad = 990; pad <= 1024; pad++) {
+      const message = notificationFor("user@example.com", headers({ From: "no-reply@accounts.provider.example", To: "user@example.com", Subject: `${"x".repeat(pad)} login.evil.example@x.example tail`, "Authentication-Results": signed }), true).message;
+      expect(message.length).toBeLessThanOrEqual(1024);
+      expect(message.includes("evil.example") === message.includes("login.evil.example@x.example")).toBe(true);
+    }
+    expect(push("Go to a@evil.example./login now", signed)).not.toContain("evil.example");
     for (const tail of ["a@evil.example.\u0440\u0444/login", "a@evil.example.\u4e2d\u56fd", "a@evil.example\u00e9/login", "a@evil.example_/login", "a@evil.example\\login", "\u00e9a@evil.example"]) {
       expect(push(`Go to ${tail} now`, signed)).not.toContain("evil.example");
     }
