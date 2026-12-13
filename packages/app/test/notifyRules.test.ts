@@ -177,6 +177,21 @@ describe("notificationFor", () => {
     }
   });
 
+  it("keeps the email addresses in a signed sender's subject, so an alert names the account it is about", () => {
+    const signed = "mx.google.com; dkim=pass header.i=@accounts.provider.example";
+    const push = (subject: string, auth?: string) =>
+      notificationFor("user@example.com", headers({ From: "no-reply@accounts.provider.example", Subject: subject, ...(auth ? { "Authentication-Results": auth } : {}) }), true).message;
+    expect(push("Security alert for someone@example.org", signed)).toBe("Security alert for someone@example.org");
+    expect(push("Alert for a.b+c@mail.example.co.uk, please check", signed)).toBe("Alert for a.b+c@mail.example.co.uk, please check");
+    // Not from a signed sender: the address's domain is still a link.
+    expect(push("Security alert for someone@example.org")).toBe("Security alert for someone@[link removed]");
+    // Links stay removed, even from a signed sender, and even beside an address.
+    expect(push("Visit evil.example or mailto:a@evil.example now", signed)).toBe("Visit [link removed] or [link removed] now");
+    expect(push("Go to www.evil.example@x.example now", signed)).toBe("Go to [link removed] now");
+    expect(push("See a@evil.example/login now", signed)).toBe("See a@[link removed] now");
+    expect(push("See https://a@evil.example/x now", signed)).toBe("See [link removed] now");
+  });
+
   it("cleans a long subject quickly, even one that grows when folded", () => {
     for (const subject of ["\u3316".repeat(5000), "\u30a2".repeat(5000), "\u30a2.".repeat(3000), "a".repeat(100_000)]) {
       const started = performance.now();

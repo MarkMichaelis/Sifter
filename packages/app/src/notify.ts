@@ -60,7 +60,7 @@ export function notificationFor(
   const verified = verifiedSenderDomain(headers);
   const from = parseAddress(firstHeader(headers, "From"))?.address;
   const title = verified ? `Mail from ${verified}` : from ? `Mail from ${domainOf(from)} (not verified)` : "Mail from an unknown sender";
-  const subject = cleanSubject(firstHeader(headers, "Subject") ?? "") || "(no subject)";
+  const subject = cleanSubject(firstHeader(headers, "Subject") ?? "", !!verified) || "(no subject)";
   // The message itself, by its Message-ID, anywhere in the mailbox; or else where it went.
   const id = firstHeader(headers, "Message-ID")?.trim().replace(/^<(.*)>$/, "$1");
   const byId = id && MESSAGE_ID.test(id) ? gmailSearchUrl(account, `rfc822msgid:${id} in:anywhere`) : undefined;
@@ -172,10 +172,23 @@ function safeUrl(site: string, raw: string): string | undefined {
 }
 
 /** The subject as pushed: hidden characters dropped, spacing folded, and every link replaced, since the sender wrote it. */
-function cleanSubject(raw: string): string {
+/** The local part of a plain address, read back from the "@" before a domain the link pattern found. */
+const LOCAL_PART = /(?<![A-Za-z0-9._%+@:/-])[A-Za-z0-9._%+-]{1,64}$/;
+
+function cleanSubject(raw: string, keepAddresses = false): string {
   // Folded to compatibility forms first, so a full-width "ｗｗｗ" or an ideographic full stop can't hide a link.
   // Capped again after folding, since one character can fold into several.
   const cap = (text: string) => [...text].slice(0, MAX_SUBJECT_READ).join("");
   const read = cap(cap(raw).normalize("NFKC")).replace(/[\u3002\uff61]/g, ".");
-  return read.replace(/\s+/g, " ").replace(HIDDEN, "").replace(/\s+/g, " ").replace(LINK, "[link removed]").trim();
+  const text = read.replace(/\s+/g, " ").replace(HIDDEN, "").replace(/\s+/g, " ");
+  return text
+    .replace(LINK, (link: string, offset: number) => {
+      // From a signed sender, the domain of a plain address stays, so "Security alert for someone@example.org"
+      // names the account (decision 72). Only a whole plain address counts: no port, path or scheme.
+      if (!keepAddresses || text[offset - 1] !== "@") return "[link removed]";
+      const local = LOCAL_PART.exec(text.slice(Math.max(0, offset - 65), offset - 1))?.[0];
+      const address = local ? `${local}@${link}` : "";
+      return address && address.length <= 254 && PLAIN_ADDRESS.test(address) ? link : "[link removed]";
+    })
+    .trim();
 }
