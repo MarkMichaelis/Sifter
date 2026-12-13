@@ -94,4 +94,10 @@ describe("parseDeploymentContext", () => {
     expect(() => parseDeploymentContext({ notes: "x".repeat(5000) })).toThrow();
     expect(parseDeploymentContext({})).toEqual({});
   });
+
+  it("tells the model what a notification already shows, so asking for the recipient isn't refused", () => {
+    const { system } = buildPrompt({ command: "Push these to my phone and include the recipient." }, context);
+    expect(system).toMatch(/notification always shows[^.]*subject[^.]*To:/i);
+    expect(system).toMatch(/already (met|done)/i);
+  });
 });
