@@ -191,6 +191,9 @@ describe("notificationFor", () => {
     expect(push("Go to a@1.2.3.4 now", signed)).toBe("Go to a@[link removed] now");
     expect(push(`Go to x:${"a".repeat(64)}@evil.example now`, signed)).not.toContain("evil.example");
     expect(push(`Go to ${"a".repeat(65)}@evil.example now`, signed)).not.toContain("evil.example");
+    for (const tail of ["a@evil.example.\u0440\u0444/login", "a@evil.example.\u4e2d\u56fd", "a@evil.example\u00e9/login", "a@evil.example_/login", "a@evil.example\\login", "\u00e9a@evil.example"]) {
+      expect(push(`Go to ${tail} now`, signed)).not.toContain("evil.example");
+    }
     // Not from a signed sender: the address's domain is still a link.
     expect(push("Security alert for someone@example.org")).toBe("Security alert for someone@[link removed]");
     // Links stay removed, even from a signed sender, and even beside an address.
