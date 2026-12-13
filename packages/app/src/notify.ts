@@ -60,7 +60,7 @@ export function notificationFor(
   const verified = verifiedSenderDomain(headers);
   const from = parseAddress(firstHeader(headers, "From"))?.address;
   const title = verified ? `Mail from ${verified}` : from ? `Mail from ${domainOf(from)} (not verified)` : "Mail from an unknown sender";
-  const subject = cleanSubject(firstHeader(headers, "Subject") ?? "", !!verified) || "(no subject)";
+
   // The message itself, by its Message-ID, anywhere in the mailbox; or else where it went.
   const id = firstHeader(headers, "Message-ID")?.trim().replace(/^<(.*)>$/, "$1");
   const byId = id && MESSAGE_ID.test(id) ? gmailSearchUrl(account, `rfc822msgid:${id} in:anywhere`) : undefined;
@@ -70,9 +70,10 @@ export function notificationFor(
   // Who it was sent to, so mail for each of the owner's accounts can be told apart (decision 70).
   const to = recipientOf(headers, !!verified, owners);
   const toLine = to ? `\nTo: ${to}` : "";
+  const subject = cleanSubject(firstHeader(headers, "Subject") ?? "", !!verified, MAX_MESSAGE - toLine.length) || "(no subject)";
   return {
     title,
-    message: [...subject].slice(0, Math.max(0, MAX_MESSAGE - toLine.length)).join("") + toLine,
+    message: subject + toLine,
     ...(own ? { url: own.url, urlTitle: own.text } : url ? { url, urlTitle: "Open this email in Gmail" } : {}),
   };
 }
@@ -175,28 +176,43 @@ function safeUrl(site: string, raw: string): string | undefined {
  * A whole plain email address in running text: nothing address-like touching it on either side, a domain
  * ending in a label of letters, and no "www." host, so a phone shows it as an address, not a web link.
  */
-const ADDRESS_IN_TEXT = /(?<![\p{L}\p{N}\p{M}._%+@:/\\-])(?![Ww]{3}\.)[A-Za-z0-9._%+-]{1,64}@(?![Ww]{3}\.)(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?![\p{L}\p{N}\p{M}_%+@/:?#\\-]|\.[\p{L}\p{N}])/gu;
+const ADDRESS_IN_TEXT = /(?<![\p{L}\p{N}\p{M}._%+@:/\\-])(?![Ww]{3}\.)[A-Za-z0-9._%+-]{1,64}@(?![Ww]{3}\.)(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?![\p{L}\p{N}\p{M}_%+@/:?#\\-]|\.[\p{L}\p{N}/:?#])/gu;
 
 /**
  * The subject as pushed: hidden characters dropped, spacing folded, and every link replaced, since the sender
  * wrote it; from a DKIM-verified sender, whole plain email addresses are kept.
  */
-function cleanSubject(raw: string, keepAddresses = false): string {
+function cleanSubject(raw: string, keepAddresses = false, budget = Number.POSITIVE_INFINITY): string {
   // Folded to compatibility forms first, so a full-width "ｗｗｗ" or an ideographic full stop can't hide a link.
   // Capped again after folding, since one character can fold into several.
   const cap = (text: string) => [...text].slice(0, MAX_SUBJECT_READ).join("");
   const read = cap(cap(raw).normalize("NFKC")).replace(/[\u3002\uff61]/g, ".");
-  const text = read.replace(/\s+/g, " ").replace(HIDDEN, "").replace(/\s+/g, " ");
+  const text = read.replace(/\s+/g, " ").replace(HIDDEN, "").replace(/\s+/g, " ").trim();
   const unlinked = (part: string) => part.replace(LINK, "[link removed]");
-  if (!keepAddresses) return unlinked(text).trim();
   // From a signed sender, a whole plain address stays as one unit, so "Security alert for someone@example.org"
   // names the account (decision 73); links are removed from the text around it.
-  let out = "";
+  const parts: { text: string; whole: boolean }[] = [];
   let last = 0;
-  for (const match of text.matchAll(ADDRESS_IN_TEXT)) {
-    if (match[0].length > 254) continue;
-    out += unlinked(text.slice(last, match.index)) + match[0];
-    last = match.index + match[0].length;
+  if (keepAddresses) {
+    for (const match of text.matchAll(ADDRESS_IN_TEXT)) {
+      if (match[0].length > 254) continue;
+      parts.push({ text: unlinked(text.slice(last, match.index)), whole: false }, { text: match[0], whole: true });
+      last = match.index + match[0].length;
+    }
   }
-  return (out + unlinked(text.slice(last))).trim();
+  parts.push({ text: unlinked(text.slice(last)), whole: false });
+  // Cut to the budget in characters; a kept address is never cut, so no part of one is left as a bare host.
+  let out = "";
+  let room = budget;
+  for (const part of parts) {
+    const chars = [...part.text];
+    if (chars.length <= room) {
+      out += part.text;
+      room -= chars.length;
+      continue;
+    }
+    if (!part.whole) out += chars.slice(0, room).join("");
+    break;
+  }
+  return out.trim();
 }
