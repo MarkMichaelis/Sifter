@@ -860,7 +860,7 @@ describe("respondToCommand", () => {
     expect(t.notes).toHaveLength(1);
   });
 
-  it("opens the preview with the mailbox and the Gmail link, then the search to paste into the Gmail app", async () => {
+  it("opens the preview with the Gmail link, the app search and the mailbox, then the search to paste into the Gmail app", async () => {
     const t = setup([]);
     const link = "https://mail.google.com/mail/?authuser=user%40example.com#search/list%3Abilling.acme.example";
     const change = await t.app.planRule(ctx, createRule.intent === "create" ? createRule.rule : never(), { changeId: "o1", processInbox: false });
@@ -895,6 +895,17 @@ describe("respondToCommand", () => {
     expect(odd).toContain("&lt;i&gt;AI&lt;/i&gt;");
     expect(odd).toContain("<p>Note &lt;u&gt;here&lt;/u&gt;</p>");
     expect(odd).not.toMatch(/<i>|<u>/);
+    // Sifter's own link is the only link in the markup.
+    expect(odd.match(/<a\b/g)).toHaveLength(1);
+    // Conditions the words leave out are said, so the text never claims a wider search than the link runs.
+    const narrower = renderPreviewHtml({ ...change, rule: { ...change.rule, criteria: { from: ["a@x.example"], hasAttachment: true } } });
+    expect(narrower).toContain("Open the 2 messages from a@x.example, with more conditions in Gmail</a>");
+    // A search too long to link gives the reason as text and no link at all, in both parts alike.
+    const long = { ...change, rule: { ...change.rule, criteria: { from: Array.from({ length: 120 }, (_, i) => `sender${i}@x.example`) } } };
+    const longHtml = renderPreviewHtml(long);
+    expect(longHtml).not.toMatch(/<a\b/);
+    expect(longHtml).toContain("the search is too long");
+    expect(renderPreview(long)).toContain("the search is too long");
     // The plain-text part is still there, for mail apps that show text.
     expect(t.mail.sent.at(-1)!.text).toContain("Open these messages in Gmail:");
   });

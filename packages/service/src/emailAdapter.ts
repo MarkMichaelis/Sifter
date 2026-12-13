@@ -526,8 +526,8 @@ function appSearchLine(change: Change): string[] {
 }
 
 /**
- * The preview email, in plain text (spec: How you use it): the mailbox and the Gmail link first, then what the
- * change does, then the matching messages (decision 74).
+ * The preview email, in plain text (spec: How you use it): the Gmail link first, then the Gmail app search and
+ * the mailbox, then what the change does, then the matching messages (decision 74).
  */
 export function renderPreview(change: Change): string {
   const lines = [...linkLines(change.account, previewCriteria(change), "these messages"), ...appSearchLine(change), `Mailbox: ${change.account}`, "", ...previewIntro(change)];
@@ -554,7 +554,11 @@ function describeSearch(criteria: Criteria): string | undefined {
     criteria.subjectWords && `with "${clean(criteria.subjectWords, 80)}" in the subject`,
     criteria.hasWords && `containing "${clean(criteria.hasWords, 80)}"`,
   ].filter((part): part is string => !!part);
-  return parts.length ? parts.join(" ") : undefined;
+  // The header is left out because the link's search leaves it out; excludeChats changes no mail a person reads.
+  const described = new Set(["from", "listId", "to", "cc", "deliveredTo", "subjectWords", "hasWords", "header", "excludeChats"]);
+  const more = Object.entries(criteria).some(([key, value]) => !described.has(key) && value !== undefined && value !== false);
+  if (!parts.length) return undefined;
+  return more ? `${parts.join(" ")}, with more conditions` : parts.join(" ");
 }
 
 /** Escapes text for HTML, attributes included. */
@@ -569,12 +573,12 @@ export function renderPreviewHtml(change: Change, note?: string): string {
   const { preview } = change;
   const p = (text: string) => `<p>${escapeHtml(text)}</p>`;
   const link = gmailSearchLink(change.account, previewCriteria(change));
-  const many = preview.checkedNewest || !preview.total ? "messages" : `${preview.total} message${preview.total === 1 ? "" : "s"}`;
+  const many = preview.checkedNewest || !preview.total || (!link.missing && link.withoutHeader) ? "messages" : `${preview.total} message${preview.total === 1 ? "" : "s"}`;
   const linkText = `Open the ${many} ${describeSearch(previewCriteria(change)) ?? (change.kind === "remove_member" ? "from this sender" : "this rule matches")} in Gmail`;
   const parts = [
     ...(note ? [p(note)] : []),
     link.missing
-      ? linkLines(change.account, previewCriteria(change), "these messages").map(p).join("") || p("No Gmail link for these messages.")
+      ? linkLines(change.account, previewCriteria(change), "these messages").map(p).join("")
       : `<p style="font-size:16px"><a href="${escapeHtml(link.url)}">${escapeHtml(linkText)}</a></p>` +
         (link.withoutHeader ? p("Gmail can't search the header, so the link shows the mail the rest of the rule matches, which can be more.") : "") +
         `<p>In the Gmail app, search for: <code>${escapeHtml(link.query)}</code></p>`,
