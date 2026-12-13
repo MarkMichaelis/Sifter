@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { Actions, Criteria, toGmailFilterAction, toGmailFilterCriteria, toGmailSearchQuery, type ExistingFilter, type GmailFilterCriteria } from "@sifter/core";
 import type { TokenSource } from "./delegatedTokens.js";
 import {
@@ -658,11 +659,21 @@ export function buildMime(message: OutgoingMessage): string {
     if (!HEADER_NAME.test(name)) throw new Error(`Extra header ${JSON.stringify(name)} must be an X- header name.`);
     lines.push(`${name}: ${encodeHeader(singleLine(name, value))}`);
   }
-  lines.push("MIME-Version: 1.0", 'Content-Type: text/plain; charset="UTF-8"', "Content-Transfer-Encoding: base64");
-  const body = Buffer.from(message.text.replace(/\r?\n/g, "\r\n"), "utf8")
-    .toString("base64")
-    .replace(/.{76}/g, "$&\r\n");
-  return `${lines.join("\r\n")}\r\n\r\n${body}`;
+  const encode = (text: string) =>
+    Buffer.from(text.replace(/\r?\n/g, "\r\n"), "utf8")
+      .toString("base64")
+      .replace(/.{76}/g, "$&\r\n");
+  lines.push("MIME-Version: 1.0");
+  if (message.html === undefined) {
+    lines.push('Content-Type: text/plain; charset="UTF-8"', "Content-Transfer-Encoding: base64");
+    return `${lines.join("\r\n")}\r\n\r\n${encode(message.text)}`;
+  }
+  // Base64 bodies hold no "-", so a boundary of "=_" and hex can't occur in them.
+  const boundary = `=_sifter_${randomBytes(12).toString("hex")}`;
+  lines.push(`Content-Type: multipart/alternative; boundary="${boundary}"`);
+  const part = (type: string, text: string) =>
+    `--${boundary}\r\nContent-Type: ${type}; charset="UTF-8"\r\nContent-Transfer-Encoding: base64\r\n\r\n${encode(text)}\r\n`;
+  return `${lines.join("\r\n")}\r\n\r\n${part("text/plain", message.text)}${part("text/html", message.html)}--${boundary}--\r\n`;
 }
 
 function encodeHeader(value: string): string {

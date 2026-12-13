@@ -234,7 +234,7 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
 
 function preview(deps: EmailAdapterDeps, command: Command, change: Change, note?: string): Promise<CommandOutcome> {
   const text = note ? `${note}\n\n${renderPreview(change)}` : renderPreview(change);
-  return reply(deps, command, "previewed", text, change.id, change.version);
+  return reply(deps, command, "previewed", text, change.id, change.version, { html: renderPreviewHtml(change, note) });
 }
 
 async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, change: Change): Promise<CommandOutcome> {
@@ -354,7 +354,7 @@ async function reply(
   text: string,
   changeId?: string,
   previewVersion?: number,
-  options: { silent?: boolean; importId?: string } = {},
+  options: { silent?: boolean; importId?: string; html?: string } = {},
 ): Promise<CommandOutcome> {
   const headers: Record<string, string> = { [SIFTER_COMMAND_HEADER]: command.messageId };
   if (options.importId) headers[SIFTER_IMPORT_HEADER] = options.importId;
@@ -369,6 +369,7 @@ async function reply(
     to: [command.commandAddress],
     subject,
     text,
+    ...(options.html !== undefined ? { html: options.html } : {}),
     threadId: command.threadId,
     ...(command.rfcMessageId ? { inReplyTo: command.rfcMessageId, references: [...command.references, command.rfcMessageId] } : {}),
     headers,
@@ -455,12 +456,12 @@ function notAvailable(intent: string): string {
   return `Sifter can't ${intent.replace(/_/g, " ")} by email yet. Nothing was changed.`;
 }
 
-/** The preview email, in plain text (spec: How you use it). */
-export function renderPreview(change: Change): string {
+/** The preview's explanation, one paragraph per line, without the link or the table. */
+function previewIntro(change: Change): string[] {
   const { preview } = change;
   const count = `${preview.total} message${preview.total === 1 ? "" : "s"}`;
   const samples = preview.samples.length ? `, for example: ${preview.samples.map((s) => `'${clean(s, 80)}'`).join(", ")}` : "";
-  const lines = change.kind === "remove_member" ? [
+  return change.kind === "remove_member" ? [
     `This takes ${clean(change.member!.value, 200)} out of the group "${clean(change.rule.group!, 80)}" (${describeActions(change.rule.actions)}), and out of the rules that named it; a rule that named only it is deleted.`,
     `It matches ${count} now${samples}. Messages already sorted stay where they are.`,
     "",
@@ -492,26 +493,88 @@ export function renderPreview(change: Change): string {
     "",
     "Reply \"yes\" to apply, or reply with what to change.",
   ];
-  const shown = change.kind === "remove_member" ? memberCriteria([change.member!]) : change.rule.criteria;
-  lines.push("", ...linkLines(change.account, shown, "these messages"));
-  if (preview.rows.length) {
-    const columns = ["Date", "Sender", "To", "Subject", "List", "Where", ...preview.columns, ...(preview.rows.some((r) => r.snippet) ? ["Match"] : [])];
-    lines.push("", preview.total > preview.rows.length ? `The ${preview.rows.length} most recent of ${preview.total}:` : "Matching messages:", "", columns.join(" | "));
-    for (const row of preview.rows) {
-      const cells = [
-        row.date.slice(0, 10),
-        row.from ? `${row.sender} (From ${row.from})` : row.sender,
-        row.to,
-        row.subject,
-        row.listId ?? "",
-        `${row.location}, ${row.unread ? "unread" : "read"}`,
-        ...preview.columns.map((c) => row.values[c] ?? ""),
-        ...(preview.rows.some((r) => r.snippet) ? [row.snippet ?? ""] : []),
-      ];
-      lines.push(cells.map((c) => clean(c).replace(/\|/g, "/")).join(" | "));
-    }
+}
+
+/** The matching messages as a table: a caption, the column names and one row of cleaned cells per message. */
+function previewTable(change: Change): { caption: string; columns: string[]; rows: string[][] } | undefined {
+  const { preview } = change;
+  if (!preview.rows.length) return undefined;
+  const withSnippet = preview.rows.some((r) => r.snippet);
+  const columns = ["Date", "Sender", "To", "Subject", "List", "Where", ...preview.columns, ...(withSnippet ? ["Match"] : [])];
+  const rows = preview.rows.map((row) =>
+    [
+      row.date.slice(0, 10),
+      row.from ? `${row.sender} (From ${row.from})` : row.sender,
+      row.to,
+      row.subject,
+      row.listId ?? "",
+      `${row.location}, ${row.unread ? "unread" : "read"}`,
+      ...preview.columns.map((c) => row.values[c] ?? ""),
+      ...(withSnippet ? [row.snippet ?? ""] : []),
+    ].map((c) => clean(c)),
+  );
+  return { caption: preview.total > preview.rows.length ? `The ${preview.rows.length} most recent of ${preview.total}:` : "Matching messages:", columns, rows };
+}
+
+/** The criteria the preview's link searches for: the member's own for a removal, otherwise the rule's. */
+const previewCriteria = (change: Change): Criteria => (change.kind === "remove_member" ? memberCriteria([change.member!]) : change.rule.criteria);
+
+/** The Gmail search to type into a Gmail app, which ignores a link's search (decision 74). */
+function appSearchLine(change: Change): string[] {
+  const link = gmailSearchLink(change.account, previewCriteria(change));
+  return link.missing ? [] : [`In the Gmail app, search for: ${link.query}`];
+}
+
+/**
+ * The preview email, in plain text (spec: How you use it): the mailbox and the Gmail link first, then what the
+ * change does, then the matching messages (decision 74).
+ */
+export function renderPreview(change: Change): string {
+  const lines = [`Mailbox: ${change.account}`, ...linkLines(change.account, previewCriteria(change), "these messages"), ...appSearchLine(change), "", ...previewIntro(change)];
+  const table = previewTable(change);
+  if (table) {
+    lines.push("", table.caption, "", table.columns.join(" | "));
+    for (const row of table.rows) lines.push(row.map((c) => c.replace(/\|/g, "/")).join(" | "));
   }
   return lines.join("\n");
+}
+
+/** Escapes text for HTML, attributes included. */
+const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+
+/**
+ * The preview email's HTML part: a link to the matching mail in Gmail, its text saying what it opens, then the
+ * Gmail app search, the mailbox, what the change does and the matching messages as a table (decision 74). Every
+ * value is escaped, since rule names, subjects and senders come from the AI or from mail.
+ */
+export function renderPreviewHtml(change: Change, note?: string): string {
+  const { preview } = change;
+  const p = (text: string) => `<p>${escapeHtml(text)}</p>`;
+  const link = gmailSearchLink(change.account, previewCriteria(change));
+  const whose = change.kind === "remove_member" ? "this sender sends" : "this rule matches";
+  const many = preview.checkedNewest ? "messages" : `${preview.total} message${preview.total === 1 ? "" : "s"}`;
+  const linkText = `Open the ${many} ${whose} in Gmail`;
+  const parts = [
+    ...(note ? [p(note)] : []),
+    link.missing
+      ? linkLines(change.account, previewCriteria(change), "these messages").map(p).join("")
+      : `<p style="font-size:16px"><a href="${escapeHtml(link.url)}">${escapeHtml(linkText)}</a></p>` +
+        (link.withoutHeader ? p("Gmail can't search the header, so the link shows the mail the rest of the rule matches, which can be more.") : "") +
+        `<p>In the Gmail app, search for: <code>${escapeHtml(link.query)}</code></p>`,
+    p(`Mailbox: ${change.account}`),
+    ...previewIntro(change).filter((line) => line !== "").map(p),
+  ];
+  const table = previewTable(change);
+  if (table) {
+    const cell = (tag: string, text: string) => `<${tag} style="border:1px solid #ccc;padding:4px 6px;text-align:left;vertical-align:top">${escapeHtml(text)}</${tag}>`;
+    parts.push(
+      p(table.caption),
+      `<table style="border-collapse:collapse;font-size:13px"><tr>${table.columns.map((c) => cell("th", c)).join("")}</tr>${table.rows
+        .map((row) => `<tr>${row.map((c) => cell("td", c)).join("")}</tr>`)
+        .join("")}</table>`,
+    );
+  }
+  return `<div style="font-family:Arial,sans-serif;font-size:14px">${parts.join("\n")}</div>`;
 }
 
 /**

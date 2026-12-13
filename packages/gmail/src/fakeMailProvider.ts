@@ -218,7 +218,7 @@ export class FakeMailProvider implements MailProvider {
     };
     if (message.inReplyTo) headers["In-Reply-To"] = message.inReplyTo;
     if (message.references?.length) headers.References = message.references.join(" ");
-    const id = this.addMessage({ headers, labelIds: ["SENT"], threadId: message.threadId, text: message.text });
+    const id = this.addMessage({ headers, labelIds: ["SENT"], threadId: message.threadId, text: message.text, ...(message.html !== undefined ? { html: message.html } : {}) });
     return { id, threadId: this.require(id).threadId };
   }
 

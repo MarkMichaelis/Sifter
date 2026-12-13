@@ -860,6 +860,38 @@ describe("respondToCommand", () => {
     expect(t.notes).toHaveLength(1);
   });
 
+  it("opens the preview with the mailbox and the Gmail link, then the search to paste into the Gmail app", async () => {
+    const t = setup([]);
+    const link = "https://mail.google.com/mail/?authuser=user%40example.com#search/list%3Abilling.acme.example";
+    const change = await t.app.planRule(ctx, createRule.intent === "create" ? createRule.rule : never(), { changeId: "o1", processInbox: false });
+    const lines = renderPreview(change).split("\n");
+    expect(lines[0]).toBe("Mailbox: user@example.com");
+    expect(lines[1]).toBe(`Open these messages in Gmail: ${link}`);
+    expect(lines[2]).toBe("In the Gmail app, search for: list:billing.acme.example");
+    expect(lines.findIndex((l) => l.startsWith("This matches"))).toBeGreaterThan(2);
+  });
+
+  it("sends the preview with an HTML part: the described link first, then the matching mail as a table, all escaped", async () => {
+    const t = setup([createRule]);
+    t.mail.addMessage({
+      headers: { From: "Acme Billing <billing@acme.example>", To: "user@example.com", Subject: "<b>Bold</b> & \"quoted\" <script>x</script>", "List-Id": "<billing.acme.example>" },
+    });
+    await t.run(t.command("Label these Receipts and skip the inbox."));
+    const html = t.mail.sent.at(-1)!.html!;
+    expect(html).toBeDefined();
+    const link = "https://mail.google.com/mail/?authuser=user%40example.com#search/list%3Abilling.acme.example";
+    const anchor = html.indexOf(`<a href="${link}">Open the 2 messages this rule matches in Gmail</a>`);
+    expect(anchor).toBeGreaterThan(-1);
+    expect(anchor).toBeLessThan(html.indexOf("This matches"));
+    expect(html).toContain("Mailbox: user@example.com");
+    expect(html).toContain("<code>list:billing.acme.example</code>");
+    expect(html).toMatch(/<table[^>]*>[\s\S]*<th[^>]*>Date<\/th>[\s\S]*<th[^>]*>Subject<\/th>/);
+    expect(html).toContain("&lt;b&gt;Bold&lt;/b&gt; &amp; &quot;quoted&quot; &lt;script&gt;x&lt;/script&gt;");
+    expect(html).not.toMatch(/<script|<b>/);
+    // The plain-text part is still there, for mail apps that show text.
+    expect(t.mail.sent.at(-1)!.text).toContain("Open these messages in Gmail:");
+  });
+
   it("links to the matching mail in Gmail from the preview, the confirmation and the list", async () => {
     const t = setup([]);
     const link = "https://mail.google.com/mail/?authuser=user%40example.com#search/list%3Abilling.acme.example";

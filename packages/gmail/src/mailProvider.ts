@@ -117,6 +117,8 @@ export interface OutgoingMessage {
   to: readonly string[];
   subject: string;
   text: string;
+  /** An HTML version of the same message, sent beside the text as an alternative. Every value in it must be escaped by the caller. */
+  html?: string;
   /** The thread to add the message to. */
   threadId?: string;
   /** The Message-ID of the message being replied to. */

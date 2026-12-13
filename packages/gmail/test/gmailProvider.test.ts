@@ -515,6 +515,22 @@ describe("GmailProvider.send", () => {
     );
   });
 
+  it("sends a plain-text and an HTML part as alternatives when the message has HTML", async () => {
+    const { provider, requests } = harness([at("POST", "/messages/send", () => json({ id: "s1", threadId: "t1" }))]);
+    await provider.send({ to: [ACCOUNT], subject: "Hi", text: "Plain café", html: "<p>Rich café</p>" });
+    const raw = Buffer.from((requests[0]?.body as { raw: string }).raw, "base64url").toString("utf8");
+    const boundary = /Content-Type: multipart\/alternative; boundary="([^"]+)"/.exec(raw)?.[1];
+    expect(boundary).toBeDefined();
+    const parts = raw.split(`--${boundary}`);
+    expect(parts).toHaveLength(4);
+    expect(parts[3]!.trim()).toBe("--");
+    const decode = (part: string) => Buffer.from(part.split("\r\n\r\n")[1]!.replace(/\s/g, ""), "base64").toString("utf8");
+    expect(parts[1]).toContain('Content-Type: text/plain; charset="UTF-8"');
+    expect(decode(parts[1]!)).toBe("Plain café");
+    expect(parts[2]).toContain('Content-Type: text/html; charset="UTF-8"');
+    expect(decode(parts[2]!)).toBe("<p>Rich café</p>");
+  });
+
   it("does not resend after a server error, which could duplicate the reply", async () => {
     let calls = 0;
     const { provider } = harness([at("POST", "/messages/send", () => (calls++, json({ error: {} }, 503)))]);
