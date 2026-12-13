@@ -158,3 +158,15 @@ gcloud iam service-accounts add-iam-policy-binding sifter-runtime@<your-project-
 ```
 
 The role can take a minute to apply. It lets you act as Sifter in every authorized mailbox, so remove it again when you're done testing (`remove-iam-policy-binding` with the same arguments).
+
+## 9. Optional: run the live checks
+
+To compare the AI models and test Gmail's `header:` search in filters on your own project, run this in Cloud Shell from the repository (Node.js 22.18 or later, and the Token Creator role from step 8):
+
+```sh
+npm ci && npm run typecheck
+node scripts/live-checks.ts <your-project-id> <your-mailbox>
+```
+
+It runs about 30 sample commands (example senders only) on your configured Gemini model and on Claude, both on Vertex AI, then makes two temporary filters, sends one message from the mailbox to itself and checks which filter labelled it. It removes what it made and prints one report with no mail content. A Claude model that your project hasn't enabled in Vertex AI's Model Garden shows up as errors in the report; nothing else fails.
+

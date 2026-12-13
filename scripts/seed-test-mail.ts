@@ -114,14 +114,14 @@ export async function seedTestMail(options: SeedOptions): Promise<{ imported: nu
  * A token for the mailbox through domain-wide delegation: the gcloud account
  * signs the JWT as the runtime service account (IAM Credentials signJwt).
  */
-async function delegatedToken(projectId: string, account: string): Promise<string> {
+export async function delegatedToken(projectId: string, account: string, scope: string = SCOPE): Promise<string> {
   const { stdout } = await promisify(execFile)("gcloud", ["auth", "print-access-token"], { shell: process.platform === "win32" }).catch((error: { code?: unknown; stderr?: string }) => {
     if (error.code === "ENOENT") throw new Error("gcloud isn't installed. Run this in Cloud Shell, or install the Google Cloud CLI.");
     throw new Error(`gcloud couldn't give an access token; run \`gcloud auth login\`. ${String(error.stderr ?? "").trim().slice(0, 200)}`);
   });
   const serviceAccount = `sifter-runtime@${projectId}.iam.gserviceaccount.com`;
   const iat = Math.floor(Date.now() / 1000);
-  const payload = JSON.stringify({ iss: serviceAccount, sub: account, scope: SCOPE, aud: TOKEN_URL, iat, exp: iat + 3600 });
+  const payload = JSON.stringify({ iss: serviceAccount, sub: account, scope, aud: TOKEN_URL, iat, exp: iat + 3600 });
   const signed = await fetch(`https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${serviceAccount}:signJwt`, {
     method: "POST",
     headers: { authorization: `Bearer ${stdout.trim()}`, "content-type": "application/json" },
