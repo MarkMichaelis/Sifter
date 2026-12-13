@@ -7,9 +7,9 @@
  *    interpretation it should get, run on the configured Gemini model and on
  *    Claude, both on Vertex AI. Prints accuracy per model and per intent.
  * 2. header: in filters (#33): makes a Gmail filter whose query uses
- *    `header:` and a control filter on a subject word, sends one message to the
- *    mailbox itself carrying that header, and reports which filter labelled it.
- *    Everything it makes (filters, labels, the message) is removed afterwards.
+ *    `header:` and a control filter on a subject word, sends two messages to the
+ *    mailbox itself, one carrying that header, and reports which filter labelled which.
+ *    It deletes its filters and labels afterwards and moves its two messages to Trash.
  *
  * - Runs in Cloud Shell: Vertex AI uses the gcloud account's credentials; the
  *   mailbox is reached through Sifter's own domain-wide delegation, as the
@@ -79,7 +79,7 @@ export const AI_CASES: AiCase[] = [
   { id: "list-rules", request: { command: "What rules do I have?" }, intent: "list" },
   { id: "list-group", request: { command: "Who is in Auto-archive?" }, intent: "list", check: (i) => need(i.intent === "list" && /auto-archive/i.test(i.group ?? i.target ?? ""), "group Auto-archive") },
   { id: "delete-rule", request: { command: "Delete my Acme News rule" }, intent: "delete" },
-  { id: "delete-reply", request: { command: "Stop filtering these, remove the rule", repliedTo: news }, intent: "delete" },
+  { id: "delete-reply", request: { command: "Remove my Acme News rule, stop filtering these", repliedTo: news }, intent: "delete" },
   { id: "undo", request: { command: "undo" }, intent: "undo" },
   { id: "undo-last", request: { command: "Undo the last change" }, intent: "undo" },
   { id: "revise-label", request: { command: "Also label them Acme", pendingRule: pending }, intent: "revise", check: (i) => need(rule(i)?.actions.addLabels?.some((l) => /acme/i.test(l)) === true, "label Acme") },
@@ -138,7 +138,12 @@ export function summarize(model: string, results: CaseResult[]): string[] {
     byIntent.set(r.expected, entry);
   }
   lines.push(`  by intent: ${[...byIntent].map(([intent, e]) => `${intent} ${e.pass}/${e.total}`).join(", ")}`);
-  for (const r of results.filter((x) => !x.pass)) lines.push(`  miss ${r.id}: expected ${r.expected}, got ${r.got}${r.note ? ` (${r.note})` : ""}`);
+  const errorNotes = new Map<string, number>();
+  for (const r of results.filter((x) => !x.pass)) {
+    if (r.got === "error") errorNotes.set(r.note ?? "", (errorNotes.get(r.note ?? "") ?? 0) + 1);
+    else lines.push(`  miss ${r.id}: expected ${r.expected}, got ${r.got}${r.note ? ` (${r.note})` : ""}`);
+  }
+  for (const [note, count] of errorNotes) lines.push(`  error x${count}: ${note}`);
   return lines;
 }
 
@@ -156,13 +161,15 @@ export interface HeaderCheckOptions {
 }
 
 export interface HeaderCheckResult {
-  /** Whether the control filter (a subject word) labelled the message: shows filters ran at all. */
+  /** Whether the control filter (a subject word) labelled the test message: shows filters ran at all. */
   controlApplied: boolean;
-  /** Whether the header: filter labelled it. */
+  /** Whether the header: filter labelled the message with the header, and not the one without it. */
   headerFilterApplied: boolean;
-  /** Whether a mailbox search with the same header: query found it. */
+  /** Whether the header: filter also labelled the message without the header (so it didn't match on the header). */
+  headerFilterTooBroad: boolean;
+  /** Whether a mailbox search with the same header: query found the message with the header, and not the other one. */
   headerSearchFound: boolean;
-  /** Set when Gmail refused to make the header: filter. */
+  /** Set when Gmail refused (400) to make the header: filter. */
   filterRefused?: string;
   /** What was left behind, if clean-up failed. */
   leftovers: string[];
@@ -172,27 +179,47 @@ export interface HeaderCheckResult {
 export function describeHeaderCheck(r: HeaderCheckResult): string {
   if (r.filterRefused) return `header: filter refused by Gmail: ${r.filterRefused}`;
   if (!r.controlApplied) return "inconclusive: the control filter didn't label the test message either";
-  return `header: in a filter ${r.headerFilterApplied ? "WORKS" : "does NOT work"}; header: in search ${r.headerSearchFound ? "works" : "does not work"}`;
+  const filter = r.headerFilterApplied ? "WORKS" : r.headerFilterTooBroad ? "does NOT work (it also matched the message without the header)" : "does NOT work";
+  return `header: in a filter ${filter}; header: in search ${r.headerSearchFound ? "works" : "does not work"}`;
 }
 
-/** Makes the two filters, sends the test message, waits, reports and cleans up. */
+/** An error from the check that carries what its clean-up left behind. */
+export class HeaderCheckError extends Error {
+  constructor(message: string, readonly leftovers: string[]) {
+    super(message);
+    this.name = "HeaderCheckError";
+  }
+}
+
+/**
+ * Makes the two filters, sends two messages to the mailbox itself (one with
+ * the header, one without), waits, reports and cleans up. The header's value
+ * appears nowhere else, so a filter that only searched the text can't match.
+ */
 export async function runHeaderFilterCheck(options: HeaderCheckOptions): Promise<HeaderCheckResult> {
   const fetchFn = options.fetch ?? fetch;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const word = options.token ?? `siftercheck${randomBytes(6).toString("hex")}`;
+  const headerValue = `hv${randomBytes(8).toString("hex")}`;
   const waitMs = options.waitMs ?? 90_000;
   const token = await options.getToken();
   async function gmail<T>(path: string, init: RequestInit = {}): Promise<T> {
     const headers: Record<string, string> = { authorization: `Bearer ${token}` };
     if (init.body !== undefined) headers["content-type"] = "application/json";
     const response = await fetchFn(`${GMAIL}${path}`, { ...init, headers });
-    if (!response.ok) throw new Error(`Gmail ${init.method ?? "GET"} ${path.split("?")[0]} failed (${response.status}): ${(await response.text()).slice(0, 200)}`);
+    if (!response.ok) throw new GmailError(response.status, `Gmail ${init.method ?? "GET"} ${path.split("?")[0]} failed (${response.status}): ${(await response.text()).slice(0, 200)}`);
     const text = await response.text();
     return (text ? JSON.parse(text) : {}) as T;
   }
+  function message(subject: string, extraHeader?: string): string {
+    const lines = [`From: ${options.account}`, `To: ${options.account}`, `Subject: ${subject}`];
+    if (extraHeader) lines.push(extraHeader);
+    lines.push("Content-Type: text/plain; charset=UTF-8", "", "Sent by Sifter's live-checks script to test Gmail filters. It moves this message to Trash itself.", "");
+    return Buffer.from(lines.join("\r\n"), "utf8").toString("base64url");
+  }
 
-  const result: HeaderCheckResult = { controlApplied: false, headerFilterApplied: false, headerSearchFound: false, leftovers: [] };
-  const headerQuery = `header:X-Sifter-Check:${word}`;
+  const result: HeaderCheckResult = { controlApplied: false, headerFilterApplied: false, headerFilterTooBroad: false, headerSearchFound: false, leftovers: [] };
+  const headerQuery = `header:X-Sifter-Check:${headerValue}`;
   const made: { labels: string[]; filters: string[]; messages: string[] } = { labels: [], filters: [], messages: [] };
   try {
     const control = await gmail<{ id: string }>("/labels", { method: "POST", body: JSON.stringify({ name: `_sifter-check/${word}/control` }) });
@@ -205,46 +232,53 @@ export async function runHeaderFilterCheck(options: HeaderCheckOptions): Promise
       const headerFilter = await gmail<{ id: string }>("/settings/filters", { method: "POST", body: JSON.stringify({ criteria: { query: headerQuery }, action: { addLabelIds: [header.id] } }) });
       made.filters.push(headerFilter.id);
     } catch (error) {
-      result.filterRefused = error instanceof Error ? error.message.slice(0, 200) : String(error);
+      if (!(error instanceof GmailError) || error.status !== 400) throw error;
+      result.filterRefused = error.message.slice(0, 200);
       return result;
     }
-    const raw = [
-      `From: ${options.account}`,
-      `To: ${options.account}`,
-      `Subject: Sifter live check ${word}`,
-      `X-Sifter-Check: ${word}`,
-      "Content-Type: text/plain; charset=UTF-8",
-      "",
-      "Sent by Sifter's live-checks script to test Gmail filters. It removes this message itself.",
-      "",
-    ].join("\r\n");
-    await gmail("/messages/send", { method: "POST", body: JSON.stringify({ raw: Buffer.from(raw, "utf8").toString("base64url") }) });
+    const withHeader = await gmail<{ id: string }>("/messages/send", { method: "POST", body: JSON.stringify({ raw: message(`Sifter live check ${word} A`, `X-Sifter-Check: ${headerValue}`) }) });
+    made.messages.push(withHeader.id);
+    const without = await gmail<{ id: string }>("/messages/send", { method: "POST", body: JSON.stringify({ raw: message(`Sifter live check ${word} B`) }) });
+    made.messages.push(without.id);
 
     // Counted in polls, not wall time, so a test's fake sleep runs it instantly.
     const polls = Math.max(1, Math.ceil(waitMs / POLL_MS));
     let pollsAfterControl = 0;
     for (let poll = 0; poll < polls; poll++) {
       await sleep(POLL_MS);
-      const found = await gmail<{ messages?: Array<{ id: string }> }>(`/messages?includeSpamTrash=true&q=${encodeURIComponent(`subject:${word}`)}`);
-      for (const m of found.messages ?? []) if (!made.messages.includes(m.id)) made.messages.push(m.id);
-      const labels = new Set<string>();
-      for (const id of made.messages) {
-        const m = await gmail<{ labelIds?: string[] }>(`/messages/${id}?format=minimal`);
-        for (const l of m.labelIds ?? []) labels.add(l);
-      }
-      result.controlApplied = labels.has(control.id);
-      result.headerFilterApplied = labels.has(header.id);
-      if (result.headerFilterApplied) break;
-      // Both filters run on the same delivery; once the control has run, a few more polls are enough.
-      if (result.controlApplied && ++pollsAfterControl >= POLLS_AFTER_CONTROL) break;
+      const a = new Set((await gmail<{ labelIds?: string[] }>(`/messages/${withHeader.id}?format=minimal`)).labelIds ?? []);
+      const b = new Set((await gmail<{ labelIds?: string[] }>(`/messages/${without.id}?format=minimal`)).labelIds ?? []);
+      result.controlApplied = a.has(control.id) && b.has(control.id);
+      result.headerFilterTooBroad = b.has(header.id);
+      result.headerFilterApplied = a.has(header.id) && !result.headerFilterTooBroad;
+      // Both filters run on the same delivery; once the control has run on both, a few more polls are enough.
+      if (result.controlApplied && (a.has(header.id) || ++pollsAfterControl >= POLLS_AFTER_CONTROL)) break;
     }
-    const searched = await gmail<{ messages?: unknown[] }>(`/messages?includeSpamTrash=true&q=${encodeURIComponent(headerQuery)}`);
-    result.headerSearchFound = (searched.messages?.length ?? 0) > 0;
+    const searched = await gmail<{ messages?: Array<{ id: string }> }>(`/messages?includeSpamTrash=true&q=${encodeURIComponent(headerQuery)}`);
+    const hits = new Set((searched.messages ?? []).map((m) => m.id));
+    result.headerSearchFound = hits.has(withHeader.id) && !hits.has(without.id);
     return result;
+  } catch (error) {
+    await cleanUp();
+    throw new HeaderCheckError(error instanceof Error ? error.message : String(error), result.leftovers);
   } finally {
-    for (const id of made.filters) await gmail(`/settings/filters/${id}`, { method: "DELETE" }).catch(() => result.leftovers.push(`filter ${id}`));
-    for (const id of made.messages) await gmail(`/messages/${id}/trash`, { method: "POST" }).catch(() => result.leftovers.push(`message ${id}`));
-    for (const id of made.labels) await gmail(`/labels/${id}`, { method: "DELETE" }).catch(() => result.leftovers.push(`label ${id}`));
+    await cleanUp();
+  }
+
+  async function cleanUp(): Promise<void> {
+    const filters = made.filters.splice(0);
+    const messages = made.messages.splice(0);
+    const labels = made.labels.splice(0);
+    for (const id of filters) await gmail(`/settings/filters/${id}`, { method: "DELETE" }).catch(() => result.leftovers.push(`filter ${id}`));
+    for (const id of messages) await gmail(`/messages/${id}/trash`, { method: "POST" }).catch(() => result.leftovers.push(`message ${id}`));
+    for (const id of labels) await gmail(`/labels/${id}`, { method: "DELETE" }).catch(() => result.leftovers.push(`label ${id}`));
+  }
+}
+
+class GmailError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+    this.name = "GmailError";
   }
 }
 
@@ -260,7 +294,12 @@ async function deployedAiSettings(projectId: string): Promise<AiSettings> {
   const { stdout } = await promisify(execFile)("gcloud", ["secrets", "versions", "access", "latest", "--secret", "sifter-config", "--project", projectId], { maxBuffer: 1024 * 1024 }).catch((error: { stderr?: string }) => {
     throw new Error(`Couldn't read the sifter-config secret in ${projectId}; run this in Cloud Shell signed in as a project owner. ${String(error.stderr ?? "").trim().split("\n")[0]?.slice(0, 200) ?? ""}`);
   });
-  const ai = (JSON.parse(stdout) as { ai?: AiSettings }).ai;
+  let ai: AiSettings | undefined;
+  try {
+    ai = (JSON.parse(stdout) as { ai?: AiSettings }).ai;
+  } catch {
+    throw new Error("The sifter-config secret isn't valid JSON.");
+  }
   if (!ai?.model || !ai.location) throw new Error("The sifter-config secret has no ai.model or ai.location.");
   return ai;
 }
@@ -271,11 +310,12 @@ async function main(args: string[]): Promise<void> {
     throw new Error("Usage: node scripts/live-checks.ts <project-id> <mailbox>");
   }
   const lines: string[] = ["=== Sifter live checks ==="];
+  // A bare context, not the deployed one, so the report holds no personal details; the prompt is otherwise the same.
   const context = { notes: "Live check with example senders only." };
   const ai = await deployedAiSettings(projectId);
   const models: Array<{ provider: "gemini" | "claude"; model: string; location: string }> = [];
-  if (ai.provider === "gemini") models.push({ provider: "gemini", model: ai.model, location: ai.location });
-  for (const model of CLAUDE_MODELS) models.push({ provider: "claude", model, location: CLAUDE_LOCATION });
+  if (ai.provider === "gemini" || ai.provider === "claude") models.push({ provider: ai.provider, model: ai.model, location: ai.location });
+  for (const model of CLAUDE_MODELS) if (!models.some((m) => m.model === model)) models.push({ provider: "claude", model, location: CLAUDE_LOCATION });
   for (const m of models) {
     console.error(`Running ${AI_CASES.length} commands on ${m.model}...`);
     const client = createVertexAiClient({ ...m, project: projectId, context, timeoutMs: 60_000 });
@@ -288,6 +328,7 @@ async function main(args: string[]): Promise<void> {
     if (header.leftovers.length) lines.push(`  clean-up failed for: ${header.leftovers.join(", ")}`);
   } catch (error) {
     lines.push(`header check failed: ${error instanceof Error ? error.message.slice(0, 300) : String(error)}`);
+    if (error instanceof HeaderCheckError && error.leftovers.length) lines.push(`  clean-up failed for: ${error.leftovers.join(", ")}`);
   }
   lines.push("=== end ===");
   console.log(lines.join("\n"));
