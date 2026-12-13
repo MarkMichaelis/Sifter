@@ -1,6 +1,8 @@
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parseInterpretation, type AiClient, type Interpretation } from "@sifter/ai";
-import { AI_CASES, describeHeaderCheck, runCases, runHeaderFilterCheck, scoreCase, summarize } from "./live-checks.ts";
+import { AI_CASES, describeHeaderCheck, HeaderCheckError, redact, runCases, runHeaderFilterCheck, scoreCase, summarize } from "./live-checks.ts";
 
 const ACCOUNT = "sifter-test@test-domain.example";
 
@@ -46,7 +48,7 @@ describe("AI cases", () => {
 });
 
 /** A fake Gmail that applies filters on delivery the way the test needs. */
-function fakeGmail(options: { headerFilterWorks: boolean; refuseHeaderFilter?: boolean; controlWorks?: boolean; headerMatchesEverything?: boolean; searchLags?: boolean; refuseStatus?: number }) {
+function fakeGmail(options: { headerFilterWorks: boolean; refuseHeaderFilter?: boolean; controlWorks?: boolean; controlOnlyOnHeader?: boolean; headerMatchesEverything?: boolean; searchLags?: boolean; searchFindsBoth?: boolean; refuseStatus?: number; failSecondSend?: boolean; failLabelDelete?: boolean }) {
   const labels = new Map<string, string>();
   const filters = new Map<string, { criteria: { subject?: string; query?: string }; label: string }>();
   const messages = new Map<string, { labelIds: string[]; trashed: boolean; hasHeader: boolean }>();
@@ -71,11 +73,12 @@ function fakeGmail(options: { headerFilterWorks: boolean; refuseHeaderFilter?: b
       return json({ id });
     }
     if (method === "POST" && path === "/messages/send") {
+      if (options.failSecondSend && messages.size === 1) return json({ error: "backend" }, 500);
       const raw = Buffer.from(body.raw, "base64url").toString("utf8");
       const headerValue = /^X-Sifter-Check: (\S+)/m.exec(raw)?.[1];
       const applied: string[] = ["INBOX", "SENT"];
       for (const f of filters.values()) {
-        if (f.criteria.subject && options.controlWorks !== false && raw.includes(f.criteria.subject)) applied.push(f.label);
+        if (f.criteria.subject && options.controlWorks !== false && raw.includes(f.criteria.subject) && (!options.controlOnlyOnHeader || headerValue !== undefined)) applied.push(f.label);
         const queryValue = f.criteria.query?.split(":").pop();
         if (f.criteria.query && (options.headerMatchesEverything || (options.headerFilterWorks && headerValue === queryValue))) applied.push(f.label);
       }
@@ -88,7 +91,7 @@ function fakeGmail(options: { headerFilterWorks: boolean; refuseHeaderFilter?: b
       if (options.searchLags) return json({});
       const all = [...messages.entries()];
       if (q.startsWith("header:")) {
-        const hits = options.headerMatchesEverything ? all : options.headerFilterWorks ? all.filter(([, m]) => m.hasHeader) : [];
+        const hits = options.headerMatchesEverything || options.searchFindsBoth ? all : options.headerFilterWorks ? all.filter(([, m]) => m.hasHeader) : [];
         return json({ messages: hits.map(([id]) => ({ id })) });
       }
       return json({ messages: all.map(([id]) => ({ id })) });
@@ -102,6 +105,7 @@ function fakeGmail(options: { headerFilterWorks: boolean; refuseHeaderFilter?: b
       filters.delete(path.split("/")[3]!);
       return new Response(null, { status: 204 });
     }
+    if (method === "DELETE" && path.startsWith("/labels/") && options.failLabelDelete) return json({ error: "nope" }, 500);
     if (method === "DELETE" && path.startsWith("/labels/")) {
       labels.delete(path.split("/")[2]!);
       return new Response(null, { status: 204 });
@@ -181,5 +185,48 @@ describe("header: filter check", () => {
     await expect(runHeaderFilterCheck({ ...fast, fetch: gmail.fetchFn })).rejects.toThrow(/503/);
     expect(gmail.filters.size).toBe(0);
     expect(gmail.labels.size).toBe(0);
+  });
+  it("is inconclusive when the control filter labelled only one of the two messages", async () => {
+    const gmail = fakeGmail({ headerFilterWorks: true, controlOnlyOnHeader: true });
+    const result = await runHeaderFilterCheck({ ...fast, fetch: gmail.fetchFn });
+    expect(describeHeaderCheck(result)).toMatch(/^inconclusive/);
+  });
+
+  it("doesn't call search working when it also finds the message without the header", async () => {
+    const gmail = fakeGmail({ headerFilterWorks: true, searchFindsBoth: true });
+    const result = await runHeaderFilterCheck({ ...fast, fetch: gmail.fetchFn });
+    expect(result.headerSearchFound).toBe(false);
+  });
+
+  it("calls search inconclusive when even the subject word isn't searchable yet", async () => {
+    const gmail = fakeGmail({ headerFilterWorks: true, searchLags: true });
+    const result = await runHeaderFilterCheck({ ...fast, fetch: gmail.fetchFn });
+    expect(result.searchIndexed).toBe(false);
+    expect(describeHeaderCheck(result)).toMatch(/header: in search: inconclusive/);
+  });
+
+  it("reports what clean-up left behind, on success and when the check fails", async () => {
+    const ok = await runHeaderFilterCheck({ ...fast, fetch: fakeGmail({ headerFilterWorks: true, failLabelDelete: true }).fetchFn });
+    expect(ok.leftovers).toHaveLength(2);
+    const failing = fakeGmail({ headerFilterWorks: true, failSecondSend: true, failLabelDelete: true });
+    const error = await runHeaderFilterCheck({ ...fast, fetch: failing.fetchFn }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(HeaderCheckError);
+    expect((error as HeaderCheckError).leftovers).toHaveLength(2);
+    expect([...failing.messages.values()].every((m) => m.trashed)).toBe(true);
+  });
+});
+
+describe("the script itself", () => {
+  it("starts under plain Node and prints its usage without arguments", () => {
+    const script = fileURLToPath(new URL("./live-checks.ts", import.meta.url));
+    const run = spawnSync(process.execPath, [script], { encoding: "utf8" });
+    expect(run.stderr.trim()).toBe("Usage: node scripts/live-checks.ts <project-id> <mailbox>");
+    expect(run.status).toBe(1);
+  });
+
+  it("keeps the mailbox and project out of report lines", () => {
+    expect(redact("Signing as sifter-runtime@my-proj.iam.gserviceaccount.com for owner@corp.example in my-proj failed", "my-proj", "owner@corp.example")).toBe(
+      "Signing as sifter-runtime@<project>.iam.gserviceaccount.com for <mailbox> in <project> failed",
+    );
   });
 });
