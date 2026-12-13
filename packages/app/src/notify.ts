@@ -211,7 +211,13 @@ function cleanSubject(raw: string, keepAddresses = false, budget = Number.POSITI
       room -= chars.length;
       continue;
     }
-    if (!part.whole) out += chars.slice(0, room).join("");
+    if (!part.whole) {
+      // A cut inside a word that could hold a host drops that word, so "evil.com1" cut before its "1" can't
+      // leave a bare host; a plain word is just cut.
+      const kept = chars.slice(0, room).join("");
+      const tail = /\s/.test(chars[room]!) ? "" : (/\S+$/.exec(kept)?.[0] ?? "");
+      out += /[.:/@]/.test(tail) ? kept.slice(0, kept.length - tail.length) : kept;
+    }
     break;
   }
   return out.trim();

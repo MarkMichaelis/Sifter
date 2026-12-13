@@ -197,6 +197,14 @@ describe("notificationFor", () => {
       expect(message.length).toBeLessThanOrEqual(1024);
       expect(message.includes("evil.example") === message.includes("login.evil.example@x.example")).toBe(true);
     }
+    for (const token of ["evil.com1", "1.2.3.4567"]) {
+      for (const auth of [signed, undefined]) {
+        for (let pad = 990; pad <= 1024; pad++) {
+          const message = notificationFor("user@example.com", headers({ From: "no-reply@accounts.provider.example", To: "user@example.com", Subject: `${"x".repeat(pad)} ${token} tail`, ...(auth ? { "Authentication-Results": auth } : {}) }), true).message;
+          expect(message).not.toMatch(/evil\.com(?!1)|1\.2\.3\.4(?!567)/);
+        }
+      }
+    }
     expect(push("Go to a@evil.example./login now", signed)).not.toContain("evil.example");
     for (const tail of ["a@evil.example.\u0440\u0444/login", "a@evil.example.\u4e2d\u56fd", "a@evil.example\u00e9/login", "a@evil.example_/login", "a@evil.example\\login", "\u00e9a@evil.example"]) {
       expect(push(`Go to ${tail} now`, signed)).not.toContain("evil.example");
