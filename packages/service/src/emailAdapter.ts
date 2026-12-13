@@ -570,7 +570,7 @@ export function renderPreviewHtml(change: Change, note?: string): string {
     parts.push(
       p(table.caption),
       `<table style="border-collapse:collapse;font-size:13px"><tr>${table.columns.map((c) => cell("th", c)).join("")}</tr>${table.rows
-        .map((row) => `<tr>${row.map((c) => cell("td", c)).join("")}</tr>`)
+        .map((row) => `<tr>${row.map((c, i) => (i === 0 ? cell("td", c).replace("vertical-align:top", "vertical-align:top;white-space:nowrap") : cell("td", c))).join("")}</tr>`)
         .join("")}</table>`,
     );
   }
