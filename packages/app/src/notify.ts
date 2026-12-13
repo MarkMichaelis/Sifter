@@ -171,24 +171,32 @@ function safeUrl(site: string, raw: string): string | undefined {
   return parsed.href;
 }
 
-/** The subject as pushed: hidden characters dropped, spacing folded, and every link replaced, since the sender wrote it. */
-/** The local part of a plain address, read back from the "@" before a domain the link pattern found. */
-const LOCAL_PART = /(?<![A-Za-z0-9._%+@:/-])[A-Za-z0-9._%+-]{1,64}$/;
+/**
+ * A whole plain email address in running text: nothing address-like touching it on either side, a domain
+ * ending in a label of letters, and no "www." host, so a phone shows it as an address, not a web link.
+ */
+const ADDRESS_IN_TEXT = /(?<![A-Za-z0-9._%+@:/-])(?![Ww]{3}\.)[A-Za-z0-9._%+-]{1,64}@(?![Ww]{3}\.)(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?![A-Za-z0-9@/:?#-]|\.[A-Za-z0-9])/g;
 
+/**
+ * The subject as pushed: hidden characters dropped, spacing folded, and every link replaced, since the sender
+ * wrote it; from a DKIM-verified sender, whole plain email addresses are kept.
+ */
 function cleanSubject(raw: string, keepAddresses = false): string {
   // Folded to compatibility forms first, so a full-width "ｗｗｗ" or an ideographic full stop can't hide a link.
   // Capped again after folding, since one character can fold into several.
   const cap = (text: string) => [...text].slice(0, MAX_SUBJECT_READ).join("");
   const read = cap(cap(raw).normalize("NFKC")).replace(/[\u3002\uff61]/g, ".");
   const text = read.replace(/\s+/g, " ").replace(HIDDEN, "").replace(/\s+/g, " ");
-  return text
-    .replace(LINK, (link: string, offset: number) => {
-      // From a signed sender, the domain of a plain address stays, so "Security alert for someone@example.org"
-      // names the account (decision 72). Only a whole plain address counts: no port, path or scheme.
-      if (!keepAddresses || text[offset - 1] !== "@") return "[link removed]";
-      const local = LOCAL_PART.exec(text.slice(Math.max(0, offset - 65), offset - 1))?.[0];
-      const address = local ? `${local}@${link}` : "";
-      return address && address.length <= 254 && PLAIN_ADDRESS.test(address) ? link : "[link removed]";
-    })
-    .trim();
+  const unlinked = (part: string) => part.replace(LINK, "[link removed]");
+  if (!keepAddresses) return unlinked(text).trim();
+  // From a signed sender, a whole plain address stays as one unit, so "Security alert for someone@example.org"
+  // names the account (decision 73); links are removed from the text around it.
+  let out = "";
+  let last = 0;
+  for (const match of text.matchAll(ADDRESS_IN_TEXT)) {
+    if (match[0].length > 254) continue;
+    out += unlinked(text.slice(last, match.index)) + match[0];
+    last = match.index + match[0].length;
+  }
+  return (out + unlinked(text.slice(last))).trim();
 }

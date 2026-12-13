@@ -183,6 +183,14 @@ describe("notificationFor", () => {
       notificationFor("user@example.com", headers({ From: "no-reply@accounts.provider.example", Subject: subject, ...(auth ? { "Authentication-Results": auth } : {}) }), true).message;
     expect(push("Security alert for someone@example.org", signed)).toBe("Security alert for someone@example.org");
     expect(push("Alert for a.b+c@mail.example.co.uk, please check", signed)).toBe("Alert for a.b+c@mail.example.co.uk, please check");
+    expect(push("Security alert for first.last@example.org", signed)).toBe("Security alert for first.last@example.org");
+    // An address is kept or removed whole, never leaving a bare domain behind.
+    expect(push("Go to login.example@evil.example now", signed)).toBe("Go to login.example@evil.example now");
+    expect(push("Go to a@www.evil.example now", signed)).toBe("Go to a@[link removed] now");
+    expect(push("Go to a@WWW.evil.example or WWW.evil.example@x.example now", signed)).not.toContain("evil.example");
+    expect(push("Go to a@1.2.3.4 now", signed)).toBe("Go to a@[link removed] now");
+    expect(push(`Go to x:${"a".repeat(64)}@evil.example now`, signed)).not.toContain("evil.example");
+    expect(push(`Go to ${"a".repeat(65)}@evil.example now`, signed)).not.toContain("evil.example");
     // Not from a signed sender: the address's domain is still a link.
     expect(push("Security alert for someone@example.org")).toBe("Security alert for someone@[link removed]");
     // Links stay removed, even from a signed sender, and even beside an address.
