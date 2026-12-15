@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { gmailPhoneSearchUrl, gmailSearchLink, MAX_GMAIL_LINK_LENGTH } from "../src/gmailLink.js";
+import { gmailPhoneSearchUrl, gmailSearchLink, gmailSearchUrl, MAX_GMAIL_LINK_LENGTH } from "../src/gmailLink.js";
 
 describe("gmailSearchLink", () => {
   it("opens the rule's Gmail search in the account's own Gmail", () => {
@@ -18,11 +18,12 @@ describe("gmailSearchLink", () => {
   });
 
   it("gives no link when the phone link would be too long, so the two links come together or not at all", () => {
-    const from = Array.from({ length: 400 }, (_, i) => `s${i}@b.example`);
-    let n = 1;
-    while ((gmailSearchLink("user@example.com", { from: from.slice(0, n + 1) }) as { url?: string }).url) n++;
-    const last = gmailSearchLink("user@example.com", { from: from.slice(0, n) }) as { url: string; phoneUrl: string };
-    expect(last.phoneUrl.length).toBeLessThanOrEqual(MAX_GMAIL_LINK_LENGTH);
+    // A web link of exactly 2,000 characters: the phone link, a few characters longer, is over the limit.
+    const base = gmailSearchLink("user@example.com", { hasWords: "x" }) as { url: string };
+    const words = "x".repeat(MAX_GMAIL_LINK_LENGTH - base.url.length + 1);
+    const query = (gmailSearchLink("user@example.com", { hasWords: "x".repeat(10) }) as { query: string }).query.replace("x".repeat(10), words);
+    expect(gmailSearchUrl("user@example.com", query)!.length).toBe(MAX_GMAIL_LINK_LENGTH);
+    expect(gmailSearchLink("user@example.com", { hasWords: words })).toEqual({ missing: "too-long" });
   });
 
   it("encodes characters that would end or change the search, such as + in a plus address and #", () => {

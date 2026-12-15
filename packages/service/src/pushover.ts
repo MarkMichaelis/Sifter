@@ -1,4 +1,3 @@
-import { gmailPhoneSearchUrl } from "@sifter/core";
 import { log as serviceLog } from "./server.js";
 
 /** Pushover's message API (https://pushover.net/api). */
@@ -122,8 +121,7 @@ export function pushForReply(account: string, kind: ReplyKind): PushNote {
   return {
     title: `Sifter: ${account}`,
     message: MESSAGES[kind],
-    // A push is read on the phone, so the link is in the format the Gmail app leaves to the browser (#148).
-    url: gmailPhoneSearchUrl(account, "in:inbox") ?? `https://mail.google.com/mail/?authuser=${encodeURIComponent(account)}#inbox`,
+    url: `https://mail.google.com/mail/?authuser=${encodeURIComponent(account)}#inbox`,
     urlTitle: "Open Gmail",
   };
 }

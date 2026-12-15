@@ -229,7 +229,7 @@ describe("notificationFor", () => {
 
   it("falls back when the Message-ID isn't a plain msg-id or its link would be too long for Pushover", () => {
     expect(notificationFor("user@example.com", headers({ From: "a@b.example", Subject: "s", "Message-ID": "<(x)@b.example>" }), true).url).toBe("https://mail.google.com/mail/mu/mp/?authuser=user%40example.com#tl/search/in%3Atrash");
-    expect(notificationFor("user@example.com", headers({ From: "a@b.example", Subject: "s", "Message-ID": `<${"+".repeat(200)}@b.example>` }), false).url).toBe("https://mail.google.com/mail/mu/mp/?authuser=user%40example.com#tl/search/in%3Ainbox");
+    expect(notificationFor("user@example.com", headers({ From: "a@b.example", Subject: "s", "Message-ID": `<${"+".repeat(200)}@b.example>` }), false).url).toBe("https://mail.google.com/mail/?authuser=user%40example.com#search/in%3Ainbox");
   });
 
   it("names the recipient: a To address from a verified sender or one of yours, else Gmail's own Delivered-To", () => {
@@ -260,6 +260,6 @@ describe("notificationFor", () => {
 
   it("falls back to Trash or the inbox when the Message-ID can't be searched", () => {
     expect(notificationFor("user@example.com", headers({ From: "a@b.example", Subject: "s", "Message-ID": "<has space@x>" }), true).url).toBe("https://mail.google.com/mail/mu/mp/?authuser=user%40example.com#tl/search/in%3Atrash");
-    expect(notificationFor("user@example.com", headers({ From: "a@b.example", Subject: "s" }), false).url).toBe("https://mail.google.com/mail/mu/mp/?authuser=user%40example.com#tl/search/in%3Ainbox");
+    expect(notificationFor("user@example.com", headers({ From: "a@b.example", Subject: "s" }), false).url).toBe("https://mail.google.com/mail/?authuser=user%40example.com#search/in%3Ainbox");
   });
 });
