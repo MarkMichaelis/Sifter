@@ -27,39 +27,40 @@ const FORMAT = [
   "Fix the message and send it again.",
 ].join("\n");
 
-const DASH = String.raw`(?::|--|—|–)`;
+const DASH = String.raw`(?::|--|-(?=\s)|—|–)`;
+
+// An item label such as **R1.**, R1:, R1 -, `A1`, or a label alone on its line.
+const LABEL = new RegExp(
+  String.raw`^(?:[-*+]\s+|\d+[.)]\s+)?[*_\x60]*([RANQ])(\d+)(?:[*_\x60]*\s*(?:[.)]|${DASH})|[*_\x60]+(?=\s|$)|\s*$)[*_\x60]*\s*(.*)$`,
+);
 
 /**
  * Parses a heading line. Returns { section, rest } when the line opens a report
  * section (rest is any content on the same line), { section: null } for another
- * marked heading, and undefined for an ordinary line.
+ * Markdown (#) heading, and undefined for an ordinary line.
  */
 function headingOf(line) {
   const trimmed = line.trim();
+  if (LABEL.test(trimmed)) return undefined; // an item, even when it is all bold
   const hash = /^#{1,6}\s+(.*)$/.exec(trimmed);
-  const body = hash ? hash[1] : trimmed;
+  let body = hash ? hash[1] : trimmed;
+  let rest = "";
   const bold = /^(\*\*|__)(.+?)\1(.*)$/.exec(body);
-  let title;
-  let rest;
-  if (bold) [title, rest] = [bold[2], bold[3]];
-  else if (hash) [title, rest] = [body, ""];
-  else {
-    const plain = new RegExp(String.raw`^([A-Za-z ]+?)\s*${DASH}\s*(.*)$`).exec(body) ?? /^([A-Za-z ]+)$/.exec(body);
-    if (!plain) return undefined;
-    [title, rest] = [plain[1], plain[2] ?? ""];
-  }
-  title = title.replace(/:\s*$/, "").replace(/\s*\(\d+\)\s*$/, "").trim().toLowerCase();
-  rest = rest.replace(new RegExp(String.raw`^\s*:?\s*(?:\(\d+\))?\s*${DASH}?\s*`), "").trim();
+  if (bold) [body, rest] = [bold[2], bold[3]];
+  const split = new RegExp(String.raw`^([^:—–]+?)\s*${DASH}\s*(.*)$`).exec(body);
+  if (split) [body, rest] = [split[1], `${split[2]} ${rest}`];
+  const title = body.replace(/^[^A-Za-z]+/, "").replace(/\s*\(.*\)\s*$/, "").trim().toLowerCase();
+  rest = rest.replace(new RegExp(String.raw`^\s*:?\s*(?:\(.*?\))?\s*${DASH}?\s*`), "").trim();
   const section = SECTIONS.find((s) => s.name.toLowerCase() === title);
-  if (section) return { section, rest };
-  if ((hash || bold) && rest === "") return { section: null, rest: "" };
-  return undefined;
+  if (section) {
+    // An unmarked "Results: 5 passed." is prose; only "Name:" with nothing, None or an item opens a section.
+    const marked = hash || bold;
+    if (!marked && !(split || /^[A-Za-z ]+$/.test(trimmed))) return undefined;
+    if (!marked && rest && !isNone(rest) && !LABEL.test(rest)) return undefined;
+    return { section, rest };
+  }
+  return hash ? { section: null, rest: "" } : undefined;
 }
-
-// An item label such as **R1.**, R1:, `A1`, needing a delimiter or closing markup after the number.
-const LABEL = new RegExp(
-  String.raw`^(?:[-*+]\s+|\d+[.)]\s+)?[*_\x60]*([RANQ])(\d+)(?:[*_\x60]*\s*(?:[.)]|${DASH})|[*_\x60]+(?=\s|$))[*_\x60]*\s*(.*)$`,
-);
 
 function labelOf(line) {
   const match = LABEL.exec(line);
@@ -74,6 +75,9 @@ function isNone(line) {
   return /^(?:[-*+]\s+)?[*_]*none\b/i.test(line.trim());
 }
 
+const QUOTE = /^["\u201C'\u2018>*_]/;
+const QUOTE_PROBLEM = "Each Q item opens with a short quote of the user's question, in quotation marks.";
+
 function checkReply(text) {
   const problems = [];
   const seen = [];
@@ -81,7 +85,14 @@ function checkReply(text) {
   let current = null;
   let inFence = false;
 
+  let pendingQuote = false;
+
   const checkLine = (line) => {
+    if (pendingQuote) {
+      pendingQuote = false;
+      if (!QUOTE.test(line)) problems.push(QUOTE_PROBLEM);
+      return;
+    }
     const label = labelOf(line);
     if (!current) {
       if (label) problems.push(`"${line.slice(0, 40)}" carries an item number outside its report section. Put ${label.letter} items under their section heading.`);
@@ -103,8 +114,9 @@ function checkReply(text) {
       return;
     }
     counts.set(current.name, counts.get(current.name) + 1);
-    if (current.name === "Questions" && !/^["“'‘>*_]/.test(label.rest)) {
-      problems.push("Each Q item opens with a short quote of the user's question, in quotation marks.");
+    if (current.name === "Questions") {
+      if (label.rest === "") pendingQuote = true; // the quote may start the next line
+      else if (!QUOTE.test(label.rest)) problems.push(QUOTE_PROBLEM);
     }
   };
 
@@ -114,12 +126,13 @@ function checkReply(text) {
       continue;
     }
     if (inFence || raw.trim() === "" || /^\s/.test(raw)) continue; // fenced, blank and nested lines
+    if (/^([-*_])(\s*\1){2,}\s*$/.test(raw)) continue; // horizontal rule
     const heading = headingOf(raw);
     if (heading !== undefined) {
       current = heading.section;
       if (current) {
         seen.push(current);
-        counts.set(current.name, 0);
+        if (!counts.has(current.name)) counts.set(current.name, 0);
         if (heading.rest) checkLine(heading.rest);
       }
       continue;
@@ -127,6 +140,7 @@ function checkReply(text) {
     checkLine(raw.trim());
   }
 
+  if (pendingQuote) problems.push(QUOTE_PROBLEM);
   if (!seen.some((s) => s.name === "Assumptions")) {
     problems.push("The Assumptions section is missing. Add it, with A1, A2, ... or \"None\".");
   } else if (counts.get("Assumptions") === 0) {
