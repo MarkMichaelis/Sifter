@@ -104,7 +104,7 @@ describe("pushForReply", () => {
     expect(push).toEqual({
       title: "Sifter: user@example.com",
       message: 'Your preview is ready. Reply "yes" in Gmail to apply it.',
-      url: "https://mail.google.com/mail/?authuser=user%40example.com#inbox",
+      url: "https://mail.google.com/mail/mu/mp/?authuser=user%40example.com#tl/search/in%3Ainbox",
       urlTitle: "Open Gmail",
     });
   });
