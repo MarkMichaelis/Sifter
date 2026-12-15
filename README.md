@@ -2,13 +2,13 @@
 
 Manage Gmail filters with plain-English email commands.
 
-[![Sifter at a glance: email a plain-English command to your own +sift address, check the preview, reply "yes" to apply or "undo" to reverse it. Sifter finds the real sender, keeps grouped rules under Gmail's limits, tidies old filters after approval, keeps command mail out of the inbox, logs every change, serves several accounts and pushes codes and alerts to your phone. It accepts only your own commands, never obeys mail, and never forwards or deletes for good.](docs/sifter-infographic.svg)](docs/sifter-infographic.svg)
+[![Sifter at a glance: manage Gmail filters by emailing plain-English commands to your own +sift address, with a preview, undo and safety checks.](docs/sifter-infographic.svg)](docs/sifter-infographic.svg)
 
 *Sifter on one page. A [PNG copy](docs/sifter-infographic.png) is there for slides and email.*
 
 Reply to any message, address the reply to your own `+sift` (or `+sifter`) address, and say what you want: "archive anything like this", "label these Receipts and skip the inbox". Sifter works out what to match, shows you a preview, and creates the Gmail filter. It works from the Gmail app on any device, with nothing to install.
 
-> **Status:** planning and early development. Phase 1 (filters) is not usable yet.
+> **Status:** phase 1's filter commands are built and covered by automated tests. Live checks on a real mailbox are still open, and Sifter isn't ready for general use yet.
 
 ## Why
 
