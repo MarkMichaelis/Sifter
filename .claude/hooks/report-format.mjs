@@ -27,18 +27,42 @@ const FORMAT = [
   "Fix the message and send it again.",
 ].join("\n");
 
-/** Returns the section a heading line opens, null for another heading, undefined for a non-heading. */
+const DASH = String.raw`(?::|--|—|–)`;
+
+/**
+ * Parses a heading line. Returns { section, rest } when the line opens a report
+ * section (rest is any content on the same line), { section: null } for another
+ * marked heading, and undefined for an ordinary line.
+ */
 function headingOf(line) {
   const trimmed = line.trim();
-  const match = /^#{1,6}\s+(.+?)\s*$/.exec(trimmed) ?? /^\*\*([^*]+)\*\*\s*$/.exec(trimmed);
-  if (!match) return undefined;
-  const title = match[1].replace(/\*/g, "").replace(/:\s*$/, "").trim().toLowerCase();
-  return SECTIONS.find((s) => s.name.toLowerCase() === title) ?? null;
+  const hash = /^#{1,6}\s+(.*)$/.exec(trimmed);
+  const body = hash ? hash[1] : trimmed;
+  const bold = /^(\*\*|__)(.+?)\1(.*)$/.exec(body);
+  let title;
+  let rest;
+  if (bold) [title, rest] = [bold[2], bold[3]];
+  else if (hash) [title, rest] = [body, ""];
+  else {
+    const plain = new RegExp(String.raw`^([A-Za-z ]+?)\s*${DASH}\s*(.*)$`).exec(body) ?? /^([A-Za-z ]+)$/.exec(body);
+    if (!plain) return undefined;
+    [title, rest] = [plain[1], plain[2] ?? ""];
+  }
+  title = title.replace(/:\s*$/, "").replace(/\s*\(\d+\)\s*$/, "").trim().toLowerCase();
+  rest = rest.replace(new RegExp(String.raw`^\s*:?\s*(?:\(\d+\))?\s*${DASH}?\s*`), "").trim();
+  const section = SECTIONS.find((s) => s.name.toLowerCase() === title);
+  if (section) return { section, rest };
+  if ((hash || bold) && rest === "") return { section: null, rest: "" };
+  return undefined;
 }
 
-/** Returns { label, rest } for a top-level line that starts with an item label such as R1. */
+// An item label such as **R1.**, R1:, `A1`, needing a delimiter or closing markup after the number.
+const LABEL = new RegExp(
+  String.raw`^(?:[-*+]\s+|\d+[.)]\s+)?[*_\x60]*([RANQ])(\d+)(?:[*_\x60]*\s*(?:[.)]|${DASH})|[*_\x60]+(?=\s|$))[*_\x60]*\s*(.*)$`,
+);
+
 function labelOf(line) {
-  const match = /^(?:[-*+]\s+|\d+[.)]\s+)?\**([RANQ])(\d+)\b[.:)]?\**\s*(.*)$/.exec(line);
+  const match = LABEL.exec(line);
   return match ? { letter: match[1], rest: match[3] } : null;
 }
 
@@ -47,55 +71,65 @@ function isListItem(line) {
 }
 
 function isNone(line) {
-  return /^(?:[-*+]\s+)?\**none\b/i.test(line.trim());
+  return /^(?:[-*+]\s+)?[*_]*none\b/i.test(line.trim());
 }
 
-export function checkReply(text) {
+function checkReply(text) {
   const problems = [];
   const seen = [];
   const counts = new Map();
   let current = null;
+  let inFence = false;
 
-  for (const raw of text.split(/\r?\n/)) {
-    const heading = headingOf(raw);
-    if (heading !== undefined) {
-      current = heading;
-      if (heading) {
-        seen.push(heading);
-        counts.set(heading.name, 0);
-      }
-      continue;
-    }
-    if (/^\s{2,}/.test(raw) || raw.trim() === "") continue; // nested lines and blanks
-    const line = raw.trim();
+  const checkLine = (line) => {
     const label = labelOf(line);
-
     if (!current) {
       if (label) problems.push(`"${line.slice(0, 40)}" carries an item number outside its report section. Put ${label.letter} items under their section heading.`);
-      continue;
+      return;
     }
-
     if (current.name === "Assumptions" && isNone(line)) {
-      counts.set(current.name, (counts.get(current.name) ?? 0) + 1);
-      continue;
+      counts.set(current.name, counts.get(current.name) + 1);
+      return;
     }
     if (!label) {
-      if (isListItem(line)) problems.push(`An item under ${current.name} has no ${current.letter} number: "${line.slice(0, 40)}". Number it ${current.letter}1, ${current.letter}2, ...`);
-      continue;
+      // A list after a numbered item is that item's own list, such as its options.
+      if (isListItem(line) && counts.get(current.name) === 0) {
+        problems.push(`An item under ${current.name} has no ${current.letter} number: "${line.slice(0, 40)}". Number it ${current.letter}1, ${current.letter}2, ...`);
+      }
+      return;
     }
     if (label.letter !== current.letter) {
       problems.push(`An item under ${current.name} is numbered with ${label.letter}; items there use ${current.letter} numbers.`);
-      continue;
+      return;
     }
-    counts.set(current.name, (counts.get(current.name) ?? 0) + 1);
-    if (current.name === "Questions" && !/["“”>]/.test(label.rest)) {
+    counts.set(current.name, counts.get(current.name) + 1);
+    if (current.name === "Questions" && !/^["“'‘>*_]/.test(label.rest)) {
       problems.push("Each Q item opens with a short quote of the user's question, in quotation marks.");
     }
+  };
+
+  for (const raw of text.split(/\r?\n/)) {
+    if (/^\s*(```|~~~)/.test(raw)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence || raw.trim() === "" || /^\s/.test(raw)) continue; // fenced, blank and nested lines
+    const heading = headingOf(raw);
+    if (heading !== undefined) {
+      current = heading.section;
+      if (current) {
+        seen.push(current);
+        counts.set(current.name, 0);
+        if (heading.rest) checkLine(heading.rest);
+      }
+      continue;
+    }
+    checkLine(raw.trim());
   }
 
   if (!seen.some((s) => s.name === "Assumptions")) {
     problems.push("The Assumptions section is missing. Add it, with A1, A2, ... or \"None\".");
-  } else if ((counts.get("Assumptions") ?? 0) === 0) {
+  } else if (counts.get("Assumptions") === 0) {
     problems.push("The Assumptions section is empty. List A1, A2, ... or write \"None\".");
   }
   for (const [name, count] of counts) {
@@ -109,8 +143,8 @@ export function checkReply(text) {
   return problems;
 }
 
-export function checkCard(question) {
-  return /^\s*N\d+\s*[:.\-]/.test(question ?? "")
+function checkCard(question) {
+  return /^\s*(?:\*\*|\()?N\d+(?:[:.]\*\*|\*\*:?|\)|\s*(?:[:.\-]|—|–))/.test(question)
     ? []
     : ["The decision card's question does not start with its N number. Start it with the same N number its Needs you item has, for example \"N3: ...\"."];
 }
@@ -124,8 +158,9 @@ function main() {
   }
   const tool = input?.tool_name;
   const args = input?.tool_input ?? {};
-  const problems =
-    tool === REPLY_TOOL ? checkReply(String(args.text ?? "")) : tool === CARD_TOOL ? checkCard(String(args.question ?? "")) : [];
+  const field = tool === REPLY_TOOL ? args.text : tool === CARD_TOOL ? args.question : undefined;
+  if (typeof field !== "string" || field.trim() === "") process.exit(0); // nothing we can check
+  const problems = tool === REPLY_TOOL ? checkReply(field) : checkCard(field);
   if (problems.length === 0) process.exit(0);
   process.stderr.write(`Report format check failed:\n- ${problems.join("\n- ")}\n\n${FORMAT}\n`);
   process.exit(2);
