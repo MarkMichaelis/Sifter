@@ -860,13 +860,13 @@ describe("respondToCommand", () => {
     expect(t.notes).toHaveLength(1);
   });
 
-  it("opens the preview with the Gmail link, the app search and the mailbox, then the search to paste into the Gmail app", async () => {
+  it("opens the preview with the Gmail link, the phone link and the mailbox", async () => {
     const t = setup([]);
     const link = "https://mail.google.com/mail/?authuser=user%40example.com#search/list%3Abilling.acme.example";
     const change = await t.app.planRule(ctx, createRule.intent === "create" ? createRule.rule : never(), { changeId: "o1", processInbox: false });
     const lines = renderPreview(change).split("\n");
     expect(lines[0]).toBe(`Open these messages in Gmail: ${link}`);
-    expect(lines[1]).toBe("In the Gmail app, search for: list:billing.acme.example");
+    expect(lines[1]).toBe("On your phone: https://mail.google.com/mail/mu/mp/?authuser=user%40example.com#tl/search/list%3Abilling.acme.example");
     expect(lines[2]).toBe("Mailbox: user@example.com");
     expect(lines.findIndex((l) => l.startsWith("This matches"))).toBeGreaterThan(2);
   });
@@ -884,7 +884,8 @@ describe("respondToCommand", () => {
     expect(anchor).toBeGreaterThan(-1);
     expect(anchor).toBeLessThan(html.indexOf("This matches"));
     expect(html).toContain("Mailbox: user@example.com");
-    expect(html).toContain("<code>list:billing.acme.example</code>");
+    // The phone link comes right after, in the format the Gmail app leaves to the browser (#148).
+    expect(html.indexOf('<a href="https://mail.google.com/mail/mu/mp/?authuser=user%40example.com#tl/search/list%3Abilling.acme.example">On your phone, open them here</a>')).toBeGreaterThan(anchor);
     expect(html).toMatch(/<table[^>]*>[\s\S]*<th[^>]*>Date<\/th>[\s\S]*<th[^>]*>Subject<\/th>/);
     expect(html).toContain("&lt;b&gt;Bold&lt;/b&gt; &amp; &quot;quoted&quot; &lt;script&gt;x&lt;/script&gt;");
     expect(html).not.toMatch(/<script|<b>/);
@@ -895,8 +896,9 @@ describe("respondToCommand", () => {
     expect(odd).toContain("&lt;i&gt;AI&lt;/i&gt;");
     expect(odd).toContain("<p>Note &lt;u&gt;here&lt;/u&gt;</p>");
     expect(odd).not.toMatch(/<i>|<u>/);
-    // Sifter's own link is the only link in the markup.
-    expect(odd.match(/<a\b/g)).toHaveLength(1);
+    // Sifter's own two Gmail links are the only links in the markup.
+    expect(odd.match(/<a\b/g)).toHaveLength(2);
+    expect([...odd.matchAll(/<a href="([^"]*)"/g)].map((m) => m[1]!.replace(/\?.*/, ""))).toEqual(["https://mail.google.com/mail/", "https://mail.google.com/mail/mu/mp/"]);
     // Conditions the words leave out are said, so the text never claims a wider search than the link runs.
     const narrower = renderPreviewHtml({ ...change, rule: { ...change.rule, criteria: { from: ["a@x.example"], hasAttachment: true } } });
     expect(narrower).toContain("Open the 2 messages from a@x.example, with more conditions in Gmail</a>");
@@ -920,6 +922,7 @@ describe("respondToCommand", () => {
     const list = renderRules(ctx.account, await t.app.listRules(ctx), [group]);
     expect(list).toContain(`\n  Gmail: ${link}`);
     expect(list).toContain("\n  Gmail: https://mail.google.com/mail/?authuser=user%40example.com#search/from%3A%28news%40shop.example%29");
+    expect(list).toContain("\n  Phone: https://mail.google.com/mail/mu/mp/?authuser=user%40example.com#tl/search/from%3A%28news%40shop.example%29");
   });
 
   it("says a header rule's link leaves the header out, and that it can show more mail", async () => {

@@ -1,14 +1,28 @@
 import { describe, expect, it } from "vitest";
-import { gmailSearchLink, MAX_GMAIL_LINK_LENGTH } from "../src/gmailLink.js";
+import { gmailPhoneSearchUrl, gmailSearchLink, MAX_GMAIL_LINK_LENGTH } from "../src/gmailLink.js";
 
 describe("gmailSearchLink", () => {
   it("opens the rule's Gmail search in the account's own Gmail", () => {
     const link = gmailSearchLink("user@example.com", { listId: ["billing.acme.example"], subjectWords: "March invoice" });
     expect(link).toEqual({
       url: "https://mail.google.com/mail/?authuser=user%40example.com#search/subject%3A%28March%20invoice%29%20list%3Abilling.acme.example",
+      phoneUrl: "https://mail.google.com/mail/mu/mp/?authuser=user%40example.com#tl/search/subject%3A%28March%20invoice%29%20list%3Abilling.acme.example",
       query: "subject:(March invoice) list:billing.acme.example",
       withoutHeader: false,
     });
+  });
+
+  it("gives a phone link in Gmail's mobile web format, which the Gmail app doesn't take over (#148)", () => {
+    expect(gmailPhoneSearchUrl("user+x@example.com", "from:(a@b.example) #1")).toBe("https://mail.google.com/mail/mu/mp/?authuser=user%2Bx%40example.com#tl/search/from%3A%28a%40b.example%29%20%231");
+    expect(gmailPhoneSearchUrl("user@example.com#x", "in:inbox")).toBeUndefined();
+  });
+
+  it("gives no link when the phone link would be too long, so the two links come together or not at all", () => {
+    const from = Array.from({ length: 400 }, (_, i) => `s${i}@b.example`);
+    let n = 1;
+    while ((gmailSearchLink("user@example.com", { from: from.slice(0, n + 1) }) as { url?: string }).url) n++;
+    const last = gmailSearchLink("user@example.com", { from: from.slice(0, n) }) as { url: string; phoneUrl: string };
+    expect(last.phoneUrl.length).toBeLessThanOrEqual(MAX_GMAIL_LINK_LENGTH);
   });
 
   it("encodes characters that would end or change the search, such as + in a plus address and #", () => {

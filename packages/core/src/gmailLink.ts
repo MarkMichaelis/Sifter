@@ -15,6 +15,11 @@ export interface GmailSearchLink {
   missing?: undefined;
   /** Opens the search in Gmail web, in the account's own mailbox. */
   url: string;
+  /**
+   * The same search in Gmail's mobile web format. The Gmail phone app takes over the web link and drops its search;
+   * it leaves this one to the browser, which runs it (#148).
+   */
+  phoneUrl: string;
   /** The Gmail search the link runs, to paste into a Gmail app's search box. */
   query: string;
   /** True when the rule matches a header, which Gmail search can't, so the link shows more mail than the rule matches. */
@@ -31,10 +36,23 @@ const ACCOUNT = /^[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
  */
 export function gmailSearchUrl(account: string, query: string): string | undefined {
   if (!ACCOUNT.test(account)) return undefined;
-  const encoded = encodeURIComponent(query).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
   // The account goes in authuser: Gmail stopped accepting an address in /mail/u/<address>/ with a fragment (#134).
-  return `https://mail.google.com/mail/?authuser=${encodeURIComponent(account)}#search/${encoded}`;
+  return `https://mail.google.com/mail/?authuser=${encodeURIComponent(account)}#search/${encodeSearch(query)}`;
 }
+
+/**
+ * The same search in Gmail's mobile web format, for a phone: the Gmail app opens the
+ * inbox for a web link and drops its search, but it leaves this link to the browser,
+ * which runs the search (#148, tested on the owner's phone). Undefined for an account
+ * that isn't a plain address.
+ */
+export function gmailPhoneSearchUrl(account: string, query: string): string | undefined {
+  if (!ACCOUNT.test(account)) return undefined;
+  return `https://mail.google.com/mail/mu/mp/?authuser=${encodeURIComponent(account)}#tl/search/${encodeSearch(query)}`;
+}
+
+/** Fully percent-encoded, ( ) ! ' * included, so nothing in the search can change the URL or be cut by a mail app. */
+const encodeSearch = (query: string) => encodeURIComponent(query).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 
 /**
  * A Gmail web link that searches for the mail the criteria match:
@@ -50,6 +68,8 @@ export function gmailSearchLink(account: string, criteria: Criteria): GmailSearc
   const query = toGmailSearchQuery(rest as Criteria).replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
   if (!query.trim()) return { missing: "header-only" };
   const url = gmailSearchUrl(account, query);
-  if (!url || url.length > MAX_GMAIL_LINK_LENGTH) return { missing: url ? "too-long" : "account" };
-  return { url, query, withoutHeader: header !== undefined };
+  const phoneUrl = gmailPhoneSearchUrl(account, query);
+  if (!url || !phoneUrl) return { missing: "account" };
+  if (Math.max(url.length, phoneUrl.length) > MAX_GMAIL_LINK_LENGTH) return { missing: "too-long" };
+  return { url, phoneUrl, query, withoutHeader: header !== undefined };
 }

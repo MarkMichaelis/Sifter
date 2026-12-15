@@ -519,18 +519,12 @@ function previewTable(change: Change): { caption: string; columns: string[]; row
 /** The criteria the preview's link searches for: the member's own for a removal, otherwise the rule's. */
 const previewCriteria = (change: Change): Criteria => (change.kind === "remove_member" ? memberCriteria([change.member!]) : change.rule.criteria);
 
-/** The Gmail search to type into a Gmail app, which ignores a link's search (decision 74). */
-function appSearchLine(change: Change): string[] {
-  const link = gmailSearchLink(change.account, previewCriteria(change));
-  return link.missing ? [] : [`In the Gmail app, search for: ${link.query}`];
-}
-
 /**
- * The preview email, in plain text (spec: How you use it): the Gmail link first, then the Gmail app search and
+ * The preview email, in plain text (spec: How you use it): the Gmail links first (web, then phone), then
  * the mailbox, then what the change does, then the matching messages (decision 74).
  */
 export function renderPreview(change: Change): string {
-  const lines = [...linkLines(change.account, previewCriteria(change), "these messages"), ...appSearchLine(change), `Mailbox: ${change.account}`, "", ...previewIntro(change)];
+  const lines = [...linkLines(change.account, previewCriteria(change), "these messages"), `Mailbox: ${change.account}`, "", ...previewIntro(change)];
   const table = previewTable(change);
   if (table) {
     lines.push("", table.caption, "", table.columns.join(" | "));
@@ -566,7 +560,7 @@ const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => ({ "&": "&a
 
 /**
  * The preview email's HTML part: a link to the matching mail in Gmail, its text saying what it opens, then the
- * Gmail app search, the mailbox, what the change does and the matching messages as a table (decision 74). Every
+ * same search as a phone link (#148), the mailbox, what the change does and the matching messages as a table (decision 74). Every
  * value is escaped, since rule names, subjects and senders come from the AI or from mail.
  */
 export function renderPreviewHtml(change: Change, note?: string): string {
@@ -581,7 +575,7 @@ export function renderPreviewHtml(change: Change, note?: string): string {
       ? linkLines(change.account, previewCriteria(change), "these messages").map(p).join("")
       : `<p style="font-size:16px"><a href="${escapeHtml(link.url)}">${escapeHtml(linkText)}</a></p>` +
         (link.withoutHeader ? p("Gmail can't search the header, so the link shows the mail the rest of the rule matches, which can be more.") : "") +
-        `<p>In the Gmail app, search for: <code>${escapeHtml(link.query)}</code></p>`,
+        `<p><a href="${escapeHtml(link.phoneUrl)}">On your phone, open them here</a></p>`,
     p(`Mailbox: ${change.account}`),
     ...previewIntro(change).filter((line) => line !== "").map(p),
   ];
@@ -852,6 +846,7 @@ export function linkLines(account: string, criteria: Criteria, what: string): st
   if (link.missing) return [];
   return [
     `Open ${what} in Gmail: ${link.url}`,
+    `On your phone: ${link.phoneUrl}`,
     ...(link.withoutHeader ? ["Gmail can't search the header, so the link shows the mail the rest of the rule matches, which can be more."] : []),
   ];
 }
@@ -862,7 +857,7 @@ function listLink(account: string, criteria: Criteria): string {
   if (link.missing === "too-long") return "\n  Gmail: no link, the search is too long.";
   if (link.missing === "header-only") return "\n  Gmail: no link, Gmail can't search a header.";
   if (link.missing) return "";
-  return `\n  Gmail${link.withoutHeader ? " (without the header)" : ""}: ${link.url}`;
+  return `\n  Gmail${link.withoutHeader ? " (without the header)" : ""}: ${link.url}\n  Phone: ${link.phoneUrl}`;
 }
 
 /** At most LIST_LIMIT lines, then how many more there are. */
