@@ -114,6 +114,30 @@ describe("the report-format hook on replies", () => {
     expect(reply("Done.\n\n## Needs you (1)\n- **N1.** \"Pick\" a or b.\n\n__Assumptions__\nNone").code).toBe(2); // out of order
   });
 
+  it("counts a fully bold item line as an item, not a heading", () => {
+    expect(reply("**Assumptions**\nNone\n\n**Needs you**\n\n**N1. Which merge strategy?**\nText.\n- Option 1\n- Option 2").code).toBe(0);
+  });
+
+  it("keeps a section open across a bold sub-heading", () => {
+    expect(reply("**Assumptions**\nNone\n\n**Needs you**\n**N1.** Pick.\n**Options:**\n- a\n- b\n\n**N2.** Other.").code).toBe(0);
+  });
+
+  it("accepts Markdown and bold headings with trailing text", () => {
+    for (const h of ["## Assumptions: None", "### Assumptions -- None", "**Assumptions: None**", "## \u2705 Assumptions\nNone"]) {
+      expect(reply(`Done.\n\n${h}`).code).toBe(0);
+    }
+    expect(reply("## Results (2 items)\n- R1. a\n- R2. b\n\n## Needs you \u2014 1 open\n- N1. pick a or b\n\n**Assumptions**\nNone").code).toBe(2); // order only
+    expect(reply("## Results (2 items)\n- R1. a\n- R2. b\n\n**Assumptions**\nNone\n\n## Needs you \u2014 1 open\n- N1. pick a or b").code).toBe(0);
+  });
+
+  it("treats prose that starts with a section name as prose", () => {
+    expect(reply("**Results**\n- R1. x\nClosed: issue 12 after merge.\nResults: 5 passed.\n\n**Assumptions**\nNone").code).toBe(0);
+  });
+
+  it("accepts a single-hyphen label and a label alone on its line", () => {
+    expect(reply("**Results**\n- R1 - did it\n\n**Assumptions**\nNone\n\n**Questions**\n**Q1.**\n\"Why skipped?\" Because.").code).toBe(0);
+  });
+
   it("requires the quote at the start of a Q item", () => {
     expect(reply(GOOD.replace("\"Why did it fail?\" The token", "The token; see the \"auth\" module")).code).toBe(2);
     expect(reply(GOOD.replace("\"Why did it fail?\"", "*Why did it fail?*")).code).toBe(0);
