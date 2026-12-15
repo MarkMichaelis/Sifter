@@ -85,6 +85,47 @@ describe("the report-format hook on replies", () => {
     expect(result.stderr).toMatch(/quote/i);
   });
 
+  it("ignores code fences, so a command block or captured output never blocks", () => {
+    const text = "```text\nR1 weird\n```\n\n**Assumptions**\nNone\n\n**Needs you**\n- **N1.** Run this:\n\n```powershell\n& {\n- x\n}\n```";
+    expect(reply(text).code).toBe(0);
+  });
+
+  it("does not count an Assumptions section that is only inside a code fence", () => {
+    expect(reply("Done.\n\n```\n**Assumptions**\nNone\n```").code).toBe(2);
+  });
+
+  it("allows option lists under a numbered item, nested or at column 0", () => {
+    const text = [
+      "**Assumptions**", "None", "", "**Needs you**",
+      "**N1.** Pick a name.", "1. Option a does x.", "2. Option b does y.",
+      "- **N2.** Pick a port.", "\t- Option 80", " - Option 443",
+    ].join("\n");
+    expect(reply(text).code).toBe(0);
+  });
+
+  it("lets prose mention an item number without a delimiter", () => {
+    expect(reply("N3 is now answered, thanks.\n\n**Assumptions**\nNone").code).toBe(0);
+  });
+
+  it("accepts a heading with its content on the same line", () => {
+    expect(reply("Done.\n\n**Assumptions** -- None").code).toBe(0);
+    expect(reply("Done.\n\n**Assumptions:** None").code).toBe(0);
+    expect(reply("Done.\n\n**Results**:\n- **R1.** Merged.\n\nAssumptions: None").code).toBe(0);
+    expect(reply("Done.\n\n## Needs you (1)\n- **N1.** \"Pick\" a or b.\n\n__Assumptions__\nNone").code).toBe(2); // out of order
+  });
+
+  it("requires the quote at the start of a Q item", () => {
+    expect(reply(GOOD.replace("\"Why did it fail?\" The token", "The token; see the \"auth\" module")).code).toBe(2);
+    expect(reply(GOOD.replace("\"Why did it fail?\"", "*Why did it fail?*")).code).toBe(0);
+  });
+
+  it("never blocks a call whose text is missing or not a string", () => {
+    expect(run("mcp__hearthbot__post_message", {}).code).toBe(0);
+    expect(run("mcp__hearthbot__post_message", { text: { a: 1 } }).code).toBe(0);
+    const garbage = spawnSync(process.execPath, [HOOK], { input: "not json", encoding: "utf8" });
+    expect(garbage.status).toBe(0);
+  });
+
   it("blocks a Q number used as a label outside the Questions section", () => {
     expect(reply("**Q1.** The token had expired.\n\n**Assumptions**\nNone").code).toBe(2);
   });
@@ -95,6 +136,10 @@ describe("the report-format hook on decision cards", () => {
 
   it("lets a card through when its question starts with its N number", () => {
     expect(card("N3: Which name should the tool use?").code).toBe(0);
+  });
+
+  it("accepts common N-number prefixes on a card", () => {
+    for (const q of ["**N3:** Which?", "(N3) Which?", "N3 \u2014 Which?", "N3 - Which?"]) expect(card(q).code).toBe(0);
   });
 
   it("blocks a card without an N number", () => {
