@@ -1,0 +1,388 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Sifter at a glance: one-page infographic, shown in README.md.
+
+  Hand-built SVG: edit this file, then re-export docs/sifter-infographic.png.
+  Keep it self-contained for GitHub: no scripts, no external fonts, images or links.
+  Text uses system fonts, so leave room on every line (other systems draw wider).
+  Placeholders only (you+sift@yourdomain.com, example.com addresses): this repository is public.
+
+  Re-export the PNG at 2x in Chromium, for example with Playwright:
+    page.setViewportSize({ width: 1320, height: 1020 }) in a context with deviceScaleFactor: 2,
+    page.goto("file:///<repo>/docs/sifter-infographic.svg"), page.screenshot({ path: "docs/sifter-infographic.png" })
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="1020" viewBox="0 0 1320 1020" role="img" aria-labelledby="title desc">
+  <title id="title">Sifter at a glance</title>
+  <desc id="desc">Sifter manages Gmail filters from plain-English emails sent to your own +sift address: preview, confirm, refine and undo by replying. It finds the real sender, keeps grouped rules under Gmail's limits, tidies old filters after approval, keeps command mail out of the inbox, logs every change, serves several Workspace accounts and pushes codes and alerts to your phone. Safety: only your own commands, mail is never obeyed, tested code builds every filter, and nothing irreversible such as forwarding or permanent deletion. Phase 1 is built and tested; the MCP server and per-person sign-in are still to do; digests, a reader, linked content, Outlook and a browser extension come later.</desc>
+
+  <style>
+    text { font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif; }
+    .mono { font-family: Consolas, "SF Mono", Menlo, "DejaVu Sans Mono", "Liberation Mono", monospace; }
+    .h1 { font-size: 44px; font-weight: 700; fill: #FFFFFF; }
+    .tag { font-size: 20px; fill: #CDEEF0; }
+    .st1 { font-size: 17px; font-weight: 700; fill: #FFFFFF; }
+    .st2 { font-size: 15px; fill: #CDEEF0; }
+    .h2 { font-size: 24px; font-weight: 700; fill: #102A43; }
+    .h3 { font-size: 20px; font-weight: 700; fill: #102A43; }
+    .sub { font-size: 15px; fill: #52677D; }
+    .bu { font-size: 16px; font-weight: 600; fill: #FFFFFF; }
+    .bum { font-size: 13.5px; fill: #CDEEF0; }
+    .bsb { font-size: 15.5px; font-weight: 700; fill: #102A43; }
+    .bs { font-size: 15px; fill: #334E68; }
+    .bsm { font-size: 14px; fill: #0B4A57; }
+    .lnk { font-size: 15px; fill: #1A5FD0; text-decoration: underline; }
+    .note { font-size: 14px; fill: #627D98; font-style: italic; }
+    .chip { font-size: 14.5px; font-weight: 700; fill: #1E7A4C; }
+    .ch { font-size: 19px; font-weight: 700; fill: #102A43; }
+    .cb { font-size: 15.5px; fill: #486581; }
+    .cb3 { font-size: 15px; fill: #486581; }
+    .cq { font-size: 14.5px; fill: #0B4A57; }
+    .sh { font-size: 22px; font-weight: 700; fill: #FFFFFF; }
+    .sch { font-size: 16.5px; font-weight: 700; fill: #FFFFFF; }
+    .scb { font-size: 14.5px; fill: #BCCCDC; }
+    .nl1 { font-size: 15px; font-weight: 700; fill: #102A43; text-anchor: middle; }
+    .nl2 { font-size: 14.5px; fill: #52677D; text-anchor: middle; }
+    .host { font-size: 14px; fill: #627D98; }
+    .nxa { font-size: 15px; font-weight: 700; fill: #8A5A00; }
+    .nxb { font-size: 15px; font-weight: 700; fill: #486581; }
+    .nxi { font-size: 14.5px; fill: #334E68; }
+  </style>
+
+  <defs>
+    <linearGradient id="hdr" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#0B4A57"/>
+      <stop offset="1" stop-color="#12808A"/>
+    </linearGradient>
+    <filter id="shadow" x="-4%" y="-6%" width="108%" height="116%">
+      <feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-color="#102A43" flood-opacity="0.08"/>
+    </filter>
+
+    <!-- Icons: 24x24 grid, drawn in currentColor. -->
+    <g id="i-funnel" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3.5 7h17l-6.5 7.5v5l-4 2.5v-7.5z"/>
+      <circle cx="7.5" cy="3" r="1.3" fill="currentColor" stroke="none"/>
+      <circle cx="12" cy="2.2" r="1.3" fill="currentColor" stroke="none"/>
+      <circle cx="16.5" cy="3" r="1.3" fill="currentColor" stroke="none"/>
+    </g>
+    <g id="i-mail" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="5" width="18" height="14" rx="2"/>
+      <path d="M3.5 6.5 12 13l8.5-6.5"/>
+    </g>
+    <g id="i-search" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="10.5" cy="10.5" r="6.5"/>
+      <path d="m15.5 15.5 5 5"/>
+    </g>
+    <g id="i-layers" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3 21 8l-9 5-9-5z"/>
+      <path d="m3 12.5 9 5 9-5"/>
+      <path d="m3 16.5 9 5 9-5"/>
+    </g>
+    <g id="i-broom" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M20.5 3.5 13.5 10.5"/>
+      <path d="M11 8.5l5 5-4 7.5-8.5-8.5z"/>
+      <path d="M11.2 12.8 7.6 16.4M13.6 15.2 10 18.8"/>
+    </g>
+    <g id="i-list" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 6h12M9 12h12M9 18h12"/>
+      <circle cx="4.5" cy="6" r="1.3" fill="currentColor" stroke="none"/>
+      <circle cx="4.5" cy="12" r="1.3" fill="currentColor" stroke="none"/>
+      <circle cx="4.5" cy="18" r="1.3" fill="currentColor" stroke="none"/>
+    </g>
+    <g id="i-inbox" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 13 6.5 5h11L20 13v5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18z"/>
+      <path d="M4 13h4.5l1.5 2.5h4l1.5-2.5H20"/>
+    </g>
+    <g id="i-table" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3.5" y="4" width="17" height="16" rx="2"/>
+      <path d="M3.5 9.5h17M3.5 14.75h17M9.5 9.5V20"/>
+    </g>
+    <g id="i-people" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="9" cy="8" r="3.2"/>
+      <path d="M3 19.5c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5"/>
+      <circle cx="17" cy="9" r="2.5"/>
+      <path d="M16.5 14c2.6 0 4.5 1.8 4.5 4.5"/>
+    </g>
+    <g id="i-phone" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="6.5" y="2.5" width="11" height="19" rx="2.2"/>
+      <path d="M10.5 18h3"/>
+      <circle cx="17.5" cy="5" r="3" fill="#FBBF24" stroke="none"/>
+    </g>
+    <g id="i-shield" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 2.5 19.5 5.5v5.8c0 4.6-3.1 8.2-7.5 10.2-4.4-2-7.5-5.6-7.5-10.2V5.5z"/>
+      <path d="m8.5 12 2.5 2.5 4.5-4.5"/>
+    </g>
+    <g id="i-lock" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="5" y="10.5" width="14" height="10" rx="2"/>
+      <path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/>
+    </g>
+    <g id="i-ban" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="8.5"/>
+      <path d="m6 6 12 12"/>
+    </g>
+    <g id="i-code" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14"/>
+    </g>
+    <g id="i-undo" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 4v6h6"/>
+      <path d="M5.2 15.5A8 8 0 1 0 7 6.5L4 10"/>
+    </g>
+    <g id="i-spark" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M11 3.5l1.9 5.6 5.6 1.9-5.6 1.9L11 18.5l-1.9-5.6-5.6-1.9 5.6-1.9z"/>
+      <path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>
+    </g>
+    <g id="i-eye" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/>
+      <circle cx="12" cy="12" r="3"/>
+    </g>
+    <g id="i-check" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m5 12.5 4.5 4.5L19 7.5"/>
+    </g>
+  </defs>
+
+  <!-- Page: opaque, so the picture reads the same in light and dark themes. -->
+  <rect x="0" y="0" width="1320" height="1020" fill="#F3F6F9"/>
+
+  <!-- Header -->
+  <rect x="0" y="0" width="1320" height="100" fill="url(#hdr)"/>
+  <g transform="translate(36,18)">
+    <rect width="64" height="64" rx="16" fill="#FFFFFF"/>
+    <use href="#i-funnel" transform="translate(8,8) scale(2)" color="#0E7C86"/>
+  </g>
+  <text class="h1" x="116" y="58">Sifter</text>
+  <text class="tag" x="118" y="86">Manage Gmail filters with plain-English email commands.</text>
+
+  <g transform="translate(812,16)">
+    <rect class="box" width="476" height="68" rx="12" fill="#FFFFFF" fill-opacity="0.12" stroke="#FFFFFF" stroke-opacity="0.35"/>
+    <circle cx="25" cy="25" r="6" fill="#4ADE80"/>
+    <text class="st1" x="40" y="31">Phase 1 is built and tested</text>
+    <text class="st2" x="24" y="55">Running for its owner; not open to others yet.</text>
+  </g>
+
+  <!-- Left: the email conversation -->
+  <g transform="translate(32,116)">
+    <rect class="box" width="420" height="532" rx="16" fill="#FFFFFF" stroke="#DCE3EA" filter="url(#shadow)"/>
+    <text class="h2" x="24" y="40">It’s just email</text>
+    <text class="sub" x="24" y="64">Gmail app, any device, nothing to install.</text>
+
+    <!-- 1. You reply to a message, to your +sift address -->
+    <g transform="translate(106,82)">
+      <rect class="box" width="290" height="60" rx="16" fill="#127A86"/>
+      <text class="bum mono" x="16" y="23">To: you+sift@yourdomain.com</text>
+      <text class="bu" x="16" y="46">Archive anything like this.</text>
+    </g>
+
+    <!-- 2. Sifter previews -->
+    <circle cx="38" cy="170" r="15" fill="#127A86"/>
+    <use href="#i-funnel" transform="translate(28,160) scale(0.84)" color="#FFFFFF"/>
+    <g transform="translate(60,154)">
+      <rect class="box" width="300" height="128" rx="16" fill="#EEF3F7"/>
+      <text class="bsb" x="16" y="26">This matches 23 messages.</text>
+      <text class="bsm mono" x="16" y="48">list:billing.acme.example</text>
+      <text class="bs" x="16" y="70">Action: skip the inbox</text>
+      <text class="lnk" x="16" y="92">Open all 23 in Gmail</text>
+      <text class="bs" x="16" y="114">Reply “yes” to apply.</text>
+    </g>
+
+    <!-- 3. You refine it -->
+    <g transform="translate(146,292)">
+      <rect class="box" width="250" height="56" rx="16" fill="#127A86"/>
+      <text class="bu" x="16" y="23">Only when the subject</text>
+      <text class="bu" x="16" y="44">mentions invoice.</text>
+    </g>
+
+    <!-- 4. A new preview -->
+    <circle cx="38" cy="377" r="15" fill="#127A86"/>
+    <use href="#i-funnel" transform="translate(28,367) scale(0.84)" color="#FFFFFF"/>
+    <g transform="translate(60,358)">
+      <rect class="box" width="300" height="38" rx="16" fill="#EEF3F7"/>
+      <text class="bs" x="16" y="25">New preview: 9 messages match.</text>
+    </g>
+
+    <!-- 5. You confirm -->
+    <text class="note" x="60" y="431">(“confirm” in a command skips this)</text>
+    <g transform="translate(332,406)">
+      <rect class="box" width="64" height="38" rx="16" fill="#127A86"/>
+      <text class="bu" x="18" y="25">yes</text>
+    </g>
+
+    <!-- 6. Done, with undo -->
+    <circle cx="38" cy="473" r="15" fill="#127A86"/>
+    <use href="#i-funnel" transform="translate(28,463) scale(0.84)" color="#FFFFFF"/>
+    <g transform="translate(60,454)">
+      <rect class="box" width="300" height="60" rx="16" fill="#EEF3F7"/>
+      <text class="bsb" x="16" y="25">Done: 9 messages archived.</text>
+      <text class="bs" x="16" y="47">Reply “undo” to reverse it.</text>
+    </g>
+  </g>
+
+  <!-- Right: what it does -->
+  <text class="h2" x="472" y="150">What it does for you</text>
+  <g transform="translate(1088,128)">
+    <rect class="box" width="200" height="30" rx="15" fill="#E3F6EC" stroke="#9ED8B6"/>
+    <use href="#i-check" transform="translate(11,6) scale(0.75)" color="#1E7A4C"/>
+    <text class="chip" x="36" y="20">Built and tested</text>
+  </g>
+
+  <!-- Row 1 -->
+  <g transform="translate(472,168)">
+    <rect class="box" width="400" height="111" rx="14" fill="#FFFFFF" stroke="#DCE3EA" filter="url(#shadow)"/>
+    <circle cx="44" cy="55.5" r="27" fill="#2F6FDE"/>
+    <use href="#i-search" transform="translate(29,40.5) scale(1.25)" color="#FFFFFF"/>
+    <text class="ch" x="88" y="38">Finds the real sender</text>
+    <text class="cb" x="88" y="63">Reads List-ID, Sender, Return-Path,</text>
+    <text class="cb" x="88" y="85">even if mail seems to be from you.</text>
+  </g>
+  <g transform="translate(888,168)">
+    <rect class="box" width="400" height="111" rx="14" fill="#FFFFFF" stroke="#DCE3EA" filter="url(#shadow)"/>
+    <circle cx="44" cy="55.5" r="27" fill="#7A5AF8"/>
+    <use href="#i-layers" transform="translate(29,40.5) scale(1.25)" color="#FFFFFF"/>
+    <text class="ch" x="88" y="34">One rule, many senders</text>
+    <text class="cb" x="88" y="58">Auto-split under Gmail’s limits.</text>
+    <g transform="translate(88,70)">
+      <rect class="box" width="290" height="28" rx="14" fill="#E7F4F4" stroke="#B5DCDD"/>
+      <text class="cq" x="13" y="19.5">“Add this sender to auto-archive.”</text>
+    </g>
+  </g>
+
+  <!-- Row 2 -->
+  <g transform="translate(472,291)">
+    <rect class="box" width="400" height="111" rx="14" fill="#FFFFFF" stroke="#DCE3EA" filter="url(#shadow)"/>
+    <circle cx="44" cy="55.5" r="27" fill="#E0911B"/>
+    <use href="#i-broom" transform="translate(29,40.5) scale(1.25)" color="#FFFFFF"/>
+    <text class="ch" x="88" y="32">Tidies your old filters</text>
+    <text class="cb3" x="88" y="56">Backs up your filters, then offers</text>
+    <text class="cb3" x="88" y="76">to merge overlaps and drop unused</text>
+    <text class="cb3" x="88" y="96">ones. Nothing changes until “yes”.</text>
+  </g>
+  <g transform="translate(888,291)">
+    <rect class="box" width="400" height="111" rx="14" fill="#FFFFFF" stroke="#DCE3EA" filter="url(#shadow)"/>
+    <circle cx="44" cy="55.5" r="27" fill="#0E7C86"/>
+    <use href="#i-list" transform="translate(29,40.5) scale(1.25)" color="#FFFFFF"/>
+    <text class="ch" x="88" y="34">List, delete, undo</text>
+    <text class="cb" x="88" y="58">See, remove or undo any rule.</text>
+    <g transform="translate(88,70)">
+      <rect class="box" width="220" height="28" rx="14" fill="#E7F4F4" stroke="#B5DCDD"/>
+      <text class="cq" x="13" y="19.5">“List my rules for Acme.”</text>
+    </g>
+  </g>
+
+  <!-- Row 3 -->
+  <g transform="translate(472,414)">
+    <rect class="box" width="400" height="111" rx="14" fill="#FFFFFF" stroke="#DCE3EA" filter="url(#shadow)"/>
+    <circle cx="44" cy="55.5" r="27" fill="#2E9E62"/>
+    <use href="#i-inbox" transform="translate(29,40.5) scale(1.25)" color="#FFFFFF"/>
+    <text class="ch" x="88" y="38">Inbox stays clean</text>
+    <text class="cb" x="88" y="63">Command emails never sit unread;</text>
+    <text class="cb" x="88" y="85">handled ones go to Trash.</text>
+  </g>
+  <g transform="translate(888,414)">
+    <rect class="box" width="400" height="111" rx="14" fill="#FFFFFF" stroke="#DCE3EA" filter="url(#shadow)"/>
+    <circle cx="44" cy="55.5" r="27" fill="#4C6A88"/>
+    <use href="#i-table" transform="translate(29,40.5) scale(1.25)" color="#FFFFFF"/>
+    <text class="ch" x="88" y="38">Every change logged</text>
+    <text class="cb" x="88" y="63">A Google Sheet in your own Drive</text>
+    <text class="cb" x="88" y="85">records each rule and change.</text>
+  </g>
+
+  <!-- Row 4 -->
+  <g transform="translate(472,537)">
+    <rect class="box" width="400" height="111" rx="14" fill="#FFFFFF" stroke="#DCE3EA" filter="url(#shadow)"/>
+    <circle cx="44" cy="55.5" r="27" fill="#D9466F"/>
+    <use href="#i-people" transform="translate(29,40.5) scale(1.25)" color="#FFFFFF"/>
+    <text class="ch" x="88" y="38">Several accounts</text>
+    <text class="cb" x="88" y="63">Many Google Workspace accounts,</text>
+    <text class="cb" x="88" y="85">one deployment, rules kept apart.</text>
+  </g>
+  <g transform="translate(888,537)">
+    <rect class="box" width="400" height="111" rx="14" fill="#FFFFFF" stroke="#DCE3EA" filter="url(#shadow)"/>
+    <circle cx="44" cy="55.5" r="27" fill="#0891B2"/>
+    <use href="#i-phone" transform="translate(29,40.5) scale(1.25)" color="#FFFFFF"/>
+    <text class="ch" x="88" y="38">Pushes to your phone</text>
+    <text class="cb" x="88" y="63">Sign-in codes and alerts you pick,</text>
+    <text class="cb" x="88" y="85">sent through Pushover.</text>
+  </g>
+
+  <!-- Safety promises -->
+  <g transform="translate(32,664)">
+    <rect class="box" width="1256" height="96" rx="16" fill="#102A43"/>
+    <use href="#i-shield" transform="translate(24,24) scale(2)" color="#7DD3C0"/>
+    <text class="sh" x="84" y="44">Safe by</text>
+    <text class="sh" x="84" y="70">design</text>
+
+    <g transform="translate(196,0)">
+      <use href="#i-lock" transform="translate(0,19)" color="#7DD3C0"/>
+      <text class="sch" x="32" y="37">Only your commands</text>
+      <text class="scb" x="0" y="62">Sent from your mailbox, by you;</text>
+      <text class="scb" x="0" y="82">a faked From line is ignored.</text>
+    </g>
+    <g transform="translate(457,0)">
+      <use href="#i-ban" transform="translate(0,19)" color="#7DD3C0"/>
+      <text class="sch" x="32" y="37">Mail can’t give orders</text>
+      <text class="scb" x="0" y="62">Text in a newsletter is never</text>
+      <text class="scb" x="0" y="82">read as an instruction.</text>
+    </g>
+    <g transform="translate(718,0)">
+      <use href="#i-code" transform="translate(0,19)" color="#7DD3C0"/>
+      <text class="sch" x="32" y="37">Tested code decides</text>
+      <text class="scb" x="0" y="62">The AI only fills in a form;</text>
+      <text class="scb" x="0" y="82">checked code makes the filter.</text>
+    </g>
+    <g transform="translate(979,0)">
+      <use href="#i-undo" transform="translate(0,19)" color="#7DD3C0"/>
+      <text class="sch" x="32" y="37">Nothing irreversible</text>
+      <text class="scb" x="0" y="62">Never forwards, never deletes</text>
+      <text class="scb" x="0" y="82">for good: Trash keeps 30 days.</text>
+    </g>
+  </g>
+
+  <!-- How it works -->
+  <g transform="translate(32,776)">
+    <rect class="box" width="820" height="220" rx="16" fill="#FFFFFF" stroke="#DCE3EA" filter="url(#shadow)"/>
+    <text class="h3" x="24" y="36">How it works</text>
+
+    <circle cx="101" cy="92" r="28" fill="#127A86"/>
+    <use href="#i-mail" transform="translate(86,77) scale(1.25)" color="#FFFFFF"/>
+    <path d="M139 92h77m-7-6 7 6-7 6" fill="none" stroke="#9FB3C8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="255" cy="92" r="28" fill="#7A5AF8"/>
+    <use href="#i-spark" transform="translate(240,77) scale(1.25)" color="#FFFFFF"/>
+    <path d="M293 92h77m-7-6 7 6-7 6" fill="none" stroke="#9FB3C8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="409" cy="92" r="28" fill="#2E9E62"/>
+    <use href="#i-code" transform="translate(394,77) scale(1.25)" color="#FFFFFF"/>
+    <path d="M447 92h77m-7-6 7 6-7 6" fill="none" stroke="#9FB3C8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="563" cy="92" r="28" fill="#127A86"/>
+    <use href="#i-eye" transform="translate(548,77) scale(1.25)" color="#FFFFFF"/>
+    <path d="M601 92h77m-7-6 7 6-7 6" fill="none" stroke="#9FB3C8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="717" cy="92" r="28" fill="#127A86"/>
+    <use href="#i-check" transform="translate(702,77) scale(1.25)" color="#FFFFFF"/>
+
+    <text class="nl1" x="101" y="148">You email</text>
+    <text class="nl2" x="101" y="168">+sift or +sifter</text>
+    <text class="nl1" x="255" y="148">AI reads</text>
+    <text class="nl2" x="255" y="168">your words</text>
+    <text class="nl1" x="409" y="148">Tested code</text>
+    <text class="nl2" x="409" y="168">builds the filter</text>
+    <text class="nl1" x="563" y="148">Preview</text>
+    <text class="nl2" x="563" y="168">in the thread</text>
+    <text class="nl1" x="717" y="148">Applied</text>
+    <text class="nl2" x="717" y="168">when you say “yes”</text>
+
+    <text class="host" x="24" y="202">Runs on Google Cloud Run; Gmail push notifications start each command within seconds.</text>
+  </g>
+
+  <!-- What's next -->
+  <g transform="translate(868,776)">
+    <rect class="box" width="420" height="220" rx="16" fill="#FFFFFF" stroke="#BCCCDC" stroke-dasharray="6 5"/>
+    <text class="h3" x="24" y="36">What’s next</text>
+
+    <circle cx="30" cy="61" r="6" fill="#F0B44C"/>
+    <text class="nxa" x="44" y="66">Phase 1, still to do</text>
+    <text class="nxi" x="44" y="88">MCP server: manage rules from an AI app</text>
+    <text class="nxi" x="44" y="108">Per-person Google sign-in</text>
+
+    <circle cx="30" cy="131" r="6" fill="none" stroke="#829AB1" stroke-width="2"/>
+    <text class="nxb" x="44" y="136">Later phases</text>
+    <text class="nxi" x="44" y="158">Newsletter digests and a reader</text>
+    <text class="nxi" x="44" y="178">Opening linked content for you</text>
+    <text class="nxi" x="44" y="198">Outlook and a browser extension</text>
+  </g>
+</svg>
