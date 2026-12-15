@@ -20,7 +20,7 @@ export interface GmailSearchLink {
    * it leaves this one to the browser, which runs it (#148).
    */
   phoneUrl: string;
-  /** The Gmail search the link runs, to paste into a Gmail app's search box. */
+  /** The Gmail search both links run. */
   query: string;
   /** True when the rule matches a header, which Gmail search can't, so the link shows more mail than the rule matches. */
   withoutHeader: boolean;

@@ -1,5 +1,5 @@
 import { getDomain } from "tldts";
-import { canonicalAddress, domainOf, firstHeader, gmailPhoneSearchUrl, parseAddress, parseAddressList, verifiedSenderDomain, type HeaderMap } from "@sifter/core";
+import { canonicalAddress, domainOf, firstHeader, gmailPhoneSearchUrl, gmailSearchUrl, parseAddress, parseAddressList, verifiedSenderDomain, type HeaderMap } from "@sifter/core";
 import type { MailLink } from "@sifter/gmail";
 
 /** One Pushover notification. */
@@ -64,7 +64,8 @@ export function notificationFor(
   // The message itself, by its Message-ID, anywhere in the mailbox; or else where it went.
   const id = firstHeader(headers, "Message-ID")?.trim().replace(/^<(.*)>$/, "$1");
   const byId = id && MESSAGE_ID.test(id) ? gmailPhoneSearchUrl(account, `rfc822msgid:${id} in:anywhere`) : undefined;
-  const url = byId && byId.length <= MAX_URL ? byId : gmailPhoneSearchUrl(account, trashed ? "in:trash" : "in:inbox");
+  // The inbox needs no search, and the Gmail app opens it, so it keeps the web link; the rest need the phone link (#148).
+  const url = byId && byId.length <= MAX_URL ? byId : trashed ? gmailPhoneSearchUrl(account, "in:trash") : gmailSearchUrl(account, "in:inbox");
   // The rule's named link, only from a verified sender and only to its own domain (decision 69).
   const own = wanted && verified ? verifiedLink(verified, wanted.words, wanted.links) : undefined;
   // Who it was sent to, so mail for each of the owner's accounts can be told apart (decision 70).
