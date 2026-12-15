@@ -2,6 +2,10 @@
 
 Manage Gmail filters with plain-English email commands.
 
+[![Sifter at a glance: email a plain-English command to your own +sift address, check the preview, reply "yes" to apply or "undo" to reverse it. Sifter finds the real sender, keeps grouped rules under Gmail's limits, tidies old filters after approval, keeps command mail out of the inbox, logs every change, serves several accounts and pushes codes and alerts to your phone. It accepts only your own commands, never obeys mail, and never forwards or deletes for good.](docs/sifter-infographic.svg)](docs/sifter-infographic.svg)
+
+*Sifter on one page. A [PNG copy](docs/sifter-infographic.png) is there for slides and email.*
+
 Reply to any message, address the reply to your own `+sift` (or `+sifter`) address, and say what you want: "archive anything like this", "label these Receipts and skip the inbox". Sifter works out what to match, shows you a preview, and creates the Gmail filter. It works from the Gmail app on any device, with nothing to install.
 
 > **Status:** planning and early development. Phase 1 (filters) is not usable yet.
@@ -35,9 +39,10 @@ Examples:
 - Real-sender matching, including newsletters that appear to come from your own address.
 - Importing and consolidating existing filters, only after you approve the plan.
 - Several Google Workspace accounts from one deployment.
+- Optional Pushover notifications: sign-in codes from new mail, and alerts for mail a rule picks.
 - Safety: only commands you sent are accepted, message content is never treated as instructions, and forwarding or permanent deletion can never be created.
 
-Later phases: newsletter digests and a reader, verification codes to Pushover, Outlook (Microsoft Graph), and a browser extension. See [docs/phase-1-plan.md](docs/phase-1-plan.md) for the full plan.
+Later phases: newsletter digests and a reader, Outlook (Microsoft Graph), and a browser extension. See [docs/phase-1-plan.md](docs/phase-1-plan.md) for the full plan.
 
 ## Architecture
 
