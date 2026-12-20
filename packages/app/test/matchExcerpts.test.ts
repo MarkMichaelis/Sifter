@@ -33,7 +33,30 @@ describe("findMatches", () => {
   });
 });
 
+describe("findMatches with hostile or awkward text (#158 review)", () => {
+  it("keeps a match and its excerpt short however long the word after the term is", () => {
+    const found = findMatches("x".repeat(5000), `offer${"é".repeat(19990)}`, ["offer"]);
+    expect(found.count).toBe(1);
+    expect(JSON.stringify(found).length).toBeLessThan(1200);
+  });
+
+  it("keeps the match in its excerpt when no space comes before it, as in a long link", () => {
+    const found = findMatches("", `see https://example.com/${"a".repeat(80)}/holiday next word here and more`, ["holiday"]);
+    expect(found.excerpts[0]!.some((s) => s.hit && s.text === "holiday")).toBe(true);
+  });
+
+  it("looks for subject-only words in the subject alone", () => {
+    const found = findMatches("Invoice 4", "your invoice is attached", [], ["invoice"]);
+    expect(found.count).toBe(1);
+    expect(found.excerpts).toEqual([]);
+  });
+});
+
 describe("matchTerms", () => {
+  it("reads Gmail search syntax: drops AND, AROUND, operators and everything negated, and strips + and punctuation", () => {
+    expect(matchTerms(['invoice AND receipt -"foo bar" -(baz qux) -{x1 y1} subject:hello +exact holiday, a AROUND 5 b2'])).toEqual(["invoice", "receipt", "exact", "holiday", "b2"]);
+  });
+
   it("takes the words of the search, leaving out OR, negated words and one-letter words", () => {
     expect(matchTerms(['"Giving Receipt" OR holiday -spam a'])).toEqual(["Giving", "Receipt", "holiday"]);
   });
