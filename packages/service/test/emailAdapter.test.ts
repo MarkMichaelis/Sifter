@@ -893,7 +893,29 @@ describe("respondToCommand", () => {
     expect(cards[0]).toMatch(/<div style="[^"]*font-weight:bold[^"]*">[^<]*<\/div><div style="[^"]*">\d{4}-\d{2}-\d{2} · (inbox|archived), (read|unread)<\/div>/);
     expect(cards[0]).toContain("<strong>Sender:</strong> billing@acme.example");
     expect(cards[0]).toContain("overflow-wrap:anywhere");
-    expect(cards.join("")).not.toContain("<strong>List:</strong> </div>");
+    // Every name and value in a card is escaped, the AI's extra columns included, and an empty value is left out.
+    const change0 = (await t.store.get(ctx.account, t.mail.sent.at(-1)!.headers!["X-Sifter-Change"]!)) as Change;
+    const [first, second] = change0.preview.rows;
+    const hostile = renderPreviewHtml({
+      ...change0,
+      preview: {
+        ...change0.preview,
+        columns: ["<i>X</i>"],
+        rows: [
+          { ...first!, sender: "<u>s</u>@x.example", to: "<em>t</em>", values: { "<i>X</i>": "<u>v</u>" }, subject: "" },
+          { ...second!, listId: undefined, values: {} },
+        ],
+      },
+    });
+    const hostileCards = hostile.match(/<div data-sifter="message"[^>]*>[\s\S]*?<\/div><\/div>/g)!;
+    expect(hostileCards[0]).toContain("<strong>&lt;i&gt;X&lt;/i&gt;:</strong> &lt;u&gt;v&lt;/u&gt;");
+    expect(hostileCards[0]).toContain("<strong>Sender:</strong> &lt;u&gt;s&lt;/u&gt;@x.example");
+    expect(hostileCards[0]).toContain("<strong>To:</strong> &lt;em&gt;t&lt;/em&gt;");
+    expect(hostileCards[0]).toContain('<div style="font-weight:bold">(no subject)</div>');
+    expect(hostile).not.toMatch(/<i>|<u>|<em>/);
+    expect(hostileCards[0]).toContain("<strong>List:</strong>");
+    expect(hostileCards[1]).not.toContain("<strong>List:</strong>");
+    expect(hostileCards[1]).not.toContain("<strong>&lt;i&gt;X&lt;/i&gt;:</strong>");
     expect(html).toContain("&lt;b&gt;Bold&lt;/b&gt; &amp; &quot;quoted&quot; &lt;script&gt;x&lt;/script&gt;");
     expect(html).not.toMatch(/<script|<b>/);
     // The link's text says what the search looks for, escaped like everything else.
