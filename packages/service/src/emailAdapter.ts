@@ -581,12 +581,14 @@ export function renderPreviewHtml(change: Change, note?: string): string {
   ];
   const table = previewTable(change);
   if (table) {
-    const cell = (tag: string, text: string) => `<${tag} style="border:1px solid #ccc;padding:4px 6px;text-align:left;vertical-align:top">${escapeHtml(text)}</${tag}>`;
+    // Readable on a phone: a larger font and each row on one line, in a box that scrolls sideways (#156).
+    const cell = (tag: string, text: string) =>
+      `<${tag} style="border:1px solid #ccc;padding:6px 8px;text-align:left;vertical-align:top;white-space:nowrap">${escapeHtml(text)}</${tag}>`;
     parts.push(
       p(table.caption),
-      `<table style="border-collapse:collapse;font-size:13px"><tr>${table.columns.map((c) => cell("th", c)).join("")}</tr>${table.rows
-        .map((row) => `<tr>${row.map((c, i) => (i === 0 ? cell("td", c).replace("vertical-align:top", "vertical-align:top;white-space:nowrap") : cell("td", c))).join("")}</tr>`)
-        .join("")}</table>`,
+      `<div style="overflow-x:auto;max-width:100%"><table style="border-collapse:collapse;font-size:15px"><tr>${table.columns.map((c) => cell("th", c)).join("")}</tr>${table.rows
+        .map((row) => `<tr>${row.map((c) => cell("td", c)).join("")}</tr>`)
+        .join("")}</table></div>`,
     );
   }
   return `<div style="font-family:Arial,sans-serif;font-size:14px">${parts.join("\n")}</div>`;
