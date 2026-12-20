@@ -887,6 +887,9 @@ describe("respondToCommand", () => {
     // The phone link comes right after, in the format the Gmail app leaves to the browser (#148).
     expect(html.indexOf('<a href="https://mail.google.com/mail/mu/mp/?authuser=user%40example.com#tl/search/list%3Abilling.acme.example">On your phone, open them here</a>')).toBeGreaterThan(anchor);
     expect(html).toMatch(/<table[^>]*>[\s\S]*<th[^>]*>Date<\/th>[\s\S]*<th[^>]*>Subject<\/th>/);
+    // Readable on a phone: a larger font, each row on one line, and the table scrolls sideways (#156).
+    expect(html).toMatch(/<div style="overflow-x:auto[^"]*"><table style="[^"]*font-size:15px[^"]*">[\s\S]*<\/table><\/div>/);
+    for (const c of html.match(/<t[dh] [^>]*>/g)!) expect(c).toContain("white-space:nowrap");
     expect(html).toContain("&lt;b&gt;Bold&lt;/b&gt; &amp; &quot;quoted&quot; &lt;script&gt;x&lt;/script&gt;");
     expect(html).not.toMatch(/<script|<b>/);
     // The link's text says what the search looks for, escaped like everything else.
