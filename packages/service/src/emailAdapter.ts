@@ -581,15 +581,19 @@ export function renderPreviewHtml(change: Change, note?: string): string {
   ];
   const table = previewTable(change);
   if (table) {
-    // Readable on a phone: a larger font and each row on one line, in a box that scrolls sideways (#156).
-    const cell = (tag: string, text: string) =>
-      `<${tag} style="border:1px solid #ccc;padding:6px 8px;text-align:left;vertical-align:top;white-space:nowrap">${escapeHtml(text)}</${tag}>`;
-    parts.push(
-      p(table.caption),
-      `<div style="overflow-x:auto;max-width:100%"><table style="border-collapse:collapse;font-size:15px"><tr>${table.columns.map((c) => cell("th", c)).join("")}</tr>${table.rows
-        .map((row) => `<tr>${row.map((c) => cell("td", c)).join("")}</tr>`)
-        .join("")}</table></div>`,
-    );
+    // One card per message, which fits a phone's width: the Gmail app on a phone neither scrolls a wide table
+    // nor shrinks it, so a table's right-hand columns were cut off (#156). Long addresses break anywhere.
+    const at = (name: string) => table.columns.indexOf(name);
+    const [date, where, subject] = [at("Date"), at("Where"), at("Subject")];
+    const card = (row: string[]) =>
+      `<div data-sifter="message" style="border:1px solid #ccc;border-radius:6px;padding:8px 10px;margin:0 0 8px;font-size:15px;overflow-wrap:anywhere">` +
+      `<div style="font-weight:bold">${escapeHtml(row[subject] || "(no subject)")}</div>` +
+      `<div style="color:#666">${escapeHtml(`${row[date]} · ${row[where]}`)}</div>` +
+      table.columns
+        .map((name, i) => (i === date || i === where || i === subject || !row[i] ? "" : `<div><strong>${escapeHtml(name)}:</strong> ${escapeHtml(row[i]!)}</div>`))
+        .join("") +
+      `</div>`;
+    parts.push(p(table.caption), `<div>${table.rows.map(card).join("")}</div>`);
   }
   return `<div style="font-family:Arial,sans-serif;font-size:14px">${parts.join("\n")}</div>`;
 }
