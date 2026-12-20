@@ -860,6 +860,25 @@ describe("respondToCommand", () => {
     expect(t.notes).toHaveLength(1);
   });
 
+  it("highlights where the rule's words are in each message, body included, with a count (#158)", async () => {
+    const t = setup([]);
+    t.mail.addMessage({
+      headers: { From: "Bank <news@bank.example>", To: "user@example.com", Subject: "Holiday <i>Reminder</i>" },
+      text: "We observe these holidays. <script>x</script> Online banking is open every holiday.",
+    });
+    const change = await t.app.planRule(ctx, { name: "Bank", criteria: { from: ["news@bank.example"], hasWords: "holiday" }, actions: { skipInbox: true } }, { changeId: "hl1", processInbox: false });
+    const html = renderPreviewHtml(change);
+    const mark = (w: string) => `<b style="background-color:#ffeb3b;color:#000;text-decoration:underline">${w}</b>`;
+    // The subject and the body show each match highlighted; the count covers both.
+    expect(html).toContain(`<div style="font-weight:bold">${mark("Holiday")} &lt;i&gt;Reminder&lt;/i&gt;</div>`);
+    expect(html).toContain("<strong>Found 3 times:</strong>");
+    expect(html).toContain(`We observe these ${mark("holidays")}. &lt;script&gt;x&lt;/script&gt; Online banking is open every ${mark("holiday")}.`);
+    expect(html).not.toMatch(/<script|<i>/);
+    // The excerpts replace the one-line Match, and the plain text keeps ** around the match.
+    expect(html).not.toContain("<strong>Match:</strong>");
+    expect(renderPreview(change)).toContain("**holidays**");
+  });
+
   it("opens the preview with the Gmail link, the phone link and the mailbox", async () => {
     const t = setup([]);
     const link = "https://mail.google.com/mail/?authuser=user%40example.com#search/list%3Abilling.acme.example";
