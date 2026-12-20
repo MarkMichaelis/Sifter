@@ -69,12 +69,15 @@ export async function buildPreview(mail: MailProvider, ctx: CallerContext, crite
     // Gmail can't count these, so the total is what Sifter found among the newest it checked.
     const found = await sifterMatches(mail, criteria, { max: SIFTER_PREVIEW_SCAN, headers: headerNames });
     messages = found.messages.slice(0, PREVIEW_ROWS);
+    // The body is read only to show where the rule's words are in it (#158).
+    if (criteria.hasWords) messages = (await Promise.all(messages.map(async (m) => (await getIfExists(mail, m.id, headerNames, true)) ?? m)));
     total = found.messages.length;
     if (found.scanned >= SIFTER_PREVIEW_SCAN) checkedNewest = found.scanned;
   } else {
     const { ids, estimatedTotal } = await mail.search(criteria, { max: PREVIEW_ROWS });
     // A message deleted between the search and the read is just left out.
-    messages = (await Promise.all(ids.map((id) => getIfExists(mail, id, headerNames)))).filter((m): m is MailMessage => m !== undefined);
+    // The body is read only to show where the rule's words are in it (#158).
+    messages = (await Promise.all(ids.map((id) => getIfExists(mail, id, headerNames, !!criteria.hasWords)))).filter((m): m is MailMessage => m !== undefined);
     // Fewer than a page found means the search saw them all; Gmail's estimate is only for larger matches.
     total = ids.length < PREVIEW_ROWS ? ids.length : Math.max(estimatedTotal, ids.length);
   }
@@ -120,8 +123,14 @@ function row(message: MailMessage, ctx: CallerContext, criteria: Criteria, colum
   if (listId) result.listId = listId;
   const words = [criteria.hasWords, criteria.subjectWords].filter((w): w is string => !!w);
   if (words.length) {
-    const snippet = snippetAround(`${subject} ${message.snippet}`, words);
-    if (snippet) result.snippet = snippet;
+    const found = findMatches(subject, message.text || message.snippet, matchTerms(words));
+    if (found.count) {
+      result.found = found;
+      result.snippet = marked(found.excerpts[0] ?? found.subject);
+    } else {
+      const snippet = snippetAround(`${subject} ${message.snippet}`, words);
+      if (snippet) result.snippet = snippet;
+    }
   }
   for (const column of columns) {
     if (column === "category") {
@@ -148,4 +157,80 @@ export function snippetAround(text: string, terms: string[], wordsEachSide = 6):
     return `${before ? `…${before} ` : ""}**${match}**${after ? ` ${after}…` : ""}`;
   }
   return undefined;
+}
+
+/** An excerpt as plain text, its matches wrapped in **. */
+const marked = (parts: MatchSegment[]) => parts.map((p) => (p.hit ? `**${p.text}**` : p.text)).join("");
+
+/** One piece of text in an excerpt: a match of the rule's words, or the text around it. */
+export interface MatchSegment {
+  text: string;
+  hit: boolean;
+}
+
+/** Where a rule's words are found in one message: how often, the subject with its matches, and up to three excerpts. */
+export interface FoundMatches {
+  count: number;
+  subject: MatchSegment[];
+  excerpts: MatchSegment[][];
+}
+
+/** The most excerpts a message shows, the characters kept on each side of a match, and the body read. */
+const MAX_EXCERPTS = 3;
+const EXCERPT_SIDE = 60;
+export const MAX_MATCH_BODY = 20_000;
+
+/** The words of a search to look for: quotes, brackets and OR dropped, and negated or one-letter words left out. */
+export function matchTerms(words: string[]): string[] {
+  return words.flatMap((w) => w.replace(/["(){}]/g, " ").split(/\s+/)).filter((w) => w.length > 1 && w !== "OR" && !w.startsWith("-"));
+}
+
+/**
+ * Every place a term starts a word, case-insensitively, the rest of that word included, so "holiday" also finds
+ * "holidays" (Gmail matches whole words; this shows the forms a reader would expect). The text is the sender's, so
+ * it is only ever searched as text: terms are escaped and the matching runs in linear time.
+ */
+function hitsIn(text: string, terms: string[]): Array<{ start: number; end: number }> {
+  if (!terms.length || !text) return [];
+  const escaped = terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).sort((a, b) => b.length - a.length);
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}])(?:${escaped.join("|")})[\\p{L}\\p{N}]*`, "giu");
+  return [...text.matchAll(pattern)].map((m) => ({ start: m.index, end: m.index + m[0].length }));
+}
+
+/** The text from start to end split into matches and the text between them. */
+function segments(text: string, start: number, end: number, hits: Array<{ start: number; end: number }>): MatchSegment[] {
+  const out: MatchSegment[] = [];
+  let at = start;
+  for (const hit of hits) {
+    if (hit.start < start || hit.end > end) continue;
+    if (hit.start > at) out.push({ text: text.slice(at, hit.start), hit: false });
+    out.push({ text: text.slice(hit.start, hit.end), hit: true });
+    at = hit.end;
+  }
+  if (at < end) out.push({ text: text.slice(at, end), hit: false });
+  return out;
+}
+
+/** Where the terms are found in a message's subject and body: the count, the subject's matches and up to three excerpts. */
+export function findMatches(subject: string, body: string, terms: string[]): FoundMatches {
+  const text = body.slice(0, MAX_MATCH_BODY).replace(/\s+/g, " ").trim();
+  const subjectHits = hitsIn(subject, terms);
+  const bodyHits = hitsIn(text, terms);
+  const excerpts: MatchSegment[][] = [];
+  let covered = -1;
+  for (const hit of bodyHits) {
+    if (excerpts.length >= MAX_EXCERPTS) break;
+    if (hit.start < covered) continue;
+    // About EXCERPT_SIDE characters each side, widened to whole words.
+    let start = Math.max(0, hit.start - EXCERPT_SIDE);
+    if (start > 0) start = text.indexOf(" ", start) + 1 || hit.start;
+    let end = Math.min(text.length, hit.end + EXCERPT_SIDE);
+    if (end < text.length) end = Math.max(hit.end, text.lastIndexOf(" ", end));
+    const parts = segments(text, start, end, bodyHits);
+    if (start > 0) parts.unshift({ text: "…", hit: false });
+    if (end < text.length) parts.push({ text: "…", hit: false });
+    excerpts.push(parts);
+    covered = end;
+  }
+  return { count: subjectHits.length + bodyHits.length, subject: segments(subject, 0, subject.length, subjectHits), excerpts };
 }

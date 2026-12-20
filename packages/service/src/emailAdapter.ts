@@ -555,6 +555,24 @@ function describeSearch(criteria: Criteria): string | undefined {
   return more ? `${parts.join(" ")}, with more conditions` : parts.join(" ");
 }
 
+/**
+ * An excerpt or subject as HTML, each match bold, underlined and on a yellow background: Gmail keeps an inline
+ * background-color, and the bold underline still shows where a dark theme changes the colours (#158). The text is
+ * the sender's, so each piece is flattened like clean() and escaped; the whole is cut at max characters.
+ */
+function highlighted(parts: readonly { text: string; hit: boolean }[], max: number): string {
+  let left = max;
+  let out = "";
+  for (const part of parts) {
+    if (left <= 0) break;
+    let text = part.text.replace(/[\p{Cc}\p{Zl}\p{Zp}\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]+/gu, " ").replace(/\s+/g, " ");
+    if (text.length > left) text = `${text.slice(0, left - 1)}…`;
+    left -= text.length;
+    out += part.hit ? `<b style="background-color:#ffeb3b;color:#000;text-decoration:underline">${escapeHtml(text)}</b>` : escapeHtml(text);
+  }
+  return out;
+}
+
 /** Escapes text for HTML, attributes included. */
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
@@ -584,15 +602,27 @@ export function renderPreviewHtml(change: Change, note?: string): string {
     // One card per message, which fits a phone's width: the Gmail app on a phone neither scrolls a wide table
     // nor shrinks it, so a table's right-hand columns were cut off (#156). Long addresses break anywhere.
     const at = (name: string) => table.columns.indexOf(name);
-    const [date, where, subject] = [at("Date"), at("Where"), at("Subject")];
-    const card = (row: string[]) =>
-      `<div data-sifter="message" style="border:1px solid #ccc;border-radius:6px;padding:8px 10px;margin:0 0 8px;font-size:15px;overflow-wrap:anywhere">` +
-      `<div style="font-weight:bold">${escapeHtml(row[subject] || "(no subject)")}</div>` +
-      `<div style="color:#666">${escapeHtml(`${row[date]} · ${row[where]}`)}</div>` +
-      table.columns
-        .map((name, i) => (i === date || i === where || i === subject || !row[i] ? "" : `<div><strong>${escapeHtml(name)}:</strong> ${escapeHtml(row[i]!)}</div>`))
-        .join("") +
-      `</div>`;
+    const [date, when, subject] = [at("Date"), at("Where"), at("Subject")];
+    const match = at("Match");
+    const card = (row: string[], r: number) => {
+      // Where the rule's words are, highlighted; it replaces the one-line Match (#158).
+      const found = change.preview.rows[r]?.found;
+      const title = found?.subject.some((x) => x.hit) ? highlighted(found.subject, 120) : escapeHtml(row[subject] || "(no subject)");
+      const where = found
+        ? `<div><strong>Found ${found.count} time${found.count === 1 ? "" : "s"}:</strong></div>` +
+          found.excerpts.map((excerpt) => `<div style="margin:2px 0 0 10px">${highlighted(excerpt, 300)}</div>`).join("")
+        : "";
+      return (
+        `<div data-sifter="message" style="border:1px solid #ccc;border-radius:6px;padding:8px 10px;margin:0 0 8px;font-size:15px;overflow-wrap:anywhere">` +
+        `<div style="font-weight:bold">${title}</div>` +
+        `<div style="color:#666">${escapeHtml(`${row[date]} · ${row[when]}`)}</div>` +
+        table.columns
+          .map((name, i) => (i === date || i === when || i === subject || (found && i === match) || !row[i] ? "" : `<div><strong>${escapeHtml(name)}:</strong> ${escapeHtml(row[i]!)}</div>`))
+          .join("") +
+        where +
+        `</div>`
+      );
+    };
     parts.push(p(table.caption), `<div>${table.rows.map(card).join("")}</div>`);
   }
   return `<div style="font-family:Arial,sans-serif;font-size:14px">${parts.join("\n")}</div>`;

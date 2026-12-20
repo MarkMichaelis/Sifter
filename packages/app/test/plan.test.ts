@@ -95,6 +95,25 @@ describe("planRule", () => {
     expect(change.preview.columns).toEqual([]);
   });
 
+  it("finds the rule's words in each message's body too, counts them and keeps the excerpts (#158)", async () => {
+    const { app, mail } = setup();
+    mail.addMessage({
+      headers: { From: "Bank <news@bank.example>", To: "user@example.com", Subject: "Holiday Reminder" },
+      snippet: "Holiday Reminder",
+      text: "Branches observe these holidays. Online banking is open every holiday.",
+    });
+    const change = await app.planRule(
+      ctx,
+      { name: "Bank holidays", criteria: { from: ["news@bank.example"], hasWords: "holiday" }, actions: { skipInbox: true } },
+      { changeId: "cmd-h", processInbox: false },
+    );
+    const found = change.preview.rows[0]!.found!;
+    expect(found.count).toBe(3);
+    expect(found.subject).toEqual([{ text: "Holiday", hit: true }, { text: " Reminder", hit: false }]);
+    expect(found.excerpts[0]!.filter((s) => s.hit).map((s) => s.text)).toEqual(["holidays", "holiday"]);
+    expect(change.preview.rows[0]!.snippet).toContain("**holidays**");
+  });
+
   it("refuses a plain 'from: me' filter", async () => {
     const { app } = setup();
     await expect(

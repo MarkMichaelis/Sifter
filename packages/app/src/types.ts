@@ -1,3 +1,4 @@
+import type { FoundMatches } from "./preview.js";
 import { z } from "zod";
 import { Actions, Criteria, type Enforcement, type GroupMember } from "@sifter/core";
 import type { StoredRule } from "./ruleStore.js";
@@ -43,6 +44,8 @@ export interface PreviewRow {
   unread: boolean;
   /** A few words around the matched words, which are wrapped in **. */
   snippet?: string;
+  /** Where the rule's words are found in the subject and body: the count, the subject's matches and up to three excerpts (#158). */
+  found?: FoundMatches;
   /** This message's value for each other criterion the rule uses, by column name. */
   values: Record<string, string>;
 }
