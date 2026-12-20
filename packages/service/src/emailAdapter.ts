@@ -609,7 +609,7 @@ export function renderPreviewHtml(change: Change, note?: string): string {
       const found = change.preview.rows[r]?.found;
       const title = found?.subject.some((x) => x.hit) ? highlighted(found.subject, 120) : escapeHtml(row[subject] || "(no subject)");
       const where = found
-        ? `<div><strong>Found ${found.count} time${found.count === 1 ? "" : "s"}:</strong></div>` +
+        ? `<div><strong>Found ${found.count} time${found.count === 1 ? "" : "s"}${found.excerpts.length ? ":" : ", in the subject."}</strong></div>` +
           found.excerpts.map((excerpt) => `<div style="margin:2px 0 0 10px">${highlighted(excerpt, 300)}</div>`).join("")
         : "";
       return (

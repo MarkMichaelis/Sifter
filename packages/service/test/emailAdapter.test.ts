@@ -879,6 +879,18 @@ describe("respondToCommand", () => {
     expect(renderPreview(change)).toContain("**holidays**");
   });
 
+  it("escapes the matched text itself, and says when the words are found only in the subject (#158)", async () => {
+    const t = setup([]);
+    t.mail.addMessage({ headers: { From: "Lab <news@lab.example>", To: "user@example.com", Subject: "R&D<b news" }, text: "Our R&D<b team." });
+    const change = await t.app.planRule(ctx, { name: "Lab", criteria: { from: ["news@lab.example"], hasWords: "R&D<b" }, actions: { skipInbox: true } }, { changeId: "hl2", processInbox: false });
+    const html = renderPreviewHtml(change);
+    expect(html).toContain('<b style="background-color:#ffeb3b;color:#000;text-decoration:underline">R&amp;D&lt;b</b>');
+    expect(html).not.toMatch(/R&D|<b news/);
+    t.mail.addMessage({ headers: { From: "Shop <news@shop.example>", To: "user@example.com", Subject: "Invoice 4" }, text: "nothing here" });
+    const subjectOnly = await t.app.planRule(ctx, { name: "Shop", criteria: { from: ["news@shop.example"], subjectWords: "invoice" }, actions: { skipInbox: true } }, { changeId: "hl3", processInbox: false });
+    expect(renderPreviewHtml(subjectOnly)).toContain("<strong>Found 1 time, in the subject.</strong>");
+  });
+
   it("opens the preview with the Gmail link, the phone link and the mailbox", async () => {
     const t = setup([]);
     const link = "https://mail.google.com/mail/?authuser=user%40example.com#search/list%3Abilling.acme.example";

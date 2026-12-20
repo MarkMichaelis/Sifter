@@ -123,7 +123,8 @@ function row(message: MailMessage, ctx: CallerContext, criteria: Criteria, colum
   if (listId) result.listId = listId;
   const words = [criteria.hasWords, criteria.subjectWords].filter((w): w is string => !!w);
   if (words.length) {
-    const found = findMatches(subject, message.text || message.snippet, matchTerms(words));
+    const bodyTerms = matchTerms(criteria.hasWords ? [criteria.hasWords] : []);
+    const found = findMatches(subject, message.text || message.snippet, bodyTerms, matchTerms(words));
     if (found.count) {
       result.found = found;
       result.snippet = marked(found.excerpts[0] ?? found.subject);
@@ -179,10 +180,25 @@ export interface FoundMatches {
 const MAX_EXCERPTS = 3;
 const EXCERPT_SIDE = 60;
 export const MAX_MATCH_BODY = 20_000;
+/** The longest term looked for, the most letters a match runs on after its term, and the subject length searched. */
+const MAX_TERM = 60;
+const MAX_WORD_TAIL = 30;
+const MAX_MATCH_SUBJECT = 300;
 
-/** The words of a search to look for: quotes, brackets and OR dropped, and negated or one-letter words left out. */
+/** Gmail search words that join or place terms rather than being searched for. */
+const SEARCH_KEYWORDS = new Set(["OR", "AND", "AROUND"]);
+
+/**
+ * The words of a Gmail search to look for: whatever is negated (-word, -"a phrase", -(a group), -{a group}) is left
+ * out, as are OR, AND, AROUND, operators such as subject:x, numbers after AROUND and one-letter words; a leading +
+ * and punctuation at the edges are stripped.
+ */
 export function matchTerms(words: string[]): string[] {
-  return words.flatMap((w) => w.replace(/["(){}]/g, " ").split(/\s+/)).filter((w) => w.length > 1 && w !== "OR" && !w.startsWith("-"));
+  return words
+    .flatMap((w) => w.replace(/(^|\s)-("[^"]*"?|\([^)]*\)?|\{[^}]*\}?|\S+)/g, " ").replace(/["(){}]/g, " ").split(/\s+/))
+    .filter((w) => !SEARCH_KEYWORDS.has(w) && !w.includes(":"))
+    .map((w) => w.replace(/^\+/, "").replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
+    .filter((w) => w.length > 1 && w.length <= MAX_TERM);
 }
 
 /**
@@ -193,7 +209,7 @@ export function matchTerms(words: string[]): string[] {
 function hitsIn(text: string, terms: string[]): Array<{ start: number; end: number }> {
   if (!terms.length || !text) return [];
   const escaped = terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).sort((a, b) => b.length - a.length);
-  const pattern = new RegExp(`(?<![\\p{L}\\p{N}])(?:${escaped.join("|")})[\\p{L}\\p{N}]*`, "giu");
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}])(?:${escaped.join("|")})[\\p{L}\\p{N}]{0,${MAX_WORD_TAIL}}`, "giu");
   return [...text.matchAll(pattern)].map((m) => ({ start: m.index, end: m.index + m[0].length }));
 }
 
@@ -211,10 +227,15 @@ function segments(text: string, start: number, end: number, hits: Array<{ start:
   return out;
 }
 
-/** Where the terms are found in a message's subject and body: the count, the subject's matches and up to three excerpts. */
-export function findMatches(subject: string, body: string, terms: string[]): FoundMatches {
+/**
+ * Where the terms are found in a message's subject and body: the count, the subject's matches and up to three
+ * excerpts. Subject-only terms (a rule's subject words) are looked for in the subject alone. Every piece kept is
+ * short, however long the sender's words are, so a preview always fits its stored record.
+ */
+export function findMatches(rawSubject: string, body: string, terms: string[], subjectTerms: string[] = terms): FoundMatches {
+  const subject = rawSubject.slice(0, MAX_MATCH_SUBJECT);
   const text = body.slice(0, MAX_MATCH_BODY).replace(/\s+/g, " ").trim();
-  const subjectHits = hitsIn(subject, terms);
+  const subjectHits = hitsIn(subject, subjectTerms);
   const bodyHits = hitsIn(text, terms);
   const excerpts: MatchSegment[][] = [];
   let covered = -1;
@@ -223,7 +244,11 @@ export function findMatches(subject: string, body: string, terms: string[]): Fou
     if (hit.start < covered) continue;
     // About EXCERPT_SIDE characters each side, widened to whole words.
     let start = Math.max(0, hit.start - EXCERPT_SIDE);
-    if (start > 0) start = text.indexOf(" ", start) + 1 || hit.start;
+    if (start > 0) {
+      // Start after a space before the match, or at the match itself when there is none (a long link, say).
+      const space = text.indexOf(" ", start);
+      start = space >= 0 && space < hit.start ? space + 1 : hit.start;
+    }
     let end = Math.min(text.length, hit.end + EXCERPT_SIDE);
     if (end < text.length) end = Math.max(hit.end, text.lastIndexOf(" ", end));
     const parts = segments(text, start, end, bodyHits);
