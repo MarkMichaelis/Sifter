@@ -871,7 +871,7 @@ describe("respondToCommand", () => {
     expect(lines.findIndex((l) => l.startsWith("This matches"))).toBeGreaterThan(2);
   });
 
-  it("sends the preview with an HTML part: the described link first, then the matching mail as a table, all escaped", async () => {
+  it("sends the preview with an HTML part: the described link first, then the matching mail as cards, all escaped", async () => {
     const t = setup([createRule]);
     t.mail.addMessage({
       headers: { From: "Acme Billing <billing@acme.example>", To: "user@example.com", Subject: "<b>Bold</b> & \"quoted\" <script>x</script>", "List-Id": "<billing.acme.example>" },
@@ -886,10 +886,14 @@ describe("respondToCommand", () => {
     expect(html).toContain("Mailbox: user@example.com");
     // The phone link comes right after, in the format the Gmail app leaves to the browser (#148).
     expect(html.indexOf('<a href="https://mail.google.com/mail/mu/mp/?authuser=user%40example.com#tl/search/list%3Abilling.acme.example">On your phone, open them here</a>')).toBeGreaterThan(anchor);
-    expect(html).toMatch(/<table[^>]*>[\s\S]*<th[^>]*>Date<\/th>[\s\S]*<th[^>]*>Subject<\/th>/);
-    // Readable on a phone: a larger font, each row on one line, and the table scrolls sideways (#156).
-    expect(html).toMatch(/<div style="overflow-x:auto[^"]*"><table style="[^"]*font-size:15px[^"]*">[\s\S]*<\/table><\/div>/);
-    for (const c of html.match(/<t[dh] [^>]*>/g)!) expect(c).toContain("white-space:nowrap");
+    // One card per message, which fits a phone's width: the Gmail app neither scrolls a wide table nor shrinks it (#156).
+    expect(html).not.toMatch(/<table/);
+    const cards = html.match(/<div data-sifter="message"[^>]*>[\s\S]*?<\/div><\/div>/g)!;
+    expect(cards).toHaveLength(2);
+    expect(cards[0]).toMatch(/<div style="[^"]*font-weight:bold[^"]*">[^<]*<\/div><div style="[^"]*">\d{4}-\d{2}-\d{2} · (inbox|archived), (read|unread)<\/div>/);
+    expect(cards[0]).toContain("<strong>Sender:</strong> billing@acme.example");
+    expect(cards[0]).toContain("overflow-wrap:anywhere");
+    expect(cards.join("")).not.toContain("<strong>List:</strong> </div>");
     expect(html).toContain("&lt;b&gt;Bold&lt;/b&gt; &amp; &quot;quoted&quot; &lt;script&gt;x&lt;/script&gt;");
     expect(html).not.toMatch(/<script|<b>/);
     // The link's text says what the search looks for, escaped like everything else.
