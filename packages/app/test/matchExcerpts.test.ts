@@ -54,6 +54,7 @@ describe("findMatches with hostile or awkward text (#158 review)", () => {
 
 describe("matchTerms", () => {
   it("reads Gmail search syntax: drops AND, AROUND, operators and everything negated, and strips + and punctuation", () => {
+    expect(matchTerms(['invoice AROUND 12 receipt', '2026', '"room AROUND 25"'])).toEqual(["invoice", "receipt", "2026", "room", "25"]);
     expect(matchTerms(['invoice AND receipt -"foo bar" -(baz qux) -{x1 y1} subject:hello +exact holiday, a AROUND 5 b2'])).toEqual(["invoice", "receipt", "exact", "holiday", "b2"]);
   });
 
