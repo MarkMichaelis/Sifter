@@ -195,7 +195,7 @@ const SEARCH_KEYWORDS = new Set(["OR", "AND", "AROUND"]);
  */
 export function matchTerms(words: string[]): string[] {
   return words
-    .flatMap((w) => w.replace(/(^|\s)-("[^"]*"?|\([^)]*\)?|\{[^}]*\}?|\S+)/g, " ").replace(/["(){}]/g, " ").split(/\s+/))
+    .flatMap((w) => w.replace(/(^|\s)-("[^"]*"?|\([^)]*\)?|\{[^}]*\}?|\S+)/g, " ").replace(/"[^"]*"|(^|[\s({])AROUND\s+\d+(?=$|[\s)}])/g, (match, boundary) => boundary === undefined ? match : boundary + " ").replace(/["(){}]/g, " ").split(/\s+/))
     .filter((w) => !SEARCH_KEYWORDS.has(w) && !w.includes(":"))
     .map((w) => w.replace(/^\+/, "").replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
     .filter((w) => w.length > 1 && w.length <= MAX_TERM);
