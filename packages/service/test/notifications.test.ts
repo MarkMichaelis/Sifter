@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   HistoryExpiredError,
   InMemoryProcessingStateStore,
+  MAX_ARCHIVED_THREADS_PER_RUN,
   NotificationProcessor,
   type MailboxHistory,
   type MessageHandler,
@@ -544,16 +545,16 @@ describe("InMemoryProcessingStateStore", () => {
 });
 
 describe("NotificationProcessor and archived conversations", () => {
-  function withArchive(onArchived: (account: string, threadId: string, signal: AbortSignal) => Promise<void>) {
+  function withArchive(onArchived: (account: string, threadId: string) => Promise<void>, now: () => number = () => 1_000) {
     const history = new FakeHistory();
     const store = new InMemoryProcessingStateStore();
     const order: string[] = [];
     const processor = new NotificationProcessor(history, store, async (_a, m) => void order.push(`message ${m}`), {
-      now: () => 1_000,
+      now,
       handlerTimeoutMs: 60_000,
-      onArchived: async (account, threadId, signal) => {
+      onArchived: async (account, threadId) => {
         order.push(`archived ${threadId}`);
-        await onArchived(account, threadId, signal);
+        await onArchived(account, threadId);
       },
     });
     return { history, store, order, processor };
@@ -571,21 +572,36 @@ describe("NotificationProcessor and archived conversations", () => {
     expect(await t.store.getCursor(ACCOUNT)).toBe(latest);
   });
 
-  it("keeps the cursor where it was when the archive handler fails, so a retry runs it again", async () => {
-    let fail = true;
-    const t = withArchive(async () => {
-      if (fail) throw new Error("Gmail is busy");
+  it("logs a failed clean-up and moves on, so it never holds the cursor or later commands", async () => {
+    const t = withArchive(async (_a, threadId) => {
+      if (threadId === "t1") throw new Error("Gmail is busy");
     });
-    const start = t.history.add("old");
-    await t.store.advanceCursor(ACCOUNT, start);
-    t.history.add("m1");
-    const latest = t.history.archive("t1");
-    await expect(t.processor.process({ emailAddress: ACCOUNT, historyId: latest })).rejects.toThrow("Gmail is busy");
-    expect(await t.store.getCursor(ACCOUNT)).toBe(start);
-    fail = false;
+    await t.store.advanceCursor(ACCOUNT, t.history.add("old"));
+    t.history.archive("t1");
+    const latest = t.history.archive("t2");
+    await expect(t.processor.process({ emailAddress: ACCOUNT, historyId: latest })).resolves.toMatchObject({ status: "processed" });
+    expect(t.order).toEqual(["archived t1", "archived t2"]);
+    expect(await t.store.getCursor(ACCOUNT)).toBe(latest);
+  });
+
+  it("checks at most the capped number of threads per run and still moves the cursor", async () => {
+    const t = withArchive(async () => undefined);
+    await t.store.advanceCursor(ACCOUNT, t.history.add("old"));
+    let latest = "";
+    for (let i = 0; i < MAX_ARCHIVED_THREADS_PER_RUN + 5; i++) latest = t.history.archive(`t${i}`);
     await t.processor.process({ emailAddress: ACCOUNT, historyId: latest });
-    // The message was done the first time and isn't handled again; the archive runs again.
-    expect(t.order).toEqual(["message m1", "archived t1", "archived t1"]);
+    expect(t.order).toHaveLength(MAX_ARCHIVED_THREADS_PER_RUN);
+    expect(await t.store.getCursor(ACCOUNT)).toBe(latest);
+  });
+
+  it("skips the remaining threads once the time budget is used, and still moves the cursor", async () => {
+    let clock = 1_000;
+    const t = withArchive(async () => void (clock += 70_000), () => clock);
+    await t.store.advanceCursor(ACCOUNT, t.history.add("old"));
+    t.history.archive("t1");
+    const latest = t.history.archive("t2");
+    await t.processor.process({ emailAddress: ACCOUNT, historyId: latest });
+    expect(t.order).toEqual(["archived t1"]);
     expect(await t.store.getCursor(ACCOUNT)).toBe(latest);
   });
 
