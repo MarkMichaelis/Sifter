@@ -27,6 +27,10 @@ export class FakeMailProvider implements MailProvider {
   readonly existingFilters = new Map<string, ExistingFilter>();
   /** The mailbox's forwarding addresses, as the owner set them in Gmail. */
   readonly forwardingAddresses: ForwardingAddress[] = [];
+  /** Whether the admin authorized Sifter to add forwarding addresses. */
+  mayAddForwarding = false;
+  /** Every address Gmail emailed a confirmation link, in order. */
+  readonly confirmationsSent: string[] = [];
   readonly sent: OutgoingMessage[] = [];
   private readonly messages = new Map<string, StoredMessage>();
   private readonly labelIds = new Map<string, string>();
@@ -201,6 +205,21 @@ export class FakeMailProvider implements MailProvider {
     const id = `filter-${this.nextId++}`;
     this.filters.set(id, filter);
     return { id, existed: false };
+  }
+
+  async canAddForwardingAddress(): Promise<boolean> {
+    return this.mayAddForwarding;
+  }
+
+  async addForwardingAddress(address: string): Promise<ForwardingAddress> {
+    if (!this.mayAddForwarding) throw new GmailApiError(403, "forwardingAddresses.create", "Insufficient Permission");
+    const existing = this.forwardingAddresses.find((f) => f.address === address);
+    if (existing) return { ...existing };
+    // Like Gmail, the mailbox's own domain needs no confirmation.
+    const added = { address, accepted: address.endsWith(this.account.slice(this.account.lastIndexOf("@")).toLowerCase()) };
+    this.forwardingAddresses.push(added);
+    if (!added.accepted) this.confirmationsSent.push(address);
+    return { ...added };
   }
 
   async listForwardingAddresses(): Promise<ForwardingAddress[]> {

@@ -3,7 +3,7 @@ import { FakeMailProvider, GmailApiError } from "@sifter/gmail";
 import { AiOutputError, type AiClient, type Interpretation, type InterpretRequest } from "@sifter/ai";
 import { ChangeConflictError, ChangeNotPendingError, createApp, InMemoryChangeStore, InMemoryRuleStore, PlanError, type CallerContext, type Change } from "@sifter/app";
 import { readCommand, type OwnerConfig } from "../src/commandIntake.js";
-import { renderApplied, renderGroup, renderPreview, renderPreviewHtml, renderRules, respondToCommand, type CommandOutcome } from "../src/emailAdapter.js";
+import { finishWaiting, renderApplied, renderGroup, renderPreview, renderPreviewHtml, renderRules, respondToCommand, type CommandOutcome } from "../src/emailAdapter.js";
 
 function never(): never {
   throw new Error("unreachable");
@@ -48,12 +48,13 @@ function setup(answers: Array<Interpretation | Error>) {
   const applied: Array<{ id: string; version: number }> = [];
   const store = new InMemoryChangeStore();
   const rules = new InMemoryRuleStore();
-  const app = createApp({ mail, changes: store, rules, now: () => Date.UTC(2026, 11, 1) });
+  const clock = { now: Date.UTC(2026, 11, 1) };
+  const app = createApp({ mail, changes: store, rules, now: () => clock.now });
   // Records each change the real apply actually applied (not a repeat that only reports it).
   const realApply = app.apply;
-  app.apply = async (c, changeId, expectedVersion) => {
+  app.apply = async (c, changeId, expectedVersion, options) => {
     const before = await store.get(c.account, changeId);
-    const result = await realApply(c, changeId, expectedVersion);
+    const result = await realApply(c, changeId, expectedVersion, options);
     if (before?.status === "pending") applied.push({ id: changeId, version: expectedVersion });
     return result;
   };
@@ -95,7 +96,7 @@ function setup(answers: Array<Interpretation | Error>) {
     const m = await mail.getMessage(id, { headers: ["Message-ID"] });
     return m.headers.find((h) => h.name === "Message-ID")!.value;
   }
-  return { mail, newsletter, requests, applied, store, rules, app, command, run, messageIdOf, notes };
+  return { mail, newsletter, requests, applied, store, rules, app, command, run, messageIdOf, notes, clock, finish: () => finishWaiting(deps, ctx) };
 }
 
 describe("respondToCommand", () => {
@@ -1555,5 +1556,102 @@ describe("a rule that forwards", () => {
     const t = setup([{ ...forwardRule, rule: { ...forwardRule.rule, actions: { forwardTo: long } } }]);
     expect((await t.run(t.command(`Forward these to ${long}.${quoted}`))).kind).toBe("refused");
     expect(t.mail.sent.at(-1)!.text).toMatch(/Add a forwarding address\. Then send the command again\.$/);
+  });
+
+  describe("to an address Gmail doesn't list yet (decision 82)", () => {
+    const accept = (t: ReturnType<typeof setup>) => void (t.mail.forwardingAddresses[0] = { address: BOOKS, accepted: true });
+    const lastText = (t: ReturnType<typeof setup>) => t.mail.sent.at(-1)!.text;
+    /** The command (said "Confirm" too), its preview, and the "yes" to it. */
+    async function waiting(answers: Array<Interpretation | Error> = []) {
+      const t = setup([forwardRule, ...answers]);
+      t.mail.mayAddForwarding = true;
+      const id = t.command(`Forward these to ${BOOKS}. Confirm.${quoted}`);
+      const previewed = await t.run(id);
+      expect(previewed.kind).toBe("previewed");
+      expect(lastText(t)).toContain(`${BOOKS} isn't one of your Gmail forwarding addresses yet.`);
+      expect(t.mail.confirmationsSent).toEqual([]);
+      const outcome = await t.run(t.command("yes", await replyTo(t, previewed)));
+      expect(outcome.kind).toBe("waiting");
+      return { t, id, outcome };
+    }
+
+    it("adds it on the yes, waits, and the daily check turns the rule on and says so", async () => {
+      const { t, id } = await waiting();
+      expect(t.mail.confirmationsSent).toEqual([BOOKS]);
+      expect(lastText(t)).toContain("Gmail emailed it a link to confirm");
+      expect(t.mail.filters.size).toBe(0);
+      const sent = t.mail.sent.length;
+      await t.finish();
+      // Still waiting: nothing is sent.
+      expect(t.mail.sent).toHaveLength(sent);
+
+      accept(t);
+      await t.finish();
+      expect([...t.mail.filters.values()].map((f) => f.actions)).toEqual([{ forwardTo: BOOKS }]);
+      expect(t.mail.sent).toHaveLength(sent + 1);
+      expect(t.mail.sent.at(-1)!.headers).toMatchObject({ "X-Sifter-Command": id, "X-Sifter-Change": id, "X-Sifter-Kind": "applied" });
+      expect(lastText(t)).toContain(`Gmail now sends each new matching email to ${BOOKS}.`);
+      // Seen in the inbox, though the command said "confirm".
+      expect(t.notes.at(-1)).toEqual({ kind: "applied", inInbox: true });
+      await t.finish();
+      expect(t.mail.sent).toHaveLength(sent + 1);
+    });
+
+    it("applies on another yes as soon as it has confirmed, and the daily check then stays quiet", async () => {
+      const { t, outcome } = await waiting();
+      const again = await t.run(t.command("yes", await replyTo(t, outcome)));
+      expect(again.kind).toBe("waiting");
+      expect(lastText(t)).toContain("hasn't confirmed yet");
+      expect(t.mail.confirmationsSent).toEqual([BOOKS]);
+      accept(t);
+      expect((await t.run(t.command("yes", await replyTo(t, again)))).kind).toBe("applied");
+      const sent = t.mail.sent.length;
+      await t.finish();
+      expect(t.mail.sent).toHaveLength(sent);
+      expect(t.mail.filters.size).toBe(1);
+    });
+
+    it("sends the confirmation that a crash after applying left out", async () => {
+      const { t, id } = await waiting();
+      accept(t);
+      await t.app.apply(ctx, id, 1, { finishing: true });
+      await t.finish();
+      expect(lastText(t)).toContain("Applied");
+    });
+
+    it("stops waiting on undo, and an old yes no longer applies it", async () => {
+      const { t, outcome } = await waiting();
+      expect((await t.run(t.command("undo", await replyTo(t, outcome)))).kind).toBe("undone");
+      expect(lastText(t)).toContain(`stopped waiting for ${BOOKS}`);
+      accept(t);
+      await t.finish();
+      expect((await t.run(t.command("yes", await replyTo(t, outcome)))).kind).toBe("not-pending");
+      expect(t.mail.filters.size).toBe(0);
+    });
+
+    it("says so once when time runs out, or the address was taken off Gmail's list", async () => {
+      const late = (await waiting()).t;
+      late.clock.now += 15 * 24 * 60 * 60 * 1000;
+      accept(late);
+      const gone = (await waiting()).t;
+      gone.mail.forwardingAddresses.length = 0;
+      for (const [t, words] of [[late, "didn't confirm within 14 days"], [gone, "in Gmail first"]] as const) {
+        const sent = t.mail.sent.length;
+        await t.finish();
+        await t.finish();
+        expect(t.mail.sent).toHaveLength(sent + 1);
+        expect(lastText(t)).toContain(words);
+        expect(t.mail.filters.size).toBe(0);
+        expect(t.mail.confirmationsSent).toEqual([BOOKS]);
+      }
+    });
+
+    it("doesn't apply a revision nobody said yes to", async () => {
+      const { t, outcome } = await waiting([{ ...forwardRule, intent: "revise", rule: { ...forwardRule.rule, actions: { forwardTo: BOOKS, markRead: true } } }]);
+      expect((await t.run(t.command("also mark them read", await replyTo(t, outcome)))).kind).toBe("previewed");
+      accept(t);
+      await t.finish();
+      expect(t.mail.filters.size).toBe(0);
+    });
   });
 });

@@ -17,6 +17,8 @@ import {
   ChangeConflictError,
   ChangeNotAppliedError,
   ChangeNotPendingError,
+  FORWARDING_WAIT_MS,
+  ForwardingWaitError,
   memberCriteria,
   normalMember,
   PlanError,
@@ -29,6 +31,7 @@ import {
 } from "@sifter/app";
 import { cleanUpAfterApply, ERROR_LABEL } from "./cleanup.js";
 import type { ReplyKind } from "./pushover.js";
+import { log } from "./server.js";
 import {
   MAX_ANSWER_WALK,
   readCommand,
@@ -55,7 +58,7 @@ export interface EmailAdapterDeps {
 
 export type CommandOutcome =
   | { kind: "already-answered" }
-  | { kind: "previewed" | "applied" | "undone" | "listed" | "rephrase" | "refused" | "asked" | "not-available" | "not-pending" | "too-late" | "failed"; sentId: string };
+  | { kind: "previewed" | "applied" | "undone" | "listed" | "rephrase" | "refused" | "asked" | "not-available" | "not-pending" | "waiting" | "too-late" | "failed"; sentId: string };
 
 /** A reply to Sifter's preview that just says yes. */
 const YES = /^(yes|yep|yeah|ok|okay|sure|apply( it)?|confirm(ed)?|go ahead|do it)( please)?[.!]*$/i;
@@ -243,11 +246,16 @@ function preview(deps: EmailAdapterDeps, command: Command, change: Change, note?
   return reply(deps, command, "previewed", text, change.id, change.version, { html: renderPreviewHtml(change, note) });
 }
 
-async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, change: Change): Promise<CommandOutcome> {
+/** `finishing` finishes a change that waited for its forwarding address, without a new yes; while it still has to wait, that is thrown. */
+async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, change: Change, options: { finishing?: boolean } = {}): Promise<CommandOutcome> {
   let applied: Change;
   try {
-    applied = await deps.app.apply(ctx, change.id, change.version);
+    applied = await deps.app.apply(ctx, change.id, change.version, options);
   } catch (error) {
+    if (error instanceof ForwardingWaitError && !options.finishing) {
+      // With the preview's version, so "yes" in answer to it checks again.
+      return reply(deps, command, "waiting", renderWaiting(error), change.id, change.version);
+    }
     // Errors meant for the person are answered, so a retry doesn't fail the same way forever; a change left
     // applying must be finished by a retry (decision 26), so a refusal is not answered while it is.
     if (error instanceof PlanError) {
@@ -274,8 +282,80 @@ async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comma
   return outcome;
 }
 
+/**
+ * The daily check on the changes that wait for a forwarding address to confirm
+ * (spec: Forwarding; decision 82): applies each whose address has, answering
+ * the command that asked for it, and says so when the time ran out or the
+ * address is gone from Gmail. One still waiting is left without a word.
+ */
+export async function finishWaiting(deps: EmailAdapterDeps, ctx: CallerContext): Promise<void> {
+  const failures: unknown[] = [];
+  for (const entry of await deps.app.listWaiting(ctx)) {
+    try {
+      await finishOne(deps, ctx, entry);
+      await deps.app.doneWaiting(ctx, entry.id);
+    } catch (error) {
+      // One failing doesn't hold up the others.
+      if (!(error instanceof ForwardingWaitError)) failures.push(error);
+    }
+  }
+  if (failures.length) throw failures[0];
+}
+
+async function finishOne(deps: EmailAdapterDeps, ctx: CallerContext, { id, change, expired }: { id: string; change?: Change; expired: boolean }): Promise<void> {
+  if (!change || change.status === "undoing" || change.status === "undone") return;
+  // Revised since the yes: the new version waits for a yes of its own.
+  if (change.status === "pending" && change.waitingSince === undefined) return;
+  if (change.status === "applied" && (await wasConfirmed(deps, change))) return;
+  // An email's change has its command's message ID.
+  const read = await readCommand(deps.mail, deps.owner, id);
+  if (read.kind !== "command") {
+    log("WARNING", "A rule waiting for a forwarding address was dropped: its command is gone.", { account: ctx.account, changeId: id });
+    return;
+  }
+  // Said now rather than in answer to a "confirm", so never silent.
+  const command: Command = { ...read.command, options: { ...read.command.options, applyWithoutPreview: false } };
+  if (expired) {
+    const days = FORWARDING_WAIT_MS / (24 * 60 * 60 * 1000);
+    await reply(deps, command, "not-pending", `${change.rule.actions.forwardTo} didn't confirm within ${days} days, so "${clean(change.rule.name)}" was not applied and nothing is forwarded. Send the command again to start over.`, id);
+    return;
+  }
+  await applyAndConfirm(deps, ctx, command, change, { finishing: true });
+}
+
+/** Whether Sifter already sent the confirmation of this applied change. */
+async function wasConfirmed(deps: EmailAdapterDeps, change: Change): Promise<boolean> {
+  const command = await deps.mail.getMessage(change.id, { headers: [] }).catch((error: unknown) => {
+    if (error instanceof GmailApiError && error.status === 404) return undefined;
+    throw error;
+  });
+  if (!command) return true;
+  const thread = await deps.mail.getThread(command.threadId, ["From", SIFTER_CHANGE_HEADER, SIFTER_KIND_HEADER]);
+  return thread.some((m) => {
+    const headers = headersFromList(m.headers);
+    return sentByOwner(m, deps.owner) && firstHeader(headers, SIFTER_CHANGE_HEADER)?.trim() === change.id && firstHeader(headers, SIFTER_KIND_HEADER)?.trim() === "applied";
+  });
+}
+
+/** The reply to a yes while the forwarding address still has to confirm. */
+function renderWaiting({ address, emailed }: ForwardingWaitError): string {
+  const days = FORWARDING_WAIT_MS / (24 * 60 * 60 * 1000);
+  return [
+    emailed
+      ? `Sifter added ${address} to your Gmail forwarding addresses, and Gmail emailed it a link to confirm.`
+      : `${address} hasn't confirmed yet. Gmail emailed it a link when it was added; to send the link again, go to Gmail's Settings, Forwarding and POP/IMAP.`,
+    "Until it confirms, the rule is off and nothing is forwarded.",
+    `Sifter checks once a day for ${days} days, turns the rule on once it has confirmed, and emails you then. Reply "yes" to check now, or "undo" to stop waiting.`,
+  ].join("\n");
+}
+
 async function undoAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, changeId: string, change: Change | undefined): Promise<CommandOutcome> {
   const never = "There's nothing to undo: that change was never applied. Nothing was changed.";
+  if (change?.status === "pending" && change.waitingSince !== undefined) {
+    await deps.app.stopWaiting(ctx, changeId);
+    const to = change.rule.actions.forwardTo;
+    return reply(deps, command, "undone", `Sifter stopped waiting for ${to}, so "${clean(change.rule.name)}" won't be applied. ${to} stays in your Gmail forwarding addresses, which forwards nothing by itself; remove it in Gmail's Settings, Forwarding and POP/IMAP.`, changeId);
+  }
   if (!change || change.status === "pending") return reply(deps, command, "not-pending", never);
   if (change.status === "undone") return reply(deps, command, "undone", `"${clean(change.rule.name)}" was already undone. Nothing was changed.`, change.id);
   let undone: Change;
@@ -505,7 +585,7 @@ function previewIntro(change: Change): string[] {
     `Rule name (the AI's wording): ${clean(change.rule.name)}`,
     ...(change.rule.group ? [`It joins the group "${clean(change.rule.group, 80)}".`] : []),
     ...(change.rule.actions.forwardTo
-      ? [`From then on Gmail sends every new email that matches, attachments included, to ${change.rule.actions.forwardTo}, until you undo or delete this rule. Mail already forwarded can't be called back.`]
+      ? [...forwardingStep(change), `From then on Gmail sends every new email that matches, attachments included, to ${change.rule.actions.forwardTo}, until you undo or delete this rule. Mail already forwarded can't be called back.`]
       : []),
     change.processInbox && change.rule.actions.forwardTo
       ? "Mail already in your inbox is not forwarded; the rule's other actions, if any, do apply to it."
@@ -517,6 +597,15 @@ function previewIntro(change: Change): string[] {
     "",
     "Reply \"yes\" to apply, or reply with what to change.",
   ];
+}
+
+/** What must still happen before Gmail forwards to the rule's address (decision 82). */
+function forwardingStep(change: Change): string[] {
+  const to = change.rule.actions.forwardTo;
+  const off = "The rule stays off, and nothing is forwarded, until it does; then Sifter turns it on within a day.";
+  if (change.forwarding === "missing") return [`${to} isn't one of your Gmail forwarding addresses yet. When you say yes, Sifter adds it and Gmail emails it a link to confirm. ${off} Gmail may accept an address at your own domain at once.`];
+  if (change.forwarding === "unconfirmed") return [`${to} hasn't confirmed yet that it accepts mail you forward. Gmail emailed it a link when it was added. ${off}`];
+  return [];
 }
 
 /** The matching messages as a table: a caption, the column names and one row of cleaned cells per message. */

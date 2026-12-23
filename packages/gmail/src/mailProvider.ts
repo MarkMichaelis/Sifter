@@ -78,10 +78,20 @@ export interface MailProvider {
 
   /**
    * The mailbox's forwarding addresses, in lower case, and whether each is
-   * accepted, so a filter may forward to it. Read only: the owner adds them
-   * in the mail service's own settings, never Sifter.
+   * accepted, so a filter may forward to it.
    */
   listForwardingAddresses(): Promise<ForwardingAddress[]>;
+
+  /** Whether Sifter may add forwarding addresses in this mailbox: the admin authorized the extra scope (decision 82). */
+  canAddForwardingAddress(): Promise<boolean>;
+
+  /**
+   * Adds a forwarding address to the mailbox. Gmail emails it a link to
+   * confirm, unless it accepts it at once (the owner's own domain); until it
+   * is accepted, no filter can forward to it. One already listed is returned
+   * as it is, and not emailed again.
+   */
+  addForwardingAddress(address: string): Promise<ForwardingAddress>;
 
   /** Deletes a filter; deleting one that no longer exists succeeds. */
   deleteFilter(id: string): Promise<void>;

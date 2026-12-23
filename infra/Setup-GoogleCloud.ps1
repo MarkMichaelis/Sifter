@@ -181,6 +181,7 @@ if (-not $AfterDeploy) {
     Write-Host 'For domain-wide delegation, each Workspace admin authorizes this client ID (see docs/hosting-setup.md):' -ForegroundColor Green
     Write-Host "  Client ID: $runtimeClientId"
     Write-Host '  Scopes:    https://www.googleapis.com/auth/gmail.modify,https://www.googleapis.com/auth/gmail.settings.basic,https://www.googleapis.com/auth/drive.file'
+    Write-Host '  Optional:  https://www.googleapis.com/auth/gmail.settings.sharing (lets Sifter add forwarding addresses; see the guide first)'
     return
 }
 

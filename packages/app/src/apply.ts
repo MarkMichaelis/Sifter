@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { groupMembersLength, splitGroup, type Actions, type Criteria, type GroupMember } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
-import { checkForwardingAccepted } from "./forwarding.js";
+import { settleForwarding } from "./forwarding.js";
 import { ChangeConflictError, type ChangeStore } from "./changeStore.js";
 import { getIfExists, sifterMatches } from "./preview.js";
 import type { LogEntry, RuleStore, StoredGroup, StoredRule } from "./ruleStore.js";
@@ -33,7 +33,7 @@ export const APPLY_LEASE_MS = 5 * 60_000;
  * across attempts), a failure leaves the change applying for a retry to
  * finish, so a record never outlives its filters.
  */
-export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, changeId: string, expectedVersion: number): Promise<Change> {
+export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, changeId: string, expectedVersion: number, options: { finishing?: boolean } = {}): Promise<Change> {
   const stored = await deps.changes.get(ctx.account, changeId);
   if (!stored) throw new ChangeNotPendingError(changeId, "doesn't exist");
   if (stored.status === "undoing" || stored.status === "undone") throw new ChangeNotPendingError(changeId, `is ${stored.status}`);
@@ -42,8 +42,8 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
   if (stored.status === "applied") return stored;
   if (stored.status === "applying" && (stored.progress?.leaseUntil ?? 0) > deps.now()) throw new ChangeBusyError(changeId);
 
-  // The owner may have removed the address in Gmail since the preview; checked first, so a refusal leaves the change pending.
-  if (stored.kind === "rule" && stored.status === "pending") await checkForwardingAccepted(deps.mail, stored.rule.actions);
+  // Gmail must accept the forwarding address before any filter is made; settled first, so a refusal or a wait leaves the change pending.
+  if (stored.kind === "rule" && stored.status === "pending") await settleForwarding(deps, stored, options.finishing ?? false);
 
   // Take the change: only if no other attempt took it since it was read.
   const attemptId = randomUUID();

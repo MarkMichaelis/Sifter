@@ -1,21 +1,61 @@
 import { canonicalAddress, enforcementFor, type Actions, type Criteria } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
-import { PlanError, type CallerContext, type RuleInput } from "./types.js";
+import type { ChangeStore } from "./changeStore.js";
+import { ForwardingWaitError, PlanError, type CallerContext, type Change, type RuleInput } from "./types.js";
+
+/**
+ * How long a change waits for its forwarding address to confirm. Under the 30
+ * days Gmail keeps Trash, where the command may be: Sifter answers it at the end.
+ */
+export const FORWARDING_WAIT_MS = 14 * 24 * 60 * 60 * 1000;
 
 /**
  * The checks a rule that forwards must pass before it is planned (spec:
  * Forwarding; decision 81). Forwarded mail can't be called back, so the
  * address must come from the owner's own words, never the AI's or an
- * email's, and the owner must already have added it in Gmail.
+ * email's. Returns what is still to do before Gmail forwards to it, which
+ * the preview says: nothing (undefined), Sifter adding the address on the
+ * owner's yes, or the address confirming (decision 82). Adds nothing itself.
  */
-export async function checkForwarding(mail: MailProvider, ctx: CallerContext, rule: RuleInput, ownWords: readonly string[]): Promise<void> {
+export async function checkForwarding(mail: MailProvider, ctx: CallerContext, rule: RuleInput, ownWords: readonly string[]): Promise<Change["forwarding"]> {
   const address = rule.actions.forwardTo;
-  if (!address) return;
+  if (!address) return undefined;
   if (!ownWords.some((text) => holdsAddress(text, address))) {
     throw new PlanError(`Sifter forwards only to an address you write yourself, and it can't be sure you wrote ${address}. Send a new email, not a reply, with the full address in its first paragraph, in a sentence without a colon.`);
   }
   checkForwardingRule(ctx, rule);
-  await checkForwardingAccepted(mail, rule.actions);
+  const known = await findForwarding(mail, address);
+  if (known) return known.accepted ? undefined : "unconfirmed";
+  if (!(await mail.canAddForwardingAddress())) throw addItYourself(address);
+  return "missing";
+}
+
+/**
+ * Run when the owner says yes, before the change is taken: returns once Gmail
+ * accepts the rule's forwarding address. One that isn't on the mailbox's list
+ * is added, so Gmail emails it a link to confirm. While it hasn't confirmed,
+ * the change is marked waiting and stays pending, and ForwardingWaitError is
+ * thrown. `finishing` is the daily check, not the owner's yes: it never adds
+ * an address, since one gone from the list was taken off by the owner.
+ */
+export async function settleForwarding(deps: { mail: MailProvider; changes: ChangeStore; now: () => number }, change: Change, finishing: boolean): Promise<void> {
+  const address = change.rule.actions.forwardTo;
+  if (!address) return;
+  let known = await findForwarding(deps.mail, address);
+  let emailed = false;
+  if (!known) {
+    if (finishing || !(await deps.mail.canAddForwardingAddress())) throw addItYourself(address);
+    known = await deps.mail.addForwardingAddress(address);
+    emailed = true;
+  }
+  if (known.accepted) return;
+  if (!finishing) {
+    // The change first, then the list: whoever finds it on the list finds it marked.
+    const now = deps.now();
+    await deps.changes.replace({ ...change, waitingSince: now, expiresAt: now + FORWARDING_WAIT_MS }, change.version, (s) => s.status === "pending");
+    await deps.changes.setWaiting(change.account, change.id, true);
+  }
+  throw new ForwardingWaitError(address, emailed);
 }
 
 /** The checks on the rule itself, which hold however it is made: planned, or brought back by undoing a delete. */
@@ -38,13 +78,18 @@ export function checkForwardingRule(ctx: CallerContext, rule: RuleInput): void {
 export async function checkForwardingAccepted(mail: MailProvider, actions: Actions): Promise<void> {
   const address = actions.forwardTo;
   if (!address) return;
-  const known = (await mail.listForwardingAddresses()).find((f) => f.address === address);
+  const known = await findForwarding(mail, address);
   if (known?.accepted) return;
-  throw new PlanError(
-    known
-      ? `Gmail is still waiting for ${address} to confirm it accepts your forwarded mail. Once they have, send the command again.`
-      : `Add ${address} in Gmail first: Settings, Forwarding and POP/IMAP, Add a forwarding address. Then send the command again.`,
-  );
+  if (!known) throw addItYourself(address);
+  throw new PlanError(`Gmail is still waiting for ${address} to confirm it accepts your forwarded mail. Once they have, send the command again.`);
+}
+
+async function findForwarding(mail: MailProvider, address: string) {
+  return (await mail.listForwardingAddresses()).find((f) => f.address === address);
+}
+
+function addItYourself(address: string): PlanError {
+  return new PlanError(`Add ${address} in Gmail first: Settings, Forwarding and POP/IMAP, Add a forwarding address. Then send the command again.`);
 }
 
 /** Whether the text holds exactly this address, ignoring case, not as part of a longer one. */

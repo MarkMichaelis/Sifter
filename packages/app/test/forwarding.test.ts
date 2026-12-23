@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FakeMailProvider } from "@sifter/gmail";
-import { createApp, holdsAddress, InMemoryChangeStore, InMemoryRuleStore, PlanError, type CallerContext } from "../src/index.js";
+import { createApp, FORWARDING_WAIT_MS, ForwardingWaitError, holdsAddress, InMemoryChangeStore, InMemoryRuleStore, PlanError, type CallerContext } from "../src/index.js";
 
 const ctx: CallerContext = { account: "user@example.com", ownerAddresses: ["user@example.com", "family@example.com"], channel: "email" };
 const BOOKS = "books@else.example";
@@ -10,9 +10,10 @@ const rule = { name: "Acme to books", criteria: { from: ["billing@acme.example"]
 function setup() {
   const mail = new FakeMailProvider("user@example.com");
   mail.forwardingAddresses.push({ address: BOOKS, accepted: true }, { address: "new@else.example", accepted: false }, { address: "user@example.com", accepted: true });
-  const app = createApp({ mail, changes: new InMemoryChangeStore(), rules: new InMemoryRuleStore(), notifier: { notify: async () => true }, now: () => Date.UTC(2026, 11, 23) });
+  const clock = { now: Date.UTC(2026, 11, 23) };
+  const app = createApp({ mail, changes: new InMemoryChangeStore(), rules: new InMemoryRuleStore(), notifier: { notify: async () => true }, now: () => clock.now });
   const plan = (input: object, ownWords: string[] | undefined = SAID, changeId = "c1") => app.planRule(ctx, input, { changeId, processInbox: true, ...(ownWords ? { ownWords } : {}) });
-  return { mail, app, plan };
+  return { mail, app, plan, clock };
 }
 
 describe("a rule that forwards", () => {
@@ -47,11 +48,10 @@ describe("a rule that forwards", () => {
     await expect(t.app.planRule(ctx, rule, { changeId: "c1", processInbox: true })).rejects.toThrow(PlanError);
   });
 
-  it("needs an address Gmail lists as accepted, that isn't this mailbox", async () => {
+  it("needs an address Gmail lists, that isn't this mailbox, when Sifter may not add one", async () => {
     const t = setup();
     const to = (address: string) => t.plan({ ...rule, actions: { forwardTo: address } }, [`Forward it to ${address}`]);
     await expect(to("other@else.example")).rejects.toThrow(/Add other@else\.example in Gmail first/);
-    await expect(to("new@else.example")).rejects.toThrow(/still waiting/);
     await expect(to("user+x@example.com")).rejects.toThrow(/own address/);
   });
 
@@ -111,6 +111,96 @@ describe("a rule that forwards", () => {
     await t.plan(rule);
     await t.app.apply(ctx, "c1", 1);
     expect(await t.app.importFilters(ctx)).toEqual({ imported: [], alreadyManaged: 1, unmanaged: [] });
+  });
+});
+
+describe("a rule that forwards to an address Gmail doesn't accept yet (decision 82)", () => {
+  const NEW = "accountant@else.example";
+  const toNew = { ...rule, actions: { forwardTo: NEW } };
+  const said = [`Forward Acme's mail to ${NEW}`];
+  function ready() {
+    const t = setup();
+    t.mail.mayAddForwarding = true;
+    return t;
+  }
+  const accept = (t: ReturnType<typeof setup>, address = NEW) => {
+    const i = t.mail.forwardingAddresses.findIndex((f) => f.address === address);
+    t.mail.forwardingAddresses[i] = { address, accepted: true };
+  };
+
+  it("adds it only on the owner's yes, and forwards nothing until it confirms", async () => {
+    const t = ready();
+    const change = await t.plan(toNew, said);
+    expect(change.forwarding).toBe("missing");
+    expect(t.mail.confirmationsSent).toEqual([]);
+
+    await expect(t.app.apply(ctx, "c1", 1)).rejects.toMatchObject({ name: "ForwardingWaitError", address: NEW, emailed: true });
+    expect(t.mail.confirmationsSent).toEqual([NEW]);
+    expect(t.mail.filters.size).toBe(0);
+    expect(await t.app.getChange(ctx, "c1")).toMatchObject({ status: "pending", version: 1, waitingSince: t.clock.now, expiresAt: t.clock.now + FORWARDING_WAIT_MS });
+    expect(await t.app.listWaiting(ctx)).toMatchObject([{ id: "c1", expired: false }]);
+
+    // Asking again emails nobody a second time.
+    await expect(t.app.apply(ctx, "c1", 1)).rejects.toMatchObject({ emailed: false });
+    expect(t.mail.confirmationsSent).toEqual([NEW]);
+
+    accept(t);
+    expect((await t.app.apply(ctx, "c1", 1, { finishing: true })).status).toBe("applied");
+    expect((await t.mail.listFilters()).map((f) => f.forward)).toEqual([NEW]);
+  });
+
+  it("applies at once when Gmail accepts the address at once", async () => {
+    const t = ready();
+    const own = "books@example.com";
+    await t.plan({ ...rule, actions: { forwardTo: own } }, [`Forward it to ${own}`]);
+    expect((await t.app.apply(ctx, "c1", 1)).status).toBe("applied");
+    expect(t.mail.confirmationsSent).toEqual([]);
+  });
+
+  it("still takes the address only from the owner's own words", async () => {
+    const t = ready();
+    await expect(t.plan(toNew, ["Forward it to my accountant"])).rejects.toThrow(/only to an address you write/);
+    expect(t.mail.confirmationsSent).toEqual([]);
+  });
+
+  it("waits for a listed address without needing the permission to add one", async () => {
+    const t = setup();
+    const change = await t.plan({ ...rule, actions: { forwardTo: "new@else.example" } }, ["to new@else.example"]);
+    expect(change.forwarding).toBe("unconfirmed");
+    await expect(t.app.apply(ctx, "c1", 1)).rejects.toBeInstanceOf(ForwardingWaitError);
+  });
+
+  it("never adds an address back while finishing, once the owner took it off Gmail's list", async () => {
+    const t = ready();
+    await t.plan(toNew, said);
+    await expect(t.app.apply(ctx, "c1", 1)).rejects.toBeInstanceOf(ForwardingWaitError);
+    t.mail.forwardingAddresses.length = 0;
+    await expect(t.app.apply(ctx, "c1", 1, { finishing: true })).rejects.toThrow(/in Gmail first/);
+    expect(t.mail.confirmationsSent).toEqual([NEW]);
+  });
+
+  it("waits no longer once revised, stopped or out of time", async () => {
+    const revised = ready();
+    await revised.plan(toNew, said);
+    await expect(revised.app.apply(ctx, "c1", 1)).rejects.toBeInstanceOf(ForwardingWaitError);
+    const next = await revised.app.revise(ctx, "c1", { ...toNew, actions: { forwardTo: NEW, markRead: true } }, {});
+    expect(next).toMatchObject({ version: 2, forwarding: "unconfirmed" });
+    expect(next.waitingSince).toBeUndefined();
+
+    const stopped = ready();
+    await stopped.plan(toNew, said);
+    await expect(stopped.app.apply(ctx, "c1", 1)).rejects.toBeInstanceOf(ForwardingWaitError);
+    await stopped.app.stopWaiting(ctx, "c1");
+    accept(stopped);
+    expect(await stopped.app.getChange(ctx, "c1")).toBeUndefined();
+    expect(await stopped.app.listWaiting(ctx)).toEqual([]);
+    await expect(stopped.app.apply(ctx, "c1", 2)).rejects.toThrow(/expired/);
+
+    const late = ready();
+    await late.plan(toNew, said);
+    await expect(late.app.apply(ctx, "c1", 1)).rejects.toBeInstanceOf(ForwardingWaitError);
+    late.clock.now += FORWARDING_WAIT_MS + 1;
+    expect(await late.app.listWaiting(ctx)).toMatchObject([{ id: "c1", expired: true }]);
   });
 });
 

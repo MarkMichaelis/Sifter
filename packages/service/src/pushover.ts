@@ -92,7 +92,7 @@ export function createPushoverNotifier(options: PushoverOptions): Notifier {
 /** Every kind of email Sifter sends the owner. */
 export type ReplyKind =
   | "previewed" | "applied" | "undone" | "listed" | "rephrase" | "refused" | "asked"
-  | "not-available" | "not-pending" | "too-late" | "failed" | "import-plan" | "import-refused";
+  | "not-available" | "not-pending" | "waiting" | "too-late" | "failed" | "import-plan" | "import-refused";
 
 /** Sifter's own fixed words for each kind, so no text from anyone's email leaves Google. */
 const MESSAGES: Record<ReplyKind, string> = {
@@ -105,6 +105,7 @@ const MESSAGES: Record<ReplyKind, string> = {
   refused: "Sifter didn't make that change. The reason is in Gmail.",
   "not-available": "Sifter can't do that by email yet. Details are in Gmail.",
   "not-pending": "That change was already decided. Details are in Gmail.",
+  waiting: "Your rule waits for the forwarding address to confirm. Details are in Gmail.",
   "too-late": "That change was already applied, so your reply wasn't used. Details are in Gmail.",
   failed: "Sifter couldn't finish your command. Details are in Gmail.",
   "import-plan": "Sifter has a plan for your existing Gmail filters. Answer it in Gmail.",

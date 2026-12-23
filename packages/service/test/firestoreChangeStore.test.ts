@@ -49,6 +49,17 @@ describe.each([
     expect(await store.get("User@Example.com", "m1")).toEqual(change());
   });
 
+  it("lists the changes that wait, per account, each once", async () => {
+    const store = make();
+    expect(await store.listWaiting(ACCOUNT)).toEqual([]);
+    for (const id of ["m1", "m2", "m1"]) await store.setWaiting(ACCOUNT, id, true);
+    expect([...(await store.listWaiting("User@Example.com"))].sort()).toEqual(["m1", "m2"]);
+    expect(await store.listWaiting("other@example.com")).toEqual([]);
+    await store.setWaiting(ACCOUNT, "m1", false);
+    await store.setWaiting(ACCOUNT, "gone", false);
+    expect(await store.listWaiting(ACCOUNT)).toEqual(["m2"]);
+  });
+
   it("replaces a change only at the expected version and when the guard accepts it", async () => {
     const store = make();
     await store.createIfAbsent(change());

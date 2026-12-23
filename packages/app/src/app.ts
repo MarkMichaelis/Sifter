@@ -82,7 +82,7 @@ export function createApp(deps: AppDependencies) {
 
   async function plan(ctx: CallerContext, input: unknown, evidence: SenderIdentity | undefined, ownWords: readonly string[]) {
     let rule = validateRuleInput(input, ctx, evidence);
-    await checkForwarding(deps.mail, ctx, rule, ownWords);
+    const forwarding = await checkForwarding(deps.mail, ctx, rule, ownWords);
     // A rule joining an existing group takes the group's actions, so the preview shows what will happen.
     const group = rule.group ? await deps.rules.getGroup(ctx.account, rule.group) : undefined;
     if (group) rule = { ...rule, actions: group.actions };
@@ -97,7 +97,7 @@ export function createApp(deps: AppDependencies) {
     const enforcement = enforcementFor(rule.criteria, rule.actions);
     const preview = await buildPreview(deps.mail, ctx, rule.criteria, enforcement);
     // Sifter enforces a rule itself with no Gmail filter at all.
-    return { rule, enforcement, filters: enforcement === "sifter" ? [] : filtersFor(rule.criteria, rule.actions), preview };
+    return { rule, enforcement, filters: enforcement === "sifter" ? [] : filtersFor(rule.criteria, rule.actions), preview, ...(forwarding ? { forwarding } : {}) };
   }
 
   return {
@@ -105,7 +105,7 @@ export function createApp(deps: AppDependencies) {
     async planRule(ctx: CallerContext, input: unknown, options: PlanOptions): Promise<Change> {
       const existing = await deps.changes.get(ctx.account, options.changeId);
       if (existing) return existing;
-      const { rule, enforcement, filters, preview } = await plan(ctx, input, await evidenceFor(ctx, options.messageId), options.ownWords ?? []);
+      const planned = await plan(ctx, input, await evidenceFor(ctx, options.messageId), options.ownWords ?? []);
       const created = now();
       return deps.changes.createIfAbsent({
         ...(options.messageId ? { evidenceMessageId: options.messageId } : {}),
@@ -114,11 +114,8 @@ export function createApp(deps: AppDependencies) {
         kind: "rule",
         status: "pending",
         version: 1,
-        rule,
-        enforcement,
-        filters,
+        ...planned,
         processInbox: options.processInbox,
-        preview,
         channel: ctx.channel,
         createdAt: created,
         expiresAt: created + CHANGE_TTL_MS,
@@ -130,18 +127,17 @@ export function createApp(deps: AppDependencies) {
       const change = await this.getPending(ctx, changeId);
       if (change.kind !== "rule") throw new PlanError("Only a new rule can be changed this way. Send a new command instead.");
       const evidenceMessageId = options.messageId ?? change.evidenceMessageId;
-      const { rule, enforcement, filters, preview } = await plan(ctx, input, await evidenceFor(ctx, evidenceMessageId), [
+      const planned = await plan(ctx, input, await evidenceFor(ctx, evidenceMessageId), [
         ...(options.ownWords ?? []),
         // The address the pending rule already forwards to came from the owner's words when it was planned.
         ...(change.rule.actions.forwardTo ? [change.rule.actions.forwardTo] : []),
       ]);
+      // A revised rule needs a new yes, so it no longer waits on the old one.
+      const { forwarding: _forwarding, waitingSince: _waiting, ...rest } = change;
       const revised: Change = {
-        ...change,
+        ...rest,
         ...(evidenceMessageId ? { evidenceMessageId } : {}),
-        rule,
-        enforcement,
-        filters,
-        preview,
+        ...planned,
         version: change.version + 1,
       };
       // Only while still pending: an apply that took the change meanwhile keeps it.
@@ -365,9 +361,37 @@ export function createApp(deps: AppDependencies) {
       return undoImportPlan({ mail: deps.mail, rules: deps.rules, plans: deps.importPlans, now }, ctx, planId);
     },
 
-    /** Applies a change at the version the caller saw; see applyChange. */
-    apply(ctx: CallerContext, changeId: string, expectedVersion: number): Promise<Change> {
-      return applyChange({ ...deps, now }, ctx, changeId, expectedVersion);
+    /**
+     * Applies a change at the version the caller saw; see applyChange. A rule
+     * whose forwarding address hasn't confirmed yet waits: ForwardingWaitError.
+     * `finishing` is for finishing such a change later, without a new yes.
+     */
+    apply(ctx: CallerContext, changeId: string, expectedVersion: number, options: { finishing?: boolean } = {}): Promise<Change> {
+      return applyChange({ ...deps, now }, ctx, changeId, expectedVersion, options);
+    },
+
+    /** The changes listed as waiting for a forwarding address to confirm, each as it is now, whether it still waits or not, and whether its time ran out. */
+    async listWaiting(ctx: CallerContext): Promise<Array<{ id: string; change?: Change; expired: boolean }>> {
+      const ids = await deps.changes.listWaiting(ctx.account);
+      return Promise.all(
+        ids.map(async (id) => {
+          const change = await deps.changes.get(ctx.account, id);
+          return { id, ...(change ? { change } : {}), expired: change?.status === "pending" && now() > change.expiresAt };
+        }),
+      );
+    },
+
+    /** Takes a change off the waiting list, once it was dealt with. */
+    async doneWaiting(ctx: CallerContext, changeId: string): Promise<void> {
+      await deps.changes.setWaiting(ctx.account, changeId, false);
+    },
+
+    /** Drops a change that waits for its forwarding address: a later yes no longer applies it. The address stays in Gmail. */
+    async stopWaiting(ctx: CallerContext, changeId: string): Promise<void> {
+      const change = await this.getPending(ctx, changeId);
+      const { waitingSince: _waiting, ...rest } = change;
+      await deps.changes.replace({ ...rest, version: change.version + 1, expiresAt: now() - 1 }, change.version, (s) => s.status === "pending");
+      await deps.changes.setWaiting(ctx.account, changeId, false);
     },
 
     /** Plans deleting a rule: a pending change previewing the mail it matches now; touches nothing in Gmail. */
