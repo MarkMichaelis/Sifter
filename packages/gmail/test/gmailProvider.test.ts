@@ -76,15 +76,32 @@ describe("GmailProvider.listAddedMessages", () => {
 
     const result = await provider.listAddedMessages("100");
 
-    expect(result).toEqual({ messageIds: ["m1", "m2", "m3"], historyId: "125" });
+    expect(result).toEqual({ messageIds: ["m1", "m2", "m3"], archivedThreadIds: [], historyId: "125" });
     expect(requests[0]?.url.searchParams.get("startHistoryId")).toBe("100");
-    expect(requests[0]?.url.searchParams.get("historyTypes")).toBe("messageAdded");
+    expect(requests[0]?.url.searchParams.getAll("historyTypes")).toEqual(["messageAdded", "labelRemoved"]);
     expect(requests[0]?.auth).toBe("Bearer token-1");
   });
 
   it("returns the mailbox's history ID when nothing was added", async () => {
     const { provider } = harness([at("GET", "/history", () => json({ historyId: "200" }))]);
-    expect(await provider.listAddedMessages("150")).toEqual({ messageIds: [], historyId: "200" });
+    expect(await provider.listAddedMessages("150")).toEqual({ messageIds: [], archivedThreadIds: [], historyId: "200" });
+  });
+
+  it("lists the threads of messages taken out of the inbox, once each, and ignores other labels removed", async () => {
+    const { provider } = harness([
+      at("GET", "/history", () =>
+        json({
+          history: [
+            { id: "110", labelsRemoved: [{ message: { id: "m1", threadId: "t1" }, labelIds: ["INBOX"] }] },
+            { id: "120", labelsRemoved: [{ message: { id: "m2", threadId: "t2" }, labelIds: ["UNREAD"] }] },
+            { id: "130", labelsRemoved: [{ message: { id: "m3", threadId: "t1" }, labelIds: ["UNREAD", "INBOX"] }, { message: { id: "m4" }, labelIds: ["INBOX"] }] },
+            { id: "140", labelsRemoved: [{ message: { id: "m5", threadId: "t3" }, labelIds: ["INBOX"] }] },
+          ],
+          historyId: "150",
+        }),
+      ),
+    ]);
+    expect(await provider.listAddedMessages("100")).toEqual({ messageIds: [], archivedThreadIds: ["t1", "t3"], historyId: "150" });
   });
 
   it("throws HistoryExpiredError when Gmail answers 404", async () => {

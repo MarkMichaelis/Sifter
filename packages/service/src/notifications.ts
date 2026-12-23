@@ -42,10 +42,11 @@ export interface MailboxHistory {
    * oldest first, and the mailbox's history ID from the list response (not
    * the last record's ID). Take that ID from the first page, so it is never
    * newer than the records listed, or a message added in between would be
-   * skipped. Throws HistoryExpiredError
+   * skipped. `archivedThreadIds` lists, once each, the threads that had a
+   * message taken out of the inbox in the same range. Throws HistoryExpiredError
    * when the mailbox no longer has history that far back.
    */
-  listAddedMessages(account: string, startHistoryId: string): Promise<{ messageIds: string[]; historyId: string }>;
+  listAddedMessages(account: string, startHistoryId: string): Promise<{ messageIds: string[]; archivedThreadIds?: string[]; historyId: string }>;
 }
 
 export type ClaimResult = { status: "claimed"; token: string } | { status: "done" } | { status: "busy" };
@@ -81,12 +82,21 @@ export interface ProcessingStateStore {
  */
 export type MessageHandler = (account: string, messageId: string, signal: AbortSignal) => Promise<void>;
 
+/**
+ * Handles a thread that had a message taken out of the inbox (decision 80).
+ * Runs on every notification that lists the thread, with no claim, so it must
+ * be safe to run any number of times; throw to have the notification retried.
+ */
+export type ArchiveHandler = (account: string, threadId: string, signal: AbortSignal) => Promise<void>;
+
 export interface NotificationProcessorOptions {
   /** How long a claim lasts. Default DEFAULT_LEASE_MS. */
   leaseMs?: number;
   /** How long to wait for one notification's messages. Default DEFAULT_HANDLER_TIMEOUT_MS. Must be under leaseMs. */
   handlerTimeoutMs?: number;
   now?: () => number;
+  /** Runs for each thread taken out of the inbox, after the new messages; none when unset. */
+  onArchived?: ArchiveHandler;
 }
 
 export type ProcessResult =
@@ -108,6 +118,7 @@ export class NotificationProcessor {
   private readonly now: () => number;
   private readonly leaseMs: number;
   private readonly handlerTimeoutMs: number;
+  private readonly onArchived: ArchiveHandler | undefined;
 
   constructor(
     private readonly history: MailboxHistory,
@@ -118,6 +129,7 @@ export class NotificationProcessor {
     this.now = options.now ?? Date.now;
     this.leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS;
     this.handlerTimeoutMs = options.handlerTimeoutMs ?? DEFAULT_HANDLER_TIMEOUT_MS;
+    this.onArchived = options.onArchived;
     if (this.handlerTimeoutMs >= this.leaseMs) throw new Error("handlerTimeoutMs must be shorter than leaseMs.");
   }
 
@@ -180,7 +192,7 @@ export class NotificationProcessor {
     }
     if (BigInt(notifiedHistoryId) <= BigInt(cursor)) return { status: "up-to-date" };
 
-    let changes: { messageIds: string[]; historyId: string };
+    let changes: { messageIds: string[]; archivedThreadIds?: string[]; historyId: string };
     try {
       changes = await this.history.listAddedMessages(account, cursor);
     } catch (error) {
@@ -199,6 +211,15 @@ export class NotificationProcessor {
     // first one that can't finish, so a later command (a "yes" after a
     // revision) never overtakes an earlier one.
     const { handled, skipped } = await this.handleInOrder(account, changes.messageIds, deadline);
+    // Then archived threads, after the commands in them were handled. Not claimed: the handler is safe to repeat,
+    // and a failure keeps the cursor here, so the retry runs it again (the messages above are then skipped as done).
+    if (this.onArchived) {
+      for (const threadId of new Set(changes.archivedThreadIds ?? [])) {
+        const left = deadline - this.now();
+        if (left <= 0) throw new RetryLaterError("This run used its time budget; the rest waits for a retry.");
+        await this.onArchived(account, threadId, AbortSignal.timeout(left));
+      }
+    }
     // Every listed message is done, so the cursor can move up to what the listing covered.
     await this.store.advanceCursor(account, changes.historyId);
     if (BigInt(changes.historyId) < BigInt(notifiedHistoryId)) {

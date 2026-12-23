@@ -86,6 +86,25 @@ describe("the wired service", () => {
     expect(new Set(t.providers)).toEqual(new Set([ACCOUNT]));
   });
 
+  it("moves the command and Sifter's reply to Trash once you archive the conversation (decision 80)", async () => {
+    const t = setup();
+    await t.handlers.onDailyJob();
+    const newsletter = t.mail.addMessage({ threadId: "t1", labelIds: ["INBOX"], headers: { From: "news@shop.example", Subject: "Weekly" } });
+    const id = t.command("Label mail from the Acme billing list Receipts and skip the inbox.");
+    await t.handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: t.mail.historyId });
+    const thread = async () => t.mail.getThread("t1", []);
+    const reply = (await thread()).find((m) => m.id !== id && m.id !== newsletter)!;
+    expect(reply.labelIds).toContain("INBOX");
+
+    t.mail.archiveThread("t1");
+    await t.handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: t.mail.historyId });
+
+    const after = new Map((await thread()).map((m) => [m.id, m.labelIds]));
+    expect(after.get(id)).toContain("TRASH");
+    expect(after.get(reply.id)).toContain("TRASH");
+    expect(after.get(newsletter)).not.toContain("TRASH");
+  });
+
   it("handles a message once, however many notifications name it", async () => {
     const t = setup();
     await t.handlers.onDailyJob();

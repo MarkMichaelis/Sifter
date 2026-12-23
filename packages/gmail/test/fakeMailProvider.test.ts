@@ -10,8 +10,19 @@ describe("FakeMailProvider", () => {
     const m1 = mail.addMessage({ headers: { From: "news@example.com", Subject: "One" } });
     const m2 = mail.addMessage({ headers: { From: "news@example.com", Subject: "Two" } });
 
-    expect(await mail.listAddedMessages(start)).toEqual({ messageIds: [m1, m2], historyId: mail.historyId });
+    expect(await mail.listAddedMessages(start)).toEqual({ messageIds: [m1, m2], archivedThreadIds: [], historyId: mail.historyId });
     expect((await mail.listAddedMessages(mail.historyId)).messageIds).toEqual([]);
+  });
+
+  it("reports the threads you archived since a history ID, as Gmail's history of inbox removals does", async () => {
+    const mail = new FakeMailProvider(ACCOUNT);
+    const m1 = mail.addMessage({ threadId: "t1", headers: { From: "news@example.com" } });
+    const start = mail.historyId;
+    mail.archiveThread("t1");
+    mail.archiveThread("t1"); // nothing left in the inbox: no second removal
+    expect(await mail.getMessage(m1)).toMatchObject({ labelIds: ["UNREAD"] });
+    expect(await mail.listAddedMessages(start)).toEqual({ messageIds: [], archivedThreadIds: ["t1"], historyId: mail.historyId });
+    expect((await mail.listAddedMessages(mail.historyId)).archivedThreadIds).toEqual([]);
   });
 
   it("can pretend its history has expired", async () => {
