@@ -94,6 +94,18 @@ describe("a rule that forwards", () => {
     expect((await t.mail.listFilters()).map((f) => f.forward)).toEqual([BOOKS]);
   });
 
+  it("doesn't bring back a rule edited by hand in the Sheet to forward nearly everything", async () => {
+    const mail = new FakeMailProvider("user@example.com");
+    mail.forwardingAddresses.push({ address: BOOKS, accepted: true });
+    const rules = new InMemoryRuleStore();
+    const app = createApp({ mail, changes: new InMemoryChangeStore(), rules });
+    await rules.putRule(ctx.account, { id: "r1", name: "Edited", criteria: { to: ["user@example.com"] }, actions: { forwardTo: BOOKS }, enforcement: "gmail", filterIds: [], adoptedFilterIds: [], changeId: "r1" });
+    await app.planDelete(ctx, "r1", { changeId: "d1" });
+    await app.apply(ctx, "d1", 1);
+    await expect(app.undo(ctx, "d1")).rejects.toThrow(/nearly all your mail/);
+    expect(mail.filters.size).toBe(0);
+  });
+
   it("is not imported again as someone else's forwarding filter", async () => {
     const t = setup();
     await t.plan(rule);

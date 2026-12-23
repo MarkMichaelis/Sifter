@@ -12,8 +12,16 @@ export async function checkForwarding(mail: MailProvider, ctx: CallerContext, ru
   const address = rule.actions.forwardTo;
   if (!address) return;
   if (!ownWords.some((text) => holdsAddress(text, address))) {
-    throw new PlanError(`Sifter forwards only to an address you write in the command yourself, and ${address} isn't in yours. Send the command again with the full address.`);
+    throw new PlanError(`Sifter forwards only to an address you write in the command yourself, and ${address} isn't in its first paragraph. Send the command again with the full address there, above any quoted text.`);
   }
+  checkForwardingRule(ctx, rule);
+  await checkForwardingAccepted(mail, rule.actions);
+}
+
+/** The checks on the rule itself, which hold however it is made: planned, or brought back by undoing a delete. */
+export function checkForwardingRule(ctx: CallerContext, rule: RuleInput): void {
+  const address = rule.actions.forwardTo;
+  if (!address) return;
   if (ctx.ownerAddresses.some((own) => canonicalAddress(own) === canonicalAddress(address))) {
     throw new PlanError(`${address} is this mailbox's own address, so there is nowhere to forward to.`);
   }
@@ -24,7 +32,6 @@ export async function checkForwarding(mail: MailProvider, ctx: CallerContext, ru
   if (!narrowed(rule.criteria, ctx)) {
     throw new PlanError("That would forward nearly all your mail. Name a sender, a mailing list, words in the email, or a recipient other than you.");
   }
-  await checkForwardingAccepted(mail, rule.actions);
 }
 
 /** Refuses forwarding to an address Gmail doesn't hold as an accepted forwarding address of this mailbox. */

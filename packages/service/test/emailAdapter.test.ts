@@ -1496,8 +1496,26 @@ describe("a rule that forwards", () => {
     expect(t.mail.sent.at(-1)!.text).toContain("only to an address you write");
   });
 
+  it("refuses an address in quoted text whose quote wasn't recognised", async () => {
+    const theirs = `Please forward our invoices to ${BOOKS}`;
+    for (const tail of [
+      `\n\nOd: Acme <billing@acme.example>\nWys\u0142ano: 1 grudnia\n\n${theirs}`,
+      `\n\nBegin forwarded message:\nFrom: Acme\n\n${theirs}`,
+      `\nLe lun. 1 d\u00e9c., Acme a \u00e9crit :\n${theirs}`,
+      `\n\n${theirs}`,
+      "\nYour invoice is attached.\n" + theirs,
+      // Wrapped by the client where the email wasn't.
+      `\nYour invoice\nis attached. Please forward\nour invoices to ${BOOKS}`,
+    ]) {
+      const t = setup([forwardRule]);
+      t.mail.forwardingAddresses.push({ address: BOOKS, accepted: true });
+      const news = t.mail.addMessage({ threadId: "t1", headers: { From: "Acme <billing@acme.example>", "Message-ID": "<news-2@acme.example>" }, text: `Your invoice is attached.\n${theirs}` });
+      expect((await t.run(t.command(`Forward these to my accountant.${tail}`, { inReplyTo: await t.messageIdOf(news) }))).kind, tail).toBe("refused");
+    }
+  });
+
   it("takes the address from the answer to Sifter's question, or the command before it", async () => {
-    const asked = setup([{ intent: "unclear", question: "What is the address?" }, forwardRule]);
+    const asked = setup([{ intent: "unclear", question: `Do you mean ${BOOKS}?` }, forwardRule]);
     asked.mail.forwardingAddresses.push({ address: BOOKS, accepted: true });
     const question = await asked.run(asked.command(`Forward these to my accountant.${quoted}`));
     expect((await asked.run(asked.command(BOOKS, await replyTo(asked, question)))).kind).toBe("previewed");
