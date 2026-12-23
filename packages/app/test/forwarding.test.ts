@@ -78,7 +78,7 @@ describe("a rule that forwards", () => {
     const t = setup();
     await t.plan(rule);
     const accepted = t.mail.forwardingAddresses.splice(0);
-    await expect(t.app.apply(ctx, "c1", 1)).rejects.toThrow(/in Gmail first/);
+    await expect(t.app.apply(ctx, "c1", 1)).rejects.toThrow(/no longer one of your Gmail forwarding addresses/);
     expect((await t.app.getChange(ctx, "c1"))?.status).toBe("pending");
     t.mail.forwardingAddresses.push(...accepted);
     await t.app.apply(ctx, "c1", 1);
@@ -175,8 +175,28 @@ describe("a rule that forwards to an address Gmail doesn't accept yet (decision 
     await t.plan(toNew, said);
     await expect(t.app.apply(ctx, "c1", 1)).rejects.toBeInstanceOf(ForwardingWaitError);
     t.mail.forwardingAddresses.length = 0;
-    await expect(t.app.apply(ctx, "c1", 1, { finishing: true })).rejects.toThrow(/in Gmail first/);
+    // Nor does a later yes: the owner took it off, and no preview said it would be added again.
+    for (const finishing of [true, false]) await expect(t.app.apply(ctx, "c1", 1, { finishing })).rejects.toThrow(/no longer one of/);
     expect(t.mail.confirmationsSent).toEqual([NEW]);
+  });
+
+  it("emails no one on a yes when the preview showed the address as already in Gmail", async () => {
+    const t = ready();
+    await t.plan(rule);
+    t.mail.forwardingAddresses.length = 0;
+    await expect(t.app.apply(ctx, "c1", 1)).rejects.toThrow(/no longer one of/);
+    expect(t.mail.confirmationsSent).toEqual([]);
+  });
+
+  it("counts the wait from the first yes", async () => {
+    const t = ready();
+    await t.plan(toNew, said);
+    const first = t.clock.now;
+    for (let i = 0; i < 2; i++) {
+      await expect(t.app.apply(ctx, "c1", 1)).rejects.toBeInstanceOf(ForwardingWaitError);
+      t.clock.now += 5 * 24 * 60 * 60 * 1000;
+    }
+    expect(await t.app.getChange(ctx, "c1")).toMatchObject({ waitingSince: first, expiresAt: first + FORWARDING_WAIT_MS });
   });
 
   it("waits no longer once revised, stopped or out of time", async () => {

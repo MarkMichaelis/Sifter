@@ -178,7 +178,7 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
     if (asked?.intent === "list") return list(deps, ctx, command, asked.group, asked.target);
   }
   if (!change || change.status === "undoing" || change.status === "undone") {
-    return reply(deps, command, "not-pending", "That preview is no longer pending (it expired after 7 days, or was undone). Send the command again for a new preview.");
+    return reply(deps, command, "not-pending", "That preview is no longer pending (it expired, or was stopped or undone). Send the command again for a new preview.");
   }
   if (YES.test(withoutSignOff(command.text))) {
     // Applying or applied already: finish or report it, never apply it twice.
@@ -262,6 +262,8 @@ async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comma
       if ((await deps.app.getChange(ctx, change.id))?.status === "applying") throw error;
       return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS), change.id);
     }
+    // Finishing answers no one: whoever changed it meanwhile was answered for that.
+    if (options.finishing && movedOn(error)) throw error;
     if (error instanceof ChangeNotPendingError || error instanceof ChangeConflictError) {
       return reply(deps, command, "not-pending", "That change can't be applied any more (it expired or changed). Send the command again for a new preview.", change.id);
     }
@@ -295,11 +297,16 @@ export async function finishWaiting(deps: EmailAdapterDeps, ctx: CallerContext):
       await finishOne(deps, ctx, entry);
       await deps.app.doneWaiting(ctx, entry.id);
     } catch (error) {
-      // One failing doesn't hold up the others.
-      if (!(error instanceof ForwardingWaitError)) failures.push(error);
+      // Still waiting, or changed meanwhile: looked at again tomorrow. One failing doesn't hold up the others.
+      if (!(error instanceof ForwardingWaitError || movedOn(error))) failures.push(error);
     }
   }
   if (failures.length) throw failures[0];
+}
+
+/** The change was revised, stopped or taken by someone else since it was read. */
+function movedOn(error: unknown): boolean {
+  return error instanceof ChangeConflictError || error instanceof ChangeNotPendingError;
 }
 
 async function finishOne(deps: EmailAdapterDeps, ctx: CallerContext, { id, change, expired }: { id: string; change?: Change; expired: boolean }): Promise<void> {
@@ -317,7 +324,7 @@ async function finishOne(deps: EmailAdapterDeps, ctx: CallerContext, { id, chang
   const command: Command = { ...read.command, options: { ...read.command.options, applyWithoutPreview: false } };
   if (expired) {
     const days = FORWARDING_WAIT_MS / (24 * 60 * 60 * 1000);
-    await reply(deps, command, "not-pending", `${change.rule.actions.forwardTo} didn't confirm within ${days} days, so "${clean(change.rule.name)}" was not applied and nothing is forwarded. Send the command again to start over.`, id);
+    await reply(deps, command, "not-pending", `The ${days} days Sifter waits for ${change.rule.actions.forwardTo} to confirm are over, so "${clean(change.rule.name)}" was not applied and nothing is forwarded. Send the command again to start over.`, id);
     return;
   }
   await applyAndConfirm(deps, ctx, command, change, { finishing: true });
@@ -345,7 +352,7 @@ function renderWaiting({ address, emailed }: ForwardingWaitError): string {
       ? `Sifter added ${address} to your Gmail forwarding addresses, and Gmail emailed it a link to confirm.`
       : `${address} hasn't confirmed yet. Gmail emailed it a link when it was added; to send the link again, go to Gmail's Settings, Forwarding and POP/IMAP.`,
     "Until it confirms, the rule is off and nothing is forwarded.",
-    `Sifter checks once a day for ${days} days, turns the rule on once it has confirmed, and emails you then. Reply "yes" to check now, or "undo" to stop waiting.`,
+    `Sifter checks once a day, for ${days} days from your first yes, turns the rule on once it has confirmed, and emails you then. Reply "yes" to check now, or "undo" to stop waiting.`,
   ].join("\n");
 }
 
@@ -603,8 +610,8 @@ function previewIntro(change: Change): string[] {
 function forwardingStep(change: Change): string[] {
   const to = change.rule.actions.forwardTo;
   const off = "The rule stays off, and nothing is forwarded, until it does; then Sifter turns it on within a day.";
-  if (change.forwarding === "missing") return [`${to} isn't one of your Gmail forwarding addresses yet. When you say yes, Sifter adds it and Gmail emails it a link to confirm. ${off} Gmail may accept an address at your own domain at once.`];
-  if (change.forwarding === "unconfirmed") return [`${to} hasn't confirmed yet that it accepts mail you forward. Gmail emailed it a link when it was added. ${off}`];
+  if (change.forwarding === "missing" && change.waitingSince === undefined) return [`${to} isn't one of your Gmail forwarding addresses yet. When you say yes, Sifter adds it and Gmail emails it a link to confirm. ${off} Gmail may accept an address at your own domain at once.`];
+  if (change.forwarding) return [`${to} hasn't confirmed yet that it accepts mail you forward. Gmail emailed it a link when it was added. ${off}`];
   return [];
 }
 
