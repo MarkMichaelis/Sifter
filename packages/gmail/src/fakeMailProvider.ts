@@ -2,6 +2,7 @@ import { Actions, Criteria, firstHeader, headersFromList, parseAddress, parseLis
 import { assertFilterLabels, buildMime, GmailApiError, htmlToText, linksIn } from "./gmailProvider.js";
 import {
   HistoryExpiredError,
+  type MailboxChanges,
   type MailMessage,
   type MailProvider,
   type OutgoingMessage,
@@ -27,6 +28,7 @@ export class FakeMailProvider implements MailProvider {
   private readonly messages = new Map<string, StoredMessage>();
   private readonly labelIds = new Map<string, string>();
   private history = 1000n;
+  private readonly inboxRemovals: { threadId: string; at: bigint }[] = [];
   private expiredBefore = 0n;
   private nextId = 1;
 
@@ -76,19 +78,29 @@ export class FakeMailProvider implements MailProvider {
     return id;
   }
 
+  /** Takes every message of a thread out of the inbox, as archiving a conversation in Gmail does, and records it in history. */
+  archiveThread(threadId: string): void {
+    const inInbox = [...this.messages.values()].filter((m) => m.threadId === threadId && m.labelIds.includes("INBOX"));
+    if (!inInbox.length) return;
+    for (const m of inInbox) m.labelIds = m.labelIds.filter((l) => l !== "INBOX");
+    this.history += 10n;
+    this.inboxRemovals.push({ threadId, at: this.history });
+  }
+
   /** Makes history before this ID unavailable, as Gmail does after a while. */
   expireHistoryBefore(historyId: string): void {
     this.expiredBefore = BigInt(historyId);
   }
 
-  async listAddedMessages(startHistoryId: string): Promise<{ messageIds: string[]; historyId: string }> {
+  async listAddedMessages(startHistoryId: string): Promise<MailboxChanges> {
     const start = BigInt(startHistoryId);
     if (start < this.expiredBefore) throw new HistoryExpiredError(startHistoryId);
     const messageIds = [...this.messages.values()]
       .filter((m) => m.addedAt > start)
       .sort((a, b) => (a.addedAt < b.addedAt ? -1 : 1))
       .map((m) => m.id);
-    return { messageIds, historyId: this.historyId };
+    const archivedThreadIds = [...new Set(this.inboxRemovals.filter((r) => r.at > start).map((r) => r.threadId))];
+    return { messageIds, archivedThreadIds, historyId: this.historyId };
   }
 
   async getMessage(id: string, options: { headers?: readonly string[]; body?: boolean } = {}): Promise<MailMessage> {

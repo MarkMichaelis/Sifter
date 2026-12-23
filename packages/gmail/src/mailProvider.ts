@@ -17,17 +17,26 @@ export interface SearchOptions {
   includeSpamTrash?: boolean;
 }
 
+/** What changed in a mailbox since a history ID (see MailProvider.listAddedMessages). */
+export interface MailboxChanges {
+  messageIds: string[];
+  archivedThreadIds: string[];
+  historyId: string;
+}
+
 export interface MailProvider {
   /** The mailbox this provider acts on. */
   readonly account: string;
 
   /**
    * IDs of messages added after `startHistoryId`, oldest first, across all
-   * pages, and the mailbox's history ID as of the first page (never newer
-   * than the records listed). Throws HistoryExpiredError when the mailbox no
-   * longer has history that far back.
+   * pages; the threads that had a message taken out of the inbox in that
+   * time (archived or trashed), once each, in history order; and the
+   * mailbox's history ID as of the first page (never newer than the records
+   * listed). Throws HistoryExpiredError when the mailbox no longer has
+   * history that far back.
    */
-  listAddedMessages(startHistoryId: string): Promise<{ messageIds: string[]; historyId: string }>;
+  listAddedMessages(startHistoryId: string): Promise<MailboxChanges>;
 
   /** Reads one message: its headers (all, or only those named), labels and, when asked, its plain-text body. */
   getMessage(id: string, options?: { headers?: readonly string[]; body?: boolean }): Promise<MailMessage>;

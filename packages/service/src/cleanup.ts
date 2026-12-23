@@ -1,5 +1,5 @@
 import { firstHeader, headersFromList, type Actions, type Criteria } from "@sifter/core";
-import type { MailProvider } from "@sifter/gmail";
+import { GmailApiError, type MailProvider } from "@sifter/gmail";
 import { COMMAND_TAGS, findRepliedTo, MAX_ANSWER_WALK, SIFTER_ASKED_HEADER, SIFTER_CHANGE_HEADER, SIFTER_COMMAND_HEADER, SIFTER_KIND_HEADER, sentByOwner, type OwnerConfig } from "./commandIntake.js";
 
 /** The label the command filter puts on command mail; the push watch must cover it, since commands skip the inbox (#32). */
@@ -62,5 +62,34 @@ export async function cleanUpAfterApply(mail: MailProvider, owner: OwnerConfig, 
     ...questions,
     ...thread.filter((m) => commands.has(m.id) && sentByOwner(m, owner) && !header(m, SIFTER_COMMAND_HEADER)).map((m) => m.id),
   ].filter((id) => !thread.find((m) => m.id === id)?.labelIds.includes("TRASH"));
+  if (ids.length) await mail.trash(ids);
+}
+
+/**
+ * When you archive a conversation (decision 80): once no message of the
+ * thread is left in the inbox (a message in Trash doesn't count), moves
+ * Sifter's own replies in it to Trash, with every command they answer. The
+ * email the commands were about, and anything else, stays where it is. Only
+ * messages you sent count, since anyone can add Sifter's headers: a reply
+ * is a message you sent with `X-Sifter-Command`, and a command is a message
+ * you sent without it that such a reply names. A command not answered yet
+ * stays, so intake still handles it. Safe to repeat.
+ */
+export async function cleanUpArchivedThread(mail: MailProvider, owner: OwnerConfig, threadId: string): Promise<void> {
+  let thread;
+  try {
+    thread = await mail.getThread(threadId, ["From", SIFTER_COMMAND_HEADER]);
+  } catch (error) {
+    // The conversation was deleted for good: nothing left to clean up.
+    if (error instanceof GmailApiError && error.status === 404) return;
+    throw error;
+  }
+  const live = thread.filter((m) => !m.labelIds.includes("TRASH"));
+  if (live.some((m) => m.labelIds.includes("INBOX"))) return;
+  const commandOf = (m: (typeof thread)[number]) => firstHeader(headersFromList(m.headers), SIFTER_COMMAND_HEADER)?.trim();
+  const replies = thread.filter((m) => sentByOwner(m, owner) && commandOf(m));
+  if (!replies.length) return;
+  const answered = new Set(replies.map(commandOf));
+  const ids = live.filter((m) => sentByOwner(m, owner) && (commandOf(m) || answered.has(m.id))).map((m) => m.id);
   if (ids.length) await mail.trash(ids);
 }

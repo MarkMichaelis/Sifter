@@ -3,6 +3,7 @@ import { Actions, Criteria, toGmailFilterAction, toGmailFilterCriteria, toGmailS
 import type { TokenSource } from "./delegatedTokens.js";
 import {
   HistoryExpiredError,
+  type MailboxChanges,
   type MailLink,
   type MailMessage,
   type MailProvider,
@@ -73,9 +74,10 @@ export class GmailProvider implements MailProvider {
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   }
 
-  async listAddedMessages(startHistoryId: string): Promise<{ messageIds: string[]; historyId: string }> {
+  async listAddedMessages(startHistoryId: string): Promise<MailboxChanges> {
     const messageIds: string[] = [];
     const seen = new Set<string>();
+    const archivedThreadIds = new Set<string>();
     let historyId: string | undefined;
     let pageToken: string | undefined;
     do {
@@ -83,7 +85,7 @@ export class GmailProvider implements MailProvider {
       try {
         page = await this.call<HistoryPage>("history.list", {
           path: "/history",
-          query: { startHistoryId, historyTypes: "messageAdded", maxResults: LIST_PAGE_LIMIT, pageToken },
+          query: { startHistoryId, historyTypes: ["messageAdded", "labelRemoved"], maxResults: LIST_PAGE_LIMIT, pageToken },
         });
       } catch (error) {
         if (error instanceof GmailApiError && error.status === 404) throw new HistoryExpiredError(startHistoryId);
@@ -98,11 +100,16 @@ export class GmailProvider implements MailProvider {
             messageIds.push(id);
           }
         }
+        // A message taken out of the inbox (archived or trashed): its thread may now be archived as a whole (decision 80).
+        for (const removed of record.labelsRemoved ?? []) {
+          const threadId = removed.message?.threadId;
+          if (threadId && removed.labelIds?.includes("INBOX")) archivedThreadIds.add(threadId);
+        }
       }
       pageToken = page.nextPageToken;
     } while (pageToken);
     if (!historyId) throw new GmailApiError(200, "history.list", "the response had no historyId");
-    return { messageIds, historyId };
+    return { messageIds, archivedThreadIds: [...archivedThreadIds], historyId };
   }
 
   async getMessage(id: string, options: { headers?: readonly string[]; body?: boolean } = {}): Promise<MailMessage> {
@@ -413,7 +420,10 @@ export function assertFilterLabels(actions: Actions): void {
 }
 
 interface HistoryPage {
-  history?: { messagesAdded?: { message?: { id?: string } }[] }[];
+  history?: {
+    messagesAdded?: { message?: { id?: string } }[];
+    labelsRemoved?: { message?: { id?: string; threadId?: string }; labelIds?: string[] }[];
+  }[];
   historyId?: string;
   nextPageToken?: string;
 }

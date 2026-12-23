@@ -2,6 +2,7 @@ import { createVertexAiClient, type AiClient } from "@sifter/ai";
 import { createApp, type BackupStore, type CallerContext, type ChangeStore, type ImportPlanStore, type RuleStore } from "@sifter/app";
 import { DelegatedTokenSource, GmailProvider, RuntimeTokenSource, type MailProvider } from "@sifter/gmail";
 import { createRuleSpreadsheet, DriveBackupStore, SheetsRuleStore } from "@sifter/sheets";
+import { cleanUpArchivedThread } from "./cleanup.js";
 import { createCommandHandler } from "./commandIntake.js";
 import { ownerFor, type SifterConfig } from "./config.js";
 import { DAILY_JOB_BUDGET_MS, runDailyJob } from "./dailyJob.js";
@@ -134,7 +135,12 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     { listAddedMessages: (account, startHistoryId) => mailFor(account).listAddedMessages(startHistoryId) },
     deps.processing,
     handle,
-    { now },
+    {
+      now,
+      onArchived: async (account, threadId) => {
+        await cleanUpArchivedThread(mailFor(account), owner(account), threadId);
+      },
+    },
   );
 
   return {
