@@ -1635,7 +1635,7 @@ describe("a rule that forwards", () => {
       accept(late);
       const gone = (await waiting()).t;
       gone.mail.forwardingAddresses.length = 0;
-      for (const [t, words] of [[late, "didn't confirm within 14 days"], [gone, "in Gmail first"]] as const) {
+      for (const [t, words] of [[late, "to confirm are over"], [gone, "no longer one of your Gmail forwarding addresses"]] as const) {
         const sent = t.mail.sent.length;
         await t.finish();
         await t.finish();
@@ -1644,6 +1644,27 @@ describe("a rule that forwards", () => {
         expect(t.mail.filters.size).toBe(0);
         expect(t.mail.confirmationsSent).toEqual([BOOKS]);
       }
+    });
+
+    it("says nothing when the change moved on while the daily check ran", async () => {
+      const { t, id } = await waiting();
+      accept(t);
+      const apply = t.app.apply;
+      t.app.apply = async (...args) => {
+        await t.app.stopWaiting(ctx, id);
+        return apply(...args);
+      };
+      const sent = t.mail.sent.length;
+      await t.finish();
+      expect(t.mail.sent).toHaveLength(sent);
+      expect(t.mail.filters.size).toBe(0);
+    });
+
+    it("no longer previews that it will add the address once it has", async () => {
+      const { t, id } = await waiting();
+      const text = renderPreview((await t.store.get(ctx.account, id))!);
+      expect(text).not.toContain("Sifter adds it");
+      expect(text).toContain(`${BOOKS} hasn't confirmed yet`);
     });
 
     it("doesn't apply a revision nobody said yes to", async () => {

@@ -69,12 +69,12 @@ Everything happens by email to the command address (`you+sift@yourdomain.com` or
 7. It can't be Sifter-enforced, so it can't match a header or send a notification.
 8. The preview is always sent, even when the command says "confirm". It names the whole address and says that forwarding goes on until you undo or delete the rule.
 
-**An address that hasn't confirmed** (decision 82): planning and previewing add nothing and email no one. On your "yes", Sifter adds the address to the mailbox's forwarding list, and Gmail emails it a link to confirm. An address already on the list isn't added again, so it gets no second link. Gmail accepts some addresses at once, such as one at your own domain, and then the rule is applied straight away. Otherwise the change stays pending, marked as waiting, for 14 days from your latest "yes", and Sifter replies that it waits (`X-Sifter-Kind: waiting`, with the preview's version). Then:
+**An address that hasn't confirmed** (decision 82): planning and previewing add nothing and email no one. On your "yes", Sifter adds the address to the mailbox's forwarding list, and Gmail emails it a link to confirm. An address already on the list isn't added again, so it gets no second link. Gmail accepts some addresses at once, such as one at your own domain, and then the rule is applied straight away. Otherwise the change stays pending, marked as waiting, for 14 days from your first "yes", and Sifter replies that it waits (`X-Sifter-Kind: waiting`, with the preview's version). Then:
 
 - The daily job checks each waiting change. Once the address has confirmed, it applies the rule and sends the usual confirmation in the command's thread. While the address hasn't confirmed, it sends nothing.
 - "yes" to the waiting reply checks at once. "undo" stops the wait. The address then stays on Gmail's list, which forwards nothing by itself.
 - A revision needs a "yes" of its own, so the old one no longer counts.
-- After 14 days, or when you took the address off Gmail's list, Sifter says so once and stops. The daily job never adds an address.
+- After 14 days, or when you took the address off Gmail's list, Sifter says so and stops. The daily job never adds an address, and a "yes" adds one only when the preview said so, and only once.
 
 Forwarding is for new mail only. Mail already in the inbox is never forwarded, though the rule's other actions do apply to it. A rule with several labels becomes several filters, and only the first one forwards, so a message is sent on once. If you had already made the same forwarding filter yourself, Sifter uses it and never deletes it (as for any filter), and the reply to an undo or a delete says that such a filter would still forward.
 
@@ -168,7 +168,7 @@ Every change to rules or filters is two-step. A *plan* call validates the reques
 - **Same rules for every door.** Plan calls take a `RuleInput` (name, criteria, actions, optional group), never a full `Rule`: Sifter assigns the ID and decides the enforcement. They enforce every sender invariant, not just the schema: no plain "from: me" filter, the group address kept for mail that came through a group, and a whole domain only with DKIM evidence from a message. A plan call can take a `messageId` to supply that evidence.
 - **Options live on the plan.** Whether the change also processes matching inbox mail is part of the plan, so the preview shows it.
 - **Apply is safe to repeat.** A change moves from `pending` to `applying` to `applied`, each step a Firestore transaction (pending changes live in Firestore; rule records and the log stay in the Sheet). A retry of an `applying` change resumes it: it creates only the filters still missing, then deletes the old ones. Applying an `applied` change does nothing, so a retry or a dropped connection can't duplicate filters or leave a change half done (issue #10). If the rule or group changed since the plan was made, `apply` refuses and asks for a new preview. An undone change can't be applied again; preview it again instead.
-- **Pending changes expire after 7 days.** A preview emailed and never answered expires too; replying "yes" after that asks for a new preview.
+- **Pending changes expire after 7 days (14 for one waiting for a forwarding address, decision 82).** A preview emailed and never answered expires too; replying "yes" after that asks for a new preview.
 
 | Use case | What it does | Changes rules or filters |
 | --- | --- | --- |

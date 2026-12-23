@@ -33,10 +33,12 @@ export async function checkForwarding(mail: MailProvider, ctx: CallerContext, ru
 /**
  * Run when the owner says yes, before the change is taken: returns once Gmail
  * accepts the rule's forwarding address. One that isn't on the mailbox's list
- * is added, so Gmail emails it a link to confirm. While it hasn't confirmed,
+ * is added, so Gmail emails it a link to confirm, but only when the preview
+ * said so and this change hasn't added it before: one gone from the list since
+ * was taken off by the owner. While it hasn't confirmed,
  * the change is marked waiting and stays pending, and ForwardingWaitError is
  * thrown. `finishing` is the daily check, not the owner's yes: it never adds
- * an address, since one gone from the list was taken off by the owner.
+ * an address.
  */
 export async function settleForwarding(deps: { mail: MailProvider; changes: ChangeStore; now: () => number }, change: Change, finishing: boolean): Promise<void> {
   const address = change.rule.actions.forwardTo;
@@ -44,15 +46,19 @@ export async function settleForwarding(deps: { mail: MailProvider; changes: Chan
   let known = await findForwarding(deps.mail, address);
   let emailed = false;
   if (!known) {
-    if (finishing || !(await deps.mail.canAddForwardingAddress())) throw addItYourself(address);
+    if (finishing || change.forwarding !== "missing" || change.waitingSince !== undefined) {
+      throw new PlanError(`${address} is no longer one of your Gmail forwarding addresses, so the rule was not applied and nothing is forwarded. Send the command again for a new preview.`);
+    }
+    if (!(await deps.mail.canAddForwardingAddress())) throw addItYourself(address);
     known = await deps.mail.addForwardingAddress(address);
     emailed = true;
   }
   if (known.accepted) return;
   if (!finishing) {
     // The change first, then the list: whoever finds it on the list finds it marked.
-    const now = deps.now();
-    await deps.changes.replace({ ...change, waitingSince: now, expiresAt: now + FORWARDING_WAIT_MS }, change.version, (s) => s.status === "pending");
+    // The time counts from the first yes, so asking again can't keep it waiting past the command's 30 days in Trash.
+    const since = change.waitingSince ?? deps.now();
+    await deps.changes.replace({ ...change, waitingSince: since, expiresAt: since + FORWARDING_WAIT_MS }, change.version, (s) => s.status === "pending");
     await deps.changes.setWaiting(change.account, change.id, true);
   }
   throw new ForwardingWaitError(address, emailed);
