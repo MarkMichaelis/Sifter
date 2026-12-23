@@ -95,6 +95,8 @@ export interface Command {
   /** Whether a quoted original was found and removed. */
   quoteFound: boolean;
   options: CommandOptions;
+  /** It is a reply (by its headers or subject), but the message it answers isn't in the thread, so what that said is unknown. */
+  repliedToMissing?: true;
   /** The message being replied to, when it is in the command's thread. Untrusted. */
   repliedTo?: {
     messageId: string;
@@ -234,6 +236,8 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
       };
     }
   }
+
+  if (!original && (wanted.length || REPLY_SUBJECT.test(subject))) command.repliedToMissing = true;
 
   command.options = readCommandOptions(extracted.text, {
     quoteRemoved: await ownWordsOnly(mail, owner, headers, subject, full.text ?? "", extracted.text, extracted.quoteFound, original),
@@ -468,33 +472,35 @@ const FORWARD_SUBJECT = /^\s*(fwd?|wg|tr|rv|enc|vb|doorst|i|vl|pd)\s*:/i;
 const FORWARD_MARKER = /^\s*(-{2,}[^\n-][^\n]*?-{2,}\s*$|begin forwarded message:)/im;
 
 /**
- * The part of a command that is certainly the owner's own words, for a value
- * no one else may supply, such as a forwarding address (decision 81). The
- * command's text can still hold the quoted email when its quote wasn't
- * recognised, and everything a client adds comes after the owner's words. So
- * only the first paragraph counts, up to the first line that looks added by a
- * client, without lines that also stand in the replied-to message.
+ * The part of a command in which an address is certainly the owner's own
+ * writing, for a forwarding address (decision 81), or "" when that can't be
+ * told. The command's text can still hold a quoted email whose quote wasn't
+ * recognised, so a reply counts only when the address stands nowhere in the
+ * message replied to: its headers and every rendering of its body, which is
+ * all its sender can have a client quote. Everything a client adds otherwise
+ * comes after the owner's words, so only the first paragraph counts, and in
+ * a fresh email only up to the first line that looks added by a client, as
+ * an unrecognised forward's header block has.
  */
-export async function certainWords(mail: MailProvider, command: Command): Promise<string> {
-  const lines = (command.text.split(/\n\s*\n/)[0] ?? "").split("\n");
-  const added = lines.findIndex((line) => looksAddedByClient(line, { allowAddress: true }));
-  const kept = added < 0 ? lines : lines.slice(0, added);
-  if (!command.repliedTo || !kept.length) return kept.join("\n");
+export async function wordsForAddress(mail: MailProvider, command: Command, address: string): Promise<string> {
+  const firstParagraph = command.text.split(/\n\s*\n/)[0] ?? "";
+  if (command.repliedToMissing) return "";
+  if (!command.repliedTo) {
+    const lines = firstParagraph.split("\n");
+    const added = lines.findIndex((line) => looksAddedByClient(line, { allowAddress: true }));
+    return (added < 0 ? lines : lines.slice(0, added)).join("\n");
+  }
   let original: MailMessage;
   try {
     original = await mail.getMessage(command.repliedTo.messageId, { body: true });
   } catch (error) {
-    // Gone: what it said can't be told from the owner's words any more.
     if (error instanceof GmailApiError && error.status === 404) return "";
     throw error;
   }
-  const texts = original.texts ?? [original.text ?? ""];
-  // Someone's email may be quoted with its lines wrapped differently, so a line found anywhere in it is theirs. Sifter's own
-  // question may name an address the owner answers with, so there only a whole line is taken as quoted.
-  const whole = texts.map(normalise);
-  const lineSet = new Set(texts.flatMap((t) => t.split(/\r?\n/)).map(normalise));
-  const quoted = (line: string) => (command.repliedTo!.isSifterReply ? lineSet.has(line) : whole.some((t) => t.includes(line)));
-  return kept.filter((line) => !quoted(normalise(line))).join("\n");
+  const headers = [...original.headers, ...command.repliedTo.headers].map((h) => h.value);
+  const values = [...headers, ...headers.map(encodedWordsDecoded), ...(original.texts ?? [original.text ?? ""])];
+  const holds = (value: string) => value.replace(INVISIBLE, "").normalize("NFKC").toLowerCase().includes(address);
+  return values.some((value) => holds(value) || holds(percentDecoded(value))) ? "" : firstParagraph;
 }
 
 function normalise(text: string): string {

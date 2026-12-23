@@ -30,7 +30,6 @@ import {
 import { cleanUpAfterApply, ERROR_LABEL } from "./cleanup.js";
 import type { ReplyKind } from "./pushover.js";
 import {
-  certainWords,
   MAX_ANSWER_WALK,
   readCommand,
   SIFTER_ASKED_HEADER,
@@ -40,6 +39,7 @@ import {
   SIFTER_KIND_HEADER,
   SIFTER_PREVIEW_HEADER,
   sentByOwner,
+  wordsForAddress,
   type Command,
   type OwnerConfig,
 } from "./commandIntake.js";
@@ -457,12 +457,13 @@ function summarise(command: Command, ctx: CallerContext): RepliedToSummary {
 }
 
 /**
- * The words a forwarding address may come from: only what is certainly the owner's in each command (certainWords).
+ * The words a forwarding address may come from: only what is certainly the owner's in each command (wordsForAddress).
  * Read only for a rule that forwards, since it reads the messages replied to.
  */
 async function forwardingWords(mail: MailProvider, actions: Actions, commands: readonly Command[]): Promise<string[]> {
-  if (!actions.forwardTo) return [];
-  return Promise.all(commands.map((c) => certainWords(mail, c)));
+  const address = actions.forwardTo;
+  if (!address) return [];
+  return Promise.all(commands.map((c) => wordsForAddress(mail, c, address)));
 }
 
 /** Room for a refusal that names a forwarding address (at most 254 characters) and still says what to do. */

@@ -12,7 +12,7 @@ export async function checkForwarding(mail: MailProvider, ctx: CallerContext, ru
   const address = rule.actions.forwardTo;
   if (!address) return;
   if (!ownWords.some((text) => holdsAddress(text, address))) {
-    throw new PlanError(`Sifter forwards only to an address you write in the command yourself, and ${address} isn't in its first paragraph. Send the command again with the full address there, above any quoted text.`);
+    throw new PlanError(`Sifter forwards only to an address you write yourself, and it can't be sure you wrote ${address}. Send a new email, not a reply, with the full address in its first paragraph, in a sentence without a colon.`);
   }
   checkForwardingRule(ctx, rule);
   await checkForwardingAccepted(mail, rule.actions);
