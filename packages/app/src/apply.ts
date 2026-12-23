@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { groupMembersLength, splitGroup, type Actions, type Criteria, type GroupMember } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
+import { checkForwardingAccepted } from "./forwarding.js";
 import { ChangeConflictError, type ChangeStore } from "./changeStore.js";
 import { getIfExists, sifterMatches } from "./preview.js";
 import type { LogEntry, RuleStore, StoredGroup, StoredRule } from "./ruleStore.js";
@@ -40,6 +41,9 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
   if (stored.version !== expectedVersion) throw new ChangeConflictError(changeId);
   if (stored.status === "applied") return stored;
   if (stored.status === "applying" && (stored.progress?.leaseUntil ?? 0) > deps.now()) throw new ChangeBusyError(changeId);
+
+  // The owner may have removed the address in Gmail since the preview; checked first, so a refusal leaves the change pending.
+  if (stored.kind === "rule" && stored.status === "pending") await checkForwardingAccepted(deps.mail, stored.rule.actions);
 
   // Take the change: only if no other attempt took it since it was read.
   const attemptId = randomUUID();
@@ -134,8 +138,8 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
         change.enforcement === "sifter"
           ? (await sifterMatches(deps.mail, change.rule.criteria, { max: PROCESS_LIMIT, inboxOnly: true })).messages.map((m) => m.id)
           : (await deps.mail.search(change.rule.criteria, { max: PROCESS_LIMIT, inboxOnly: true })).ids;
-      // Mail already in the inbox is never pushed (decision 68): a notification is for new mail only.
-      const { notify: _notify, notifyLink: _link, ...existing } = change.rule.actions;
+      // Mail already in the inbox is never pushed (decision 68) or forwarded (decision 81): both are for new mail only.
+      const { notify: _notify, notifyLink: _link, forwardTo: _forward, ...existing } = change.rule.actions;
       const acts = Object.values(existing).some((v) => v === true || (Array.isArray(v) && v.length > 0));
       if (ids.length && acts) await deps.mail.applyActions(ids, existing as Actions);
       processed = acts ? ids.length : 0;
@@ -272,11 +276,14 @@ export async function enforce(
   };
 }
 
-/** One filter per added label, since a Gmail filter adds only one; the other actions go on each. */
+/**
+ * One filter per added label, since a Gmail filter adds only one; the other actions go on each,
+ * except forwarding, which goes on the first only, so a message is never forwarded twice.
+ */
 export function filtersFor(criteria: Criteria, actions: Actions): PlannedFilter[] {
-  const { addLabels, ...rest } = actions;
+  const { addLabels, forwardTo, ...rest } = actions;
   if (!addLabels?.length) return [{ criteria, actions }];
-  return addLabels.map((label) => ({ criteria, actions: { ...rest, addLabels: [label] } as Actions }));
+  return addLabels.map((label, i) => ({ criteria, actions: { ...rest, addLabels: [label], ...(forwardTo && i === 0 ? { forwardTo } : {}) } as Actions }));
 }
 
 /** The group members a rule's criteria amount to, when it is only senders or only list IDs; otherwise undefined. */

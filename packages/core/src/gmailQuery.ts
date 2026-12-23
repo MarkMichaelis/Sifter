@@ -13,10 +13,12 @@ export interface GmailFilterCriteria {
   sizeComparison?: "larger" | "smaller";
 }
 
-/** The action object of a Gmail API filter. Sifter never sets `forward`. */
+/** The action object of a Gmail API filter. */
 export interface GmailFilterAction {
   addLabelIds?: string[];
   removeLabelIds?: string[];
+  /** The one address the filter forwards to, from a rule's validated `forwardTo` only. */
+  forward?: string;
 }
 
 /**
@@ -79,6 +81,7 @@ export function toGmailFilterAction(actions: Actions, labelId: (name: string) =>
   const result: GmailFilterAction = {};
   if (add.size) result.addLabelIds = [...add];
   if (remove.size) result.removeLabelIds = [...remove];
+  if (actions.forwardTo) result.forward = actions.forwardTo;
   return result;
 }
 

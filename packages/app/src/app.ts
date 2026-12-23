@@ -9,6 +9,7 @@ import type { RuleStore, StoredGroup, StoredRule } from "./ruleStore.js";
 import type { ImportPlan, ImportPlanStore } from "./importPlanStore.js";
 import { buildPreview, getIfExists } from "./preview.js";
 import { ChangeNotPendingError, PlanError, type CallerContext, type Change, type RuleInput } from "./types.js";
+import { checkForwarding } from "./forwarding.js";
 import { validateRuleInput } from "./validate.js";
 import { applyImportPlan } from "./importApply.js";
 import { undoImportPlan } from "./importUndo.js";
@@ -64,6 +65,8 @@ export interface PlanOptions {
   messageId?: string;
   /** Also apply the actions to matching mail already in the mailbox. */
   processInbox: boolean;
+  /** The owner's own words asking for the rule: a rule may forward only to an address written in them (decision 81). */
+  ownWords?: readonly string[];
 }
 
 /** The application API: every use case, shared by the email and MCP adapters. */
@@ -77,8 +80,9 @@ export function createApp(deps: AppDependencies) {
     return identifySender(headersFromList(message.headers), { addresses: ctx.ownerAddresses });
   }
 
-  async function plan(ctx: CallerContext, input: unknown, evidence: SenderIdentity | undefined) {
+  async function plan(ctx: CallerContext, input: unknown, evidence: SenderIdentity | undefined, ownWords: readonly string[]) {
     let rule = validateRuleInput(input, ctx, evidence);
+    await checkForwarding(deps.mail, ctx, rule, ownWords);
     // A rule joining an existing group takes the group's actions, so the preview shows what will happen.
     const group = rule.group ? await deps.rules.getGroup(ctx.account, rule.group) : undefined;
     if (group) rule = { ...rule, actions: group.actions };
@@ -101,7 +105,7 @@ export function createApp(deps: AppDependencies) {
     async planRule(ctx: CallerContext, input: unknown, options: PlanOptions): Promise<Change> {
       const existing = await deps.changes.get(ctx.account, options.changeId);
       if (existing) return existing;
-      const { rule, enforcement, filters, preview } = await plan(ctx, input, await evidenceFor(ctx, options.messageId));
+      const { rule, enforcement, filters, preview } = await plan(ctx, input, await evidenceFor(ctx, options.messageId), options.ownWords ?? []);
       const created = now();
       return deps.changes.createIfAbsent({
         ...(options.messageId ? { evidenceMessageId: options.messageId } : {}),
@@ -122,11 +126,15 @@ export function createApp(deps: AppDependencies) {
     },
 
     /** Re-plans a pending change with a revised rule, keeping its ID and options. */
-    async revise(ctx: CallerContext, changeId: string, input: unknown, options: { messageId?: string } = {}): Promise<Change> {
+    async revise(ctx: CallerContext, changeId: string, input: unknown, options: { messageId?: string; ownWords?: readonly string[] } = {}): Promise<Change> {
       const change = await this.getPending(ctx, changeId);
       if (change.kind !== "rule") throw new PlanError("Only a new rule can be changed this way. Send a new command instead.");
       const evidenceMessageId = options.messageId ?? change.evidenceMessageId;
-      const { rule, enforcement, filters, preview } = await plan(ctx, input, await evidenceFor(ctx, evidenceMessageId));
+      const { rule, enforcement, filters, preview } = await plan(ctx, input, await evidenceFor(ctx, evidenceMessageId), [
+        ...(options.ownWords ?? []),
+        // The address the pending rule already forwards to came from the owner's words when it was planned.
+        ...(change.rule.actions.forwardTo ? [change.rule.actions.forwardTo] : []),
+      ]);
       const revised: Change = {
         ...change,
         ...(evidenceMessageId ? { evidenceMessageId } : {}),
@@ -169,7 +177,7 @@ export function createApp(deps: AppDependencies) {
       const notifies = matching.some((r) => r.actions.notify);
       const failures: unknown[] = [];
       for (const rule of matching) {
-        const { skipInbox: _skip, trash: _trash, notify: _notify, notifyLink: _link, ...rest } = rule.actions;
+        const { skipInbox: _skip, trash: _trash, notify: _notify, notifyLink: _link, forwardTo: _forward, ...rest } = rule.actions;
         if (notifies) delete rest.markRead;
         if (!Object.values(rest).some((v) => v === true || (Array.isArray(v) && v.length > 0))) continue;
         try {

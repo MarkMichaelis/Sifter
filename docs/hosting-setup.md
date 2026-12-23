@@ -121,7 +121,7 @@ Each Workspace domain's admin does this once, in the [Admin console](https://adm
 | Scope | Why Sifter needs it |
 | --- | --- |
 | `gmail.modify` | Read headers, apply labels, archive, mark read, move to Trash, and send previews and confirmations. Can't permanently delete. |
-| `gmail.settings.basic` | Create, list and delete filters and labels. Google also allows this scope to create a filter that forwards to an address already verified for forwarding; Sifter's code can't express forwarding at all, and that, not the scope, is the guarantee. |
+| `gmail.settings.basic` | Create, list and delete filters and labels. It also covers reading the mailbox's forwarding addresses and creating a filter that forwards to one already accepted there, which a forwarding rule does. It can't add a forwarding address: you do that in Gmail's settings. |
 | `drive.file` | Create and update the rule log Sheet and the filter backups, limited to files Sifter itself creates. |
 
 > **What domain-wide delegation covers.** Authorizing the client ID lets Sifter's runtime account act on **every mailbox in that domain**, not only the accounts listed in step 5. Sifter's code only touches the configured accounts, but the permission itself is domain-wide. That is fine for a domain where you are the only user. For a domain with other people's mailboxes, weigh it first: the alternative is per-user sign-in (OAuth consent with refresh tokens kept in Secret Manager), which limits access to the mailboxes that signed in.

@@ -135,10 +135,15 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
       changeId: command.messageId,
       ...(aboutEmail ? { messageId: aboutEmail.messageId } : {}),
       processInbox: !planned.options.newMailOnly,
+      ownWords: [command, ...earlier.map((e) => e.command)].map((c) => c.text),
     });
   } catch (error) {
-    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300));
+    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS));
     return failedToPlan(deps, command, error);
+  }
+  if (planned.options.applyWithoutPreview && change.rule.actions.forwardTo) {
+    // Forwarded mail can't be called back, so a confirm never skips this preview (decision 81).
+    return preview(deps, command, change, "A rule that forwards mail always waits for your yes, so nothing was applied yet.");
   }
   if (planned.options.applyWithoutPreview) return applyAndConfirm(deps, ctx, command, change);
   return preview(deps, command, change);
@@ -215,9 +220,9 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
     return reply(deps, command, "not-available", notAvailable(interpretation.intent), change.id);
   }
   try {
-    return preview(deps, command, await deps.app.revise(ctx, change.id, interpretation.rule));
+    return preview(deps, command, await deps.app.revise(ctx, change.id, interpretation.rule, { ownWords: [command, ...earlier.map((e) => e.command)].map((c) => c.text) }));
   } catch (error) {
-    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300), change.id);
+    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS), change.id);
     if (error instanceof ChangeConflictError || error instanceof ChangeNotPendingError) {
       // An apply (or another revise) took the change meanwhile: answer from where it is now.
       const current = await deps.app.getChange(ctx, change.id);
@@ -246,7 +251,7 @@ async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comma
     // applying must be finished by a retry (decision 26), so a refusal is not answered while it is.
     if (error instanceof PlanError) {
       if ((await deps.app.getChange(ctx, change.id))?.status === "applying") throw error;
-      return reply(deps, command, "refused", clean(error.message, 300), change.id);
+      return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS), change.id);
     }
     if (error instanceof ChangeNotPendingError || error instanceof ChangeConflictError) {
       return reply(deps, command, "not-pending", "That change can't be applied any more (it expired or changed). Send the command again for a new preview.", change.id);
@@ -277,7 +282,7 @@ async function undoAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comman
     undone = await deps.app.undo(ctx, changeId);
   } catch (error) {
     if (error instanceof ChangeNotAppliedError) return reply(deps, command, "not-pending", never);
-    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300), changeId);
+    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS), changeId);
     if (isPermanent(error)) {
       // Left undoing; another "undo" finishes it once the cause is fixed (spec: When something goes wrong).
       await deps.mail.applyActions([command.messageId], { addLabels: [ERROR_LABEL] });
@@ -450,6 +455,9 @@ function summarise(command: Command, ctx: CallerContext): RepliedToSummary {
   return summary;
 }
 
+/** Room for a refusal that names a forwarding address (at most 254 characters) and still says what to do. */
+const REFUSAL_CHARS = 600;
+
 const REPHRASE = "Sorry, I couldn't turn that into a rule. Could you rephrase it? For example: \"Label these Receipts and skip the inbox.\"";
 
 function notAvailable(intent: string): string {
@@ -485,7 +493,12 @@ function previewIntro(change: Change): string[] {
       : []),
     `Rule name (the AI's wording): ${clean(change.rule.name)}`,
     ...(change.rule.group ? [`It joins the group "${clean(change.rule.group, 80)}".`] : []),
-    change.processInbox
+    ...(change.rule.actions.forwardTo
+      ? [`From then on Gmail sends every new email that matches, attachments included, to ${change.rule.actions.forwardTo}, until you undo or delete this rule. Mail already forwarded can't be called back.`]
+      : []),
+    change.processInbox && change.rule.actions.forwardTo
+      ? "Mail already in your inbox is not forwarded; the rule's other actions, if any, do apply to it."
+      : change.processInbox
       ? change.rule.actions.notify
         ? "It also applies to matching mail already in your inbox, without notifications for that mail."
         : "It also applies to matching mail already in your inbox."
@@ -658,7 +671,7 @@ async function planDelete(deps: EmailAdapterDeps, ctx: CallerContext, command: C
   try {
     change = await deps.app.planDelete(ctx, matches[0]!.id, { changeId: command.messageId });
   } catch (error) {
-    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300));
+    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS));
     return failedToPlan(deps, command, error);
   }
   // Confirm skips the preview only when your own words name this rule, as whole words, and no other rule (decision 34).
@@ -697,7 +710,7 @@ async function planLeave(deps: EmailAdapterDeps, ctx: CallerContext, command: Co
   try {
     change = await deps.app.planRemoveMember(ctx, groupName, member, { changeId: command.messageId });
   } catch (error) {
-    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300));
+    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS));
     return failedToPlan(deps, command, error);
   }
   if (!command.options.applyWithoutPreview) return preview(deps, command, change);
@@ -723,7 +736,7 @@ async function planAndAnswer(deps: EmailAdapterDeps, ctx: CallerContext, command
   try {
     change = await plan();
   } catch (error) {
-    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300));
+    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS));
     return failedToPlan(deps, command, error);
   }
   if (command.options.applyWithoutPreview) return applyAndConfirm(deps, ctx, command, change);
@@ -917,6 +930,12 @@ function describeRule(rule: StoredRule): string {
   return `"${clean(rule.name)}": \`${query}\` → ${does}${rule.enforcement === "sifter" ? " (checked by Sifter)" : ""}`;
 }
 
+/** Sifter never deletes a filter it didn't make, so an identical forwarding filter made by hand would go on forwarding. */
+function keptForwarding(change: Change): string {
+  const to = change.rule.actions.forwardTo;
+  return to ? ` If you had made the same filter yourself in Gmail, it still forwards to ${to}; delete it in Gmail's settings to stop that.` : "";
+}
+
 /** The reply to an undo. */
 export function renderUndone(change: Change): string {
   const result = change.result;
@@ -932,7 +951,7 @@ export function renderUndone(change: Change): string {
     return `${name}: its senders are out of the group ${clean(result.group, 80)}, except any another rule still names, and the group's filters were rebuilt.\n${sorted}`;
   }
   const made = (result?.filterIds ?? []).filter((id) => !result?.adoptedFilterIds.includes(id)).length;
-  return `${name}: the rule and the ${made} Gmail filter${made === 1 ? "" : "s"} Sifter made for it are removed. Filters that existed before Sifter, or that another rule also uses, stay.\n${sorted}`;
+  return `${name}: the rule and the ${made} Gmail filter${made === 1 ? "" : "s"} Sifter made for it are removed. Filters that existed before Sifter, or that another rule also uses, stay.${keptForwarding(change)}\n${sorted}`;
 }
 
 /** The confirmation email. */
@@ -949,7 +968,7 @@ export function renderApplied(change: Change): string {
   if (change.kind === "delete") {
     const what = result?.group
       ? `its senders are out of the group "${clean(result.group, 80)}", except any another rule still names.`
-      : `${filters} Gmail filter${filters === 1 ? "" : "s"} removed. Filters that existed before Sifter, or that another rule also uses, stay.`;
+      : `${filters} Gmail filter${filters === 1 ? "" : "s"} removed. Filters that existed before Sifter, or that another rule also uses, stay.${keptForwarding(change)}`;
     return [`Deleted "${clean(change.rule.name)}": ${what}`, "Messages it already sorted stay where they are.", 'Reply "undo" to bring it back.'].join("\n");
   }
   const lines = [
@@ -960,6 +979,7 @@ export function renderApplied(change: Change): string {
         ? `It is in the group ${clean(result.group, 80)}, now ${filters} Gmail filter${filters === 1 ? "" : "s"}.`
         : `${filters} Gmail filter${filters === 1 ? "" : "s"}.`,
   ];
+  if (change.rule.actions.forwardTo) lines.push(`Gmail now sends each new matching email to ${change.rule.actions.forwardTo}.`);
   if (change.processInbox) lines.push(`${result?.processed ?? 0} message${result?.processed === 1 ? "" : "s"} in your inbox updated.`);
   lines.push(...linkLines(change.account, change.rule.criteria, "the mail it matches"));
   lines.push('Reply "undo" to reverse it.');
@@ -987,7 +1007,7 @@ async function answerImportPlan(deps: EmailAdapterDeps, ctx: CallerContext, comm
     const plan = await deps.app.applyImport(ctx, planId, "numbers" in approval ? approval.numbers : undefined);
     return answer("applied", renderImportApplied(plan));
   } catch (error) {
-    if (error instanceof PlanError) return answer("refused", clean(error.message, 300));
+    if (error instanceof PlanError) return answer("refused", clean(error.message, REFUSAL_CHARS));
     if (isPermanent(error)) return answer("failed", "Sifter couldn't finish this because Gmail or the rule spreadsheet refused a request. What was done so far is kept; reply again to finish it.");
     throw error;
   }
@@ -1066,6 +1086,8 @@ function describeActions(actions: Actions): string {
   if (actions.neverSpam) parts.push("never spam");
   if (actions.markNotImportant) parts.push("not important");
   if (actions.notify) parts.push(actions.notifyLink ? `send a Pushover notification with the email's "${clean(actions.notifyLink, 80)}" link` : "send a Pushover notification");
+  // Never cut short: the whole address is what the owner approves.
+  if (actions.forwardTo) parts.push(`forward to ${actions.forwardTo}`);
   if (actions.trash) parts.push(actions.notify ? "then move to Trash" : "move to Trash");
   return parts.join(", ");
 }

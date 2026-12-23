@@ -1,11 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { Actions, Criteria, Rule } from "../src/rules.js";
+import { Actions, Criteria, Group, Rule } from "../src/rules.js";
 import { toGmailFilterAction, toGmailFilterCriteria, toGmailSearchQuery } from "../src/gmailQuery.js";
 import { criteriaLength, splitGroup } from "../src/groupSplitting.js";
 import { extractCommandText, readCommandOptions } from "../src/commandText.js";
 
 describe("rule schema", () => {
-  it("rejects forwarding and any other action outside the allowed list", () => {
+  it("forwards only to one plain address, kept in lower case, and never as a group's action", () => {
+    expect(Actions.parse({ forwardTo: " Books+Tax@Example.com " })).toEqual({ forwardTo: "books+tax@example.com" });
+    for (const forwardTo of ["", "books", "@example.com", "a@b", "a@b.example,c@d.example", "a@b.example c@d.example", "Books <a@b.example>", '"a"@b.example', "a@b.example\r\nBcc: c@d.example", `${"a".repeat(250)}@b.example`]) {
+      expect(Actions.safeParse({ forwardTo }).success, forwardTo).toBe(false);
+    }
+    const group = (actions: object) => Group.safeParse({ name: "g", actions, members: [] }).success;
+    expect(group({ skipInbox: true })).toBe(true);
+    expect(group({ skipInbox: true, forwardTo: "a@b.example" })).toBe(false);
+    expect(toGmailFilterAction({ forwardTo: "a@b.example", skipInbox: true }, (n) => n)).toEqual({ removeLabelIds: ["INBOX"], forward: "a@b.example" });
+  });
+
+  it("rejects a raw Gmail forward field and any other action outside the allowed list", () => {
     expect(Actions.safeParse({ forward: "someone@example.com" }).success).toBe(false);
     expect(Actions.safeParse({ skipInbox: true, forward: "x@example.com" }).success).toBe(false);
     expect(Actions.safeParse({ deleteForever: true }).success).toBe(false);
@@ -70,7 +81,7 @@ describe("Gmail compilation", () => {
     );
   });
 
-  it("maps actions to Gmail label changes and never forwards", () => {
+  it("maps actions to Gmail label changes, and forwards nothing unless asked", () => {
     const action = toGmailFilterAction(
       { addLabels: ["Receipts"], skipInbox: true, markRead: true, star: true, neverSpam: true, markNotImportant: true },
       (name) => `Label_${name}`,

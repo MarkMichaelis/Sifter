@@ -461,6 +461,35 @@ describe("GmailProvider filters", () => {
     expect(JSON.stringify(body)).not.toContain("forward");
   });
 
+  it("creates a forwarding filter, and never forwards existing messages", async () => {
+    const { provider, requests } = harness([
+      at("POST", "/settings/filters", () => json({ id: "f1" })),
+      at("POST", "/messages/batchModify", () => new Response(null, { status: 204 })),
+    ]);
+    await provider.createFilter({ from: ["@acme.example"] }, { forwardTo: "books@else.example", skipInbox: true });
+    expect(requests.at(-1)?.body).toEqual({ criteria: { from: "@acme.example" }, action: { removeLabelIds: ["INBOX"], forward: "books@else.example" } });
+    await provider.applyActions(["m1"], { forwardTo: "books@else.example", markRead: true });
+    expect(requests.at(-1)?.body).toEqual({ ids: ["m1"], removeLabelIds: ["UNREAD"] });
+    const count = requests.length;
+    await provider.applyActions(["m1"], { forwardTo: "books@else.example" });
+    expect(requests).toHaveLength(count);
+  });
+
+  it("lists the forwarding addresses, only an accepted one as accepted", async () => {
+    const { provider } = harness([
+      at("GET", "/settings/forwardingAddresses", () =>
+        json({ forwardingAddresses: [{ forwardingEmail: "Books@Else.example", verificationStatus: "accepted" }, { forwardingEmail: "new@else.example", verificationStatus: "pending" }, { forwardingEmail: "odd@else.example" }] }),
+      ),
+    ]);
+    expect(await provider.listForwardingAddresses()).toEqual([
+      { address: "books@else.example", accepted: true },
+      { address: "new@else.example", accepted: false },
+      { address: "odd@else.example", accepted: false },
+    ]);
+    const none = harness([at("GET", "/settings/forwardingAddresses", () => json({}))]);
+    expect(await none.provider.listForwardingAddresses()).toEqual([]);
+  });
+
   it("returns the existing filter's ID when Gmail says an identical filter already exists", async () => {
     const { provider } = harness([
       labels,
