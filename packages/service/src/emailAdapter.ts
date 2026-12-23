@@ -30,6 +30,7 @@ import {
 import { cleanUpAfterApply, ERROR_LABEL } from "./cleanup.js";
 import type { ReplyKind } from "./pushover.js";
 import {
+  certainWords,
   MAX_ANSWER_WALK,
   readCommand,
   SIFTER_ASKED_HEADER,
@@ -135,7 +136,7 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
       changeId: command.messageId,
       ...(aboutEmail ? { messageId: aboutEmail.messageId } : {}),
       processInbox: !planned.options.newMailOnly,
-      ownWords: [command, ...earlier.map((e) => e.command)].map((c) => c.text),
+      ownWords: await forwardingWords(deps.mail, interpretation.rule.actions, [command, ...earlier.map((e) => e.command)]),
     });
   } catch (error) {
     if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS));
@@ -220,7 +221,7 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
     return reply(deps, command, "not-available", notAvailable(interpretation.intent), change.id);
   }
   try {
-    return preview(deps, command, await deps.app.revise(ctx, change.id, interpretation.rule, { ownWords: [command, ...earlier.map((e) => e.command)].map((c) => c.text) }));
+    return preview(deps, command, await deps.app.revise(ctx, change.id, interpretation.rule, { ownWords: await forwardingWords(deps.mail, interpretation.rule.actions, [command, ...earlier.map((e) => e.command)]) }));
   } catch (error) {
     if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS), change.id);
     if (error instanceof ChangeConflictError || error instanceof ChangeNotPendingError) {
@@ -453,6 +454,15 @@ function summarise(command: Command, ctx: CallerContext): RepliedToSummary {
     // No identifiable sender: the AI chooses from the headers alone.
   }
   return summary;
+}
+
+/**
+ * The words a forwarding address may come from: only what is certainly the owner's in each command (certainWords).
+ * Read only for a rule that forwards, since it reads the messages replied to.
+ */
+async function forwardingWords(mail: MailProvider, actions: Actions, commands: readonly Command[]): Promise<string[]> {
+  if (!actions.forwardTo) return [];
+  return Promise.all(commands.map((c) => certainWords(mail, c)));
 }
 
 /** Room for a refusal that names a forwarding address (at most 254 characters) and still says what to do. */

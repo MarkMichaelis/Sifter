@@ -467,6 +467,36 @@ const FORWARD_SUBJECT = /^\s*(fwd?|wg|tr|rv|enc|vb|doorst|i|vl|pd)\s*:/i;
 // A "---- Forwarded message ----" line in any language, or Apple Mail's marker.
 const FORWARD_MARKER = /^\s*(-{2,}[^\n-][^\n]*?-{2,}\s*$|begin forwarded message:)/im;
 
+/**
+ * The part of a command that is certainly the owner's own words, for a value
+ * no one else may supply, such as a forwarding address (decision 81). The
+ * command's text can still hold the quoted email when its quote wasn't
+ * recognised, and everything a client adds comes after the owner's words. So
+ * only the first paragraph counts, up to the first line that looks added by a
+ * client, without lines that also stand in the replied-to message.
+ */
+export async function certainWords(mail: MailProvider, command: Command): Promise<string> {
+  const lines = (command.text.split(/\n\s*\n/)[0] ?? "").split("\n");
+  const added = lines.findIndex((line) => looksAddedByClient(line, { allowAddress: true }));
+  const kept = added < 0 ? lines : lines.slice(0, added);
+  if (!command.repliedTo || !kept.length) return kept.join("\n");
+  let original: MailMessage;
+  try {
+    original = await mail.getMessage(command.repliedTo.messageId, { body: true });
+  } catch (error) {
+    // Gone: what it said can't be told from the owner's words any more.
+    if (error instanceof GmailApiError && error.status === 404) return "";
+    throw error;
+  }
+  const texts = original.texts ?? [original.text ?? ""];
+  // Someone's email may be quoted with its lines wrapped differently, so a line found anywhere in it is theirs. Sifter's own
+  // question may name an address the owner answers with, so there only a whole line is taken as quoted.
+  const whole = texts.map(normalise);
+  const lineSet = new Set(texts.flatMap((t) => t.split(/\r?\n/)).map(normalise));
+  const quoted = (line: string) => (command.repliedTo!.isSifterReply ? lineSet.has(line) : whole.some((t) => t.includes(line)));
+  return kept.filter((line) => !quoted(normalise(line))).join("\n");
+}
+
 function normalise(text: string): string {
   return text.replace(INVISIBLE, "").replace(/\s+/g, " ").trim().toLowerCase();
 }
