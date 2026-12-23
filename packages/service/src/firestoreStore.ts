@@ -344,6 +344,25 @@ abstract class FirestoreJsonStore<T extends Versioned> extends FirestoreDocument
  */
 export class FirestoreChangeStore extends FirestoreJsonStore<Change> implements ChangeStore {
   protected readonly collection = CHANGES_COLLECTION;
+
+  async listWaiting(account: string): Promise<string[]> {
+    const [doc] = await this.batchGet([this.waitingDoc(account)]);
+    return waitingIds(doc);
+  }
+
+  async setWaiting(account: string, id: string, waiting: boolean): Promise<void> {
+    const name = this.waitingDoc(account);
+    await this.transaction([name], ([doc]) => {
+      const ids = waitingIds(doc);
+      if (ids.includes(id) === waiting) return { writes: [], result: undefined };
+      const next = waiting ? [...ids, id] : ids.filter((other) => other !== id);
+      return { writes: [{ update: { name, fields: { ids: { stringValue: JSON.stringify(next) } } } }], result: undefined };
+    });
+  }
+
+  private waitingDoc(account: string): string {
+    return `${this.accountDoc(account)}/${SETTINGS_COLLECTION}/waitingChanges`;
+  }
 }
 
 /**
@@ -449,6 +468,10 @@ function jsonFields(record: Versioned, limit: number): Fields {
     fields.expireAt = { timestampValue: new Date(record.expiresAt + PROCESSED_RETENTION_MS).toISOString() };
   }
   return fields;
+}
+
+function waitingIds(doc: Fields | undefined): string[] {
+  return JSON.parse(doc?.ids?.stringValue ?? "[]") as string[];
 }
 
 function readJson<T>(doc: Fields | undefined): T | undefined {

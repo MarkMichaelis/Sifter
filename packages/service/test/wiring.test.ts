@@ -38,7 +38,8 @@ function setup() {
   const listRules = rules.listRules.bind(rules);
   // enforceRules lists the account's rules for every message it checks.
   rules.listRules = async (account) => (enforced.push(account), listRules(account));
-  const ai: AiClient = { interpret: async () => createRule };
+  const script = { interpretation: createRule };
+  const ai: AiClient = { interpret: async () => script.interpretation };
   const processing = new InMemoryProcessingStateStore();
   const providers: string[] = [];
   const prepared: string[] = [];
@@ -60,7 +61,7 @@ function setup() {
       internalDate: NOW,
     });
   }
-  return { mail, topics, changes, rules, enforced, providers, prepared, handlers, command };
+  return Object.assign(script, { mail, topics, changes, rules, enforced, providers, prepared, handlers, command });
 }
 
 describe("the wired service", () => {
@@ -113,6 +114,50 @@ describe("the wired service", () => {
     await t.handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId });
     await t.handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId });
     expect(t.mail.sent).toHaveLength(1);
+  });
+});
+
+describe("a rule waiting for a forwarding address", () => {
+  it("is finished by the daily job once the address has confirmed", async () => {
+    const t = setup();
+    t.mail.mayAddForwarding = true;
+    t.interpretation = { intent: "create", rule: { name: "Acme", criteria: { from: ["billing@acme.example"] }, actions: { forwardTo: "books@else.example" } } };
+    await t.handlers.onDailyJob();
+    const id = t.command("Forward mail from billing@acme.example to books@else.example.");
+    await t.handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: t.mail.historyId });
+    const change = (await t.changes.get(ACCOUNT, id))!;
+    await t.changes.replace({ ...change, waitingSince: NOW }, 1);
+    await t.changes.setWaiting(ACCOUNT, id, true);
+    t.mail.forwardingAddresses.push({ address: "books@else.example", accepted: true });
+    await t.handlers.onDailyJob();
+    expect((await t.changes.get(ACCOUNT, id))?.status).toBe("applied");
+    expect(await t.changes.listWaiting(ACCOUNT)).toEqual([]);
+  });
+
+  it("asks for the sharing scope in a token of its own, so leaving it unauthorized breaks nothing else", async () => {
+    const scopes: string[] = [];
+    const deps = productionDependencies(config, {
+      fetch: async (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/email")) return new Response("runtime@my-sifter.iam.gserviceaccount.com");
+        if (url.endsWith("/token") && url.startsWith("http://metadata")) return Response.json({ access_token: "runtime", expires_in: 3600 });
+        if (url.endsWith(":signJwt")) {
+          const { payload } = JSON.parse(String(init?.body)) as { payload: string };
+          scopes.push((JSON.parse(payload) as { scope: string }).scope);
+          return Response.json({ signedJwt: scopes.at(-1) });
+        }
+        if (url.startsWith("https://oauth2.googleapis.com/")) {
+          return String(init?.body).includes("sharing") ? Response.json({ error: "unauthorized_client" }, { status: 401 }) : Response.json({ access_token: "mailbox", expires_in: 3600 });
+        }
+        return Response.json({});
+      },
+    });
+    const mail = deps.mailFor(ACCOUNT);
+    expect(await mail.canAddForwardingAddress()).toBe(false);
+    expect(await mail.listForwardingAddresses()).toEqual([]);
+    expect(scopes).toHaveLength(2);
+    expect(scopes[0]).toBe("https://www.googleapis.com/auth/gmail.settings.sharing");
+    expect(scopes[1]).not.toContain("sharing");
   });
 });
 

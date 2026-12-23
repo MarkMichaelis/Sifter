@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { Actions, Criteria, toGmailFilterAction, toGmailFilterCriteria, toGmailSearchQuery, type ExistingFilter, type GmailFilterCriteria } from "@sifter/core";
-import type { TokenSource } from "./delegatedTokens.js";
+import { DelegationRefusedError, type TokenSource } from "./delegatedTokens.js";
 import {
   HistoryExpiredError,
   type ForwardingAddress,
@@ -39,6 +39,8 @@ export class GmailApiError extends Error {
 export interface GmailProviderOptions {
   account: string;
   tokens: TokenSource;
+  /** Tokens for the one call that needs `gmail.settings.sharing`, adding a forwarding address; without it, none can be added. */
+  sharingTokens?: TokenSource;
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
 }
@@ -54,6 +56,8 @@ interface Request {
    * so the caller's own repeat-safe path decides instead.
    */
   retryUnsure?: boolean;
+  /** The tokens to call with, when not the usual ones. */
+  tokens?: TokenSource;
 }
 
 /**
@@ -64,6 +68,7 @@ interface Request {
 export class GmailProvider implements MailProvider {
   readonly account: string;
   private readonly tokens: TokenSource;
+  private readonly sharingTokens: TokenSource | undefined;
   private readonly fetch: typeof fetch;
   private readonly sleep: (ms: number) => Promise<void>;
   private labels: Promise<Map<string, string>> | undefined;
@@ -71,6 +76,7 @@ export class GmailProvider implements MailProvider {
   constructor(options: GmailProviderOptions) {
     this.account = options.account;
     this.tokens = options.tokens;
+    this.sharingTokens = options.sharingTokens;
     this.fetch = options.fetch ?? fetch;
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   }
@@ -263,6 +269,41 @@ export class GmailProvider implements MailProvider {
     return (listed.forwardingAddresses ?? []).map((f) => ({ address: f.forwardingEmail.toLowerCase(), accepted: f.verificationStatus === "accepted" }));
   }
 
+  async canAddForwardingAddress(): Promise<boolean> {
+    if (!this.sharingTokens) return false;
+    try {
+      await this.sharingTokens.getToken(this.account);
+      return true;
+    } catch (error) {
+      if (error instanceof DelegationRefusedError) return false;
+      throw error;
+    }
+  }
+
+  async addForwardingAddress(address: string): Promise<ForwardingAddress> {
+    if (!this.sharingTokens) throw new Error("Sifter isn't set up to add forwarding addresses.");
+    // The schema's own check: one plain address, in lower case.
+    const forwardingEmail = Actions.parse({ forwardTo: address }).forwardTo!;
+    const listed = async () => (await this.listForwardingAddresses()).find((f) => f.address === forwardingEmail);
+    const existing = await listed();
+    if (existing) return existing;
+    try {
+      const added = await this.call<{ verificationStatus?: string }>("forwardingAddresses.create", {
+        method: "POST",
+        path: "/settings/forwardingAddresses",
+        body: { forwardingEmail },
+        tokens: this.sharingTokens,
+        // It may have emailed the address before it failed; the list says whether it did.
+        retryUnsure: false,
+      });
+      return { address: forwardingEmail, accepted: added.verificationStatus === "accepted" };
+    } catch (error) {
+      const found = await listed().catch(() => undefined);
+      if (found) return found;
+      throw error;
+    }
+  }
+
   async deleteFilter(id: string): Promise<void> {
     try {
       await this.call("filters.delete", { method: "DELETE", path: `/settings/filters/${encodeURIComponent(id)}` });
@@ -349,9 +390,10 @@ export class GmailProvider implements MailProvider {
       else url.searchParams.set(key, String(value));
     }
     const retryUnsure = request.retryUnsure ?? true;
+    const tokens = request.tokens ?? this.tokens;
     let refreshedToken = false;
     for (let attempt = 1; ; attempt++) {
-      const token = await this.tokens.getToken(this.account);
+      const token = await tokens.getToken(this.account);
       let res: Response;
       try {
         res = await this.fetch(url, {
@@ -378,7 +420,7 @@ export class GmailProvider implements MailProvider {
       const body = await res.text().catch(() => "");
       if (res.status === 401 && !refreshedToken) {
         refreshedToken = true;
-        this.tokens.invalidate(this.account);
+        tokens.invalidate(this.account);
         attempt--;
         continue;
       }

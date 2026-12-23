@@ -40,7 +40,7 @@ Examples:
 - Importing and consolidating existing filters, only after you approve the plan.
 - Several Google Workspace accounts from one deployment.
 - Optional Pushover notifications: sign-in codes from new mail, and alerts for mail a rule picks.
-- Safety: only commands you sent are accepted, message content is never treated as instructions, permanent deletion is impossible, and a rule forwards mail only to an address you wrote yourself and added in Gmail, after a preview.
+- Safety: only commands you sent are accepted, message content is never treated as instructions, permanent deletion is impossible, and a rule forwards mail only to an address you wrote yourself, after a preview and once that address has confirmed to Gmail.
 
 Later phases: newsletter digests and a reader, Outlook (Microsoft Graph), and a browser extension. See [docs/phase-1-plan.md](docs/phase-1-plan.md) for the full plan.
 

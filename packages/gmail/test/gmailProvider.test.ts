@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GmailApiError, GmailProvider, HistoryExpiredError, type TokenSource } from "../src/index.js";
+import { DelegationRefusedError, GmailApiError, GmailProvider, HistoryExpiredError, type TokenSource } from "../src/index.js";
 
 const ACCOUNT = "user@example.com";
 const BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
@@ -17,7 +17,7 @@ function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
 
-function harness(routes: Route[], tokens: TokenSource = { getToken: async () => "token-1", invalidate: () => {} }) {
+function harness(routes: Route[], tokens: TokenSource = { getToken: async () => "token-1", invalidate: () => {} }, sharingTokens?: TokenSource) {
   const requests: Recorded[] = [];
   const fetchFn = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = new URL(String(input));
@@ -39,6 +39,7 @@ function harness(routes: Route[], tokens: TokenSource = { getToken: async () => 
   const provider = new GmailProvider({
     account: ACCOUNT,
     tokens,
+    ...(sharingTokens ? { sharingTokens } : {}),
     fetch: fetchFn,
     sleep: async (ms) => void sleeps.push(ms),
   });
@@ -488,6 +489,53 @@ describe("GmailProvider filters", () => {
     ]);
     const none = harness([at("GET", "/settings/forwardingAddresses", () => json({}))]);
     expect(await none.provider.listForwardingAddresses()).toEqual([]);
+  });
+
+  describe("adding a forwarding address", () => {
+    const sharing: TokenSource = { getToken: async () => "sharing-token", invalidate: () => {} };
+    const listing = (...listed: object[]) => at("GET", "/settings/forwardingAddresses", () => json({ forwardingAddresses: listed }));
+    const NEW = "new@else.example";
+
+    it("creates it with the sharing token only, and says whether Gmail accepted it", async () => {
+      for (const verificationStatus of ["pending", "accepted"]) {
+        const { provider, requests } = harness([listing(), at("POST", "/settings/forwardingAddresses", () => json({ forwardingEmail: NEW, verificationStatus }))], undefined, sharing);
+        expect(await provider.addForwardingAddress("New@Else.example")).toEqual({ address: NEW, accepted: verificationStatus === "accepted" });
+        expect(requests.map((r) => [r.method, r.auth])).toEqual([["GET", "Bearer token-1"], ["POST", "Bearer sharing-token"]]);
+        expect(requests[1]!.body).toEqual({ forwardingEmail: NEW });
+      }
+    });
+
+    it("doesn't add one already listed, nor anything but one plain address", async () => {
+      const { provider, requests } = harness([listing({ forwardingEmail: NEW, verificationStatus: "pending" })], undefined, sharing);
+      expect(await provider.addForwardingAddress(NEW)).toEqual({ address: NEW, accepted: false });
+      await expect(provider.addForwardingAddress(`${NEW}, x@evil.example`)).rejects.toThrow();
+      expect(requests.map((r) => r.method)).toEqual(["GET"]);
+    });
+
+    it("never repeats a create that may have emailed the address, and trusts the list after one", async () => {
+      let posts = 0;
+      const { provider } = harness(
+        [
+          at("GET", "/settings/forwardingAddresses", () => json(posts ? { forwardingAddresses: [{ forwardingEmail: NEW, verificationStatus: "pending" }] } : {})),
+          at("POST", "/settings/forwardingAddresses", () => (posts++, json({ error: { message: "backend" } }, 503))),
+        ],
+        undefined,
+        sharing,
+      );
+      expect(await provider.addForwardingAddress(NEW)).toEqual({ address: NEW, accepted: false });
+      expect(posts).toBe(1);
+      const refused = harness([listing(), at("POST", "/settings/forwardingAddresses", () => json({ error: { message: "no" } }, 403))], undefined, sharing);
+      await expect(refused.provider.addForwardingAddress(NEW)).rejects.toMatchObject({ status: 403 });
+    });
+
+    it("knows whether the admin authorized it, and doesn't take an outage for a refusal", async () => {
+      const can = (tokens?: TokenSource) => harness([], undefined, tokens).provider.canAddForwardingAddress();
+      const failing = (error: Error): TokenSource => ({ getToken: () => Promise.reject(error), invalidate: () => {} });
+      expect(await can()).toBe(false);
+      expect(await can(sharing)).toBe(true);
+      expect(await can(failing(new DelegationRefusedError(401, "unauthorized_client")))).toBe(false);
+      await expect(can(failing(new Error("fetch failed")))).rejects.toThrow("fetch failed");
+    });
   });
 
   it("returns the existing filter's ID when Gmail says an identical filter already exists", async () => {

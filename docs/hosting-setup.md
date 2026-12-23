@@ -116,13 +116,24 @@ Each Workspace domain's admin does this once, in the [Admin console](https://adm
    https://www.googleapis.com/auth/gmail.modify,https://www.googleapis.com/auth/gmail.settings.basic,https://www.googleapis.com/auth/drive.file
    ```
 
+   To let Sifter add forwarding addresses for you, add this one too (see the table):
+
+   ```
+   https://www.googleapis.com/auth/gmail.settings.sharing
+   ```
+
 5. Click **Authorize**.
+
+To add a scope later, choose **Edit** on the client ID's row, add it, and click **Authorize**. A change can take up to 24 hours.
 
 | Scope | Why Sifter needs it |
 | --- | --- |
 | `gmail.modify` | Read headers, apply labels, archive, mark read, move to Trash, and send previews and confirmations. Can't permanently delete. |
-| `gmail.settings.basic` | Create, list and delete filters and labels. It also covers reading the mailbox's forwarding addresses and creating a filter that forwards to one already accepted there, which a forwarding rule does. It can't add a forwarding address: you do that in Gmail's settings. |
+| `gmail.settings.basic` | Create, list and delete filters and labels. It also covers reading the mailbox's forwarding addresses and creating a filter that forwards to one already accepted there, which a forwarding rule does. It can't add a forwarding address. |
 | `drive.file` | Create and update the rule log Sheet and the filter backups, limited to files Sifter itself creates. |
+| `gmail.settings.sharing` (optional) | Add a forwarding address when you say yes to a rule that forwards to a new one, so Gmail emails it a link to confirm. Without it, you add the address in Gmail's settings yourself. |
+
+> **Weigh `gmail.settings.sharing` first.** Google has no narrower scope for adding a forwarding address. This one also allows forwarding a whole mailbox and giving someone else access to it. Sifter asks for it in a separate token and uses it only to add an address you approved, but the permission itself is wider. Everything else works without it.
 
 > **What domain-wide delegation covers.** Authorizing the client ID lets Sifter's runtime account act on **every mailbox in that domain**, not only the accounts listed in step 5. Sifter's code only touches the configured accounts, but the permission itself is domain-wide. That is fine for a domain where you are the only user. For a domain with other people's mailboxes, weigh it first: the alternative is per-user sign-in (OAuth consent with refresh tokens kept in Secret Manager), which limits access to the mailboxes that signed in.
 

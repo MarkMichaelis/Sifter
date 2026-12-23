@@ -91,6 +91,10 @@ export interface Change {
   channel: CallerContext["channel"];
   createdAt: number;
   expiresAt: number;
+  /** For a rule that forwards to an address Gmail hasn't accepted, when it was planned: not on the mailbox's list, or not confirmed yet. */
+  forwarding?: "missing" | "unconfirmed";
+  /** When the owner said yes to a rule whose forwarding address still has to confirm; the change stays pending until it has. */
+  waitingSince?: number;
   /** What applying did, once the change is applied. */
   result?: ApplyResult;
   /** Kept while the change is being applied, and after a rollback that couldn't delete everything. */
@@ -128,6 +132,18 @@ export class PlanError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "PlanError";
+  }
+}
+
+/** The owner's yes was taken, but the forwarding address still has to confirm; the change stays pending and waits (decision 82). */
+export class ForwardingWaitError extends Error {
+  constructor(
+    readonly address: string,
+    /** Gmail emailed the address its link just now, rather than earlier. */
+    readonly emailed: boolean,
+  ) {
+    super(`${address} hasn't confirmed yet that it accepts forwarded mail.`);
+    this.name = "ForwardingWaitError";
   }
 }
 

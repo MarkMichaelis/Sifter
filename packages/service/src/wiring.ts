@@ -6,7 +6,7 @@ import { cleanUpArchivedThread } from "./cleanup.js";
 import { createCommandHandler } from "./commandIntake.js";
 import { ownerFor, type SifterConfig } from "./config.js";
 import { DAILY_JOB_BUDGET_MS, runDailyJob } from "./dailyJob.js";
-import { respondToCommand } from "./emailAdapter.js";
+import { finishWaiting, respondToCommand } from "./emailAdapter.js";
 import { FirestoreAccountSettingsStore, FirestoreChangeStore, FirestoreImportPlanStore, FirestoreProcessingStateStore } from "./firestoreStore.js";
 import { offerFirstImport, type ImportOffers } from "./firstRun.js";
 import { createMessageHandler } from "./messageHandler.js";
@@ -30,6 +30,13 @@ export const DELEGATED_SCOPES = [
   "https://www.googleapis.com/auth/gmail.settings.basic",
   "https://www.googleapis.com/auth/drive.file",
 ] as const;
+
+/**
+ * The scope for adding a forwarding address (decision 82), asked for in a
+ * token of its own: Google refuses a whole token request when one scope in it
+ * isn't authorized, and an admin may leave this one out.
+ */
+export const SHARING_SCOPE = "https://www.googleapis.com/auth/gmail.settings.sharing";
 
 /** What the service is built from; tests pass fakes. */
 export interface WiringDependencies {
@@ -162,6 +169,20 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
       } catch (error) {
         fail(error);
       }
+      // Then rules that wait for a forwarding address to confirm, in the account's queue as a "yes" would be.
+      for (const { account } of accounts) {
+        try {
+          if (!(await deps.changes.listWaiting(account)).length) continue;
+          if (now() >= deadline) throw new RetryLaterError("The daily job used its time budget; waiting rules are checked on a retry.");
+          await deps.prepareAccount?.(account);
+          await processor.exclusive(account, () =>
+            finishWaiting({ mail: mailFor(account), ai: deps.ai, app: appFor(account), owner: owner(account), ...notifyFor(account) }, ctxFor(account)),
+          );
+        } catch (error) {
+          log(error instanceof RetryLaterError ? "WARNING" : "ERROR", "Couldn't check the rules waiting for a forwarding address.", { account, error: error instanceof Error ? error.message : String(error) });
+          fail(error);
+        }
+      }
       // The first import comes after the watches and the catch-up, within the job's time. It runs in the account's
       // queue, as a command does, since importing must not race a command that is making a filter.
       const offers = deps.offers;
@@ -232,6 +253,7 @@ export function createRuleSheets(
 export function productionDependencies(config: SifterConfig, options: { fetch?: typeof fetch } = {}): WiringDependencies {
   const fetchFn = options.fetch ?? fetch;
   const tokens = new DelegatedTokenSource({ scopes: DELEGATED_SCOPES, fetch: fetchFn });
+  const sharingTokens = new DelegatedTokenSource({ scopes: [SHARING_SCOPE], fetch: fetchFn });
   const runtime = new RuntimeTokenSource({ fetch: fetchFn });
   const firestore = {
     projectId: config.projectId,
@@ -244,7 +266,7 @@ export function productionDependencies(config: SifterConfig, options: { fetch?: 
     createRuleSpreadsheet({ tokens, fetch: fetchFn, account, title: RULE_SHEET_TITLE }),
   );
   return {
-    mailFor: (account) => new GmailProvider({ account, tokens, fetch: fetchFn }),
+    mailFor: (account) => new GmailProvider({ account, tokens, sharingTokens, fetch: fetchFn }),
     ai: createVertexAiClient({
       provider: config.ai.provider,
       model: config.ai.model,

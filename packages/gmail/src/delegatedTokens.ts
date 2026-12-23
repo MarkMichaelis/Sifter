@@ -25,6 +25,18 @@ interface CachedToken {
 }
 
 /**
+ * Google refused to act for the mailbox with these scopes: the Workspace
+ * admin hasn't authorized them (all of them, since one missing scope refuses
+ * the whole request). Lasting, unlike a failure to reach Google.
+ */
+export class DelegationRefusedError extends Error {
+  constructor(readonly status: number, detail: string) {
+    super(`Domain-wide delegation for a mailbox was refused (${status}): ${detail}`);
+    this.name = "DelegationRefusedError";
+  }
+}
+
+/**
  * Domain-wide delegation without a key file. The runtime service account
  * (whose own token comes from the Cloud Run metadata server) asks IAM
  * Credentials to sign a JWT naming the mailbox as subject, then exchanges
@@ -107,8 +119,9 @@ export class DelegatedTokenSource implements TokenSource {
     if (!exchanged.ok) {
       // The body names the OAuth error (for example unauthorized_client when the
       // admin hasn't authorized the scopes); it never contains the assertion.
-      const detail = await exchanged.text().catch(() => "");
-      throw new Error(`Domain-wide delegation for a mailbox was refused (${exchanged.status}): ${detail.slice(0, 200)}`);
+      const detail = (await exchanged.text().catch(() => "")).slice(0, 200);
+      if (/unauthorized_client|access_denied/.test(detail)) throw new DelegationRefusedError(exchanged.status, detail);
+      throw new Error(`Domain-wide delegation for a mailbox was refused (${exchanged.status}): ${detail}`);
     }
     return this.toCached((await exchanged.json()) as TokenResponse);
   }
