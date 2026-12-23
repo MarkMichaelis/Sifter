@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { APPLY_LEASE_MS, applyChange, checkGroupFits, enforce, groupMembers, mergeMembers, sameActions, type ApplyDependencies } from "./apply.js";
+import { checkForwardingAccepted } from "./forwarding.js";
 import { removalEntry, removeRule } from "./remove.js";
 import { restoreMember, stillAsRemoved } from "./members.js";
 import { ChangeBusyError, ChangeNotAppliedError, PlanError, type CallerContext, type Change, type PlannedFilter } from "./types.js";
@@ -22,6 +23,8 @@ export async function undoChange(deps: ApplyDependencies, ctx: CallerContext, ch
   if (stored.status === "pending") throw new ChangeNotAppliedError(changeId, "was never applied");
   if (stored.status !== "applied" && (stored.progress?.leaseUntil ?? 0) > deps.now()) throw new ChangeBusyError(changeId);
   if (stored.status === "applying") stored = await applyChange(deps, ctx, changeId, stored.version);
+  // Bringing back a rule that forwards needs its address still accepted; checked before taking the change, for the same reason as below.
+  if (stored.kind === "delete" && stored.status === "applied") await checkForwardingAccepted(deps.mail, stored.rule.actions);
   if (stored.kind === "delete" && stored.status === "applied" && stored.rule.group) {
     // Checked before taking the change, so a refusal leaves it applied rather than stuck undoing.
     const group = await deps.rules.getGroup(ctx.account, stored.rule.group);

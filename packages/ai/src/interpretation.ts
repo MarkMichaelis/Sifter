@@ -32,7 +32,8 @@ const Target = z.string().trim().min(1).max(200);
 /**
  * The AI's reading of a command. Every shape is strict, so the AI can't add
  * fields an intent doesn't use, and rules go through core's schemas, which
- * have no forwarding or permanent deletion.
+ * have no permanent deletion; forwarding is checked again by the application
+ * API against the person's own words.
  */
 export const Interpretation = z.discriminatedUnion("intent", [
   z.object({ intent: z.literal("create"), rule: ProposedRule }).strict(),
@@ -138,7 +139,7 @@ export const INTERPRETATION_JSON_SCHEMA = {
           additionalProperties: false,
           // Claude's structured output allows at most 24 optional properties in
           // a schema, so the yes/no actions are required (false when unused).
-          required: ["skipInbox", "markRead", "star", "neverSpam", "markNotImportant", "trash", "notify", "notifyLink"],
+          required: ["skipInbox", "markRead", "star", "neverSpam", "markNotImportant", "trash", "notify", "notifyLink", "forwardTo"],
           properties: {
             addLabels: tokenList,
             skipInbox: { type: "boolean" },
@@ -149,6 +150,7 @@ export const INTERPRETATION_JSON_SCHEMA = {
             trash: { type: "boolean" },
             notify: { type: "boolean", description: "Send the person a Pushover notification for each matching new message." },
             notifyLink: { type: "string", description: 'With notify: the words on a link in the email to put in the notification, such as "Check activity"; "" for none.' },
+            forwardTo: { type: "string", description: 'The one address to forward to, exactly as the person wrote it in their command; "" for none.' },
           },
         },
       },

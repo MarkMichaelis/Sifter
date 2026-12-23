@@ -114,9 +114,17 @@ const RESERVED_LABELS = new Set([
   "inbox", "spam", "trash", "unread", "starred", "important", "sent", "draft", "chat",
 ]);
 
+/** One plain address to forward to: no display name, list, quotes or brackets; kept in lower case. */
+const ForwardAddress = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .max(254)
+  .regex(/^[a-z0-9_%+'.-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/, "Forwarding needs one plain email address.");
+
 /**
- * What a rule does. The schema is strict, so forwarding, permanent deletion
- * or any other action not listed here can never be expressed.
+ * What a rule does. The schema is strict, so permanent deletion or any other
+ * action not listed here can never be expressed.
  */
 export const Actions = z
   .object({
@@ -143,6 +151,12 @@ export const Actions = z
      * "Check activity"; pushed only from a DKIM-verified sender, to its own domain (decision 69).
      */
     notifyLink: z.string().trim().min(1).max(80).optional(),
+    /**
+     * Forward each new matching message to this one address, by the Gmail filter itself (decision 81).
+     * The schema only shapes it: the application API also requires the owner's own words to hold the
+     * address and Gmail to list it as an accepted forwarding address.
+     */
+    forwardTo: ForwardAddress.optional(),
   })
   .strict()
   .refine((a) => Object.values(a).some((v) => v !== undefined && v !== false), {
@@ -152,6 +166,13 @@ export const Actions = z
     message: "Moving to Trash can't be combined with starring, never-spam or not-important.",
   });
 export type Actions = z.infer<typeof Actions>;
+
+/**
+ * A group's actions: any but forwarding. Senders join a group without its
+ * actions being named again, so a forwarding group would send on mail from
+ * senders nobody approved for that (decision 81).
+ */
+export const GroupActions = Actions.refine((a) => a.forwardTo === undefined, { message: "A group can't forward mail." });
 
 /** How a rule is enforced: by a Gmail filter, or by Sifter itself when Gmail can't express it. */
 export const Enforcement = z.enum(["gmail", "sifter"]);
@@ -190,7 +211,7 @@ export function groupMembersLength(members: readonly GroupMember[]): number {
 export const Group = z
   .object({
     name: z.string().min(1),
-    actions: Actions,
+    actions: GroupActions,
     members: z.array(GroupMember),
   })
   .strict();

@@ -5,8 +5,8 @@ import type { Actions, Criteria, ExistingFilter } from "@sifter/core";
  * provider acts on one mailbox. Criteria and actions are `core`'s
  * provider-neutral types and labels are named, never provider IDs; each
  * implementation compiles them itself, so a rule can't reach a mail service
- * without passing through `core`'s schema (which has no forwarding and no
- * permanent deletion).
+ * without passing through `core`'s schema (which has no permanent deletion,
+ * and forwarding only to one plain address).
  */
 export interface SearchOptions {
   max?: number;
@@ -51,7 +51,10 @@ export interface MailProvider {
    */
   search(criteria: Criteria, options?: SearchOptions): Promise<{ ids: string[]; estimatedTotal: number }>;
 
-  /** Applies a rule's actions to existing messages (labels by name, created when missing). */
+  /**
+   * Applies a rule's actions to existing messages (labels by name, created
+   * when missing). Never forwards them: only a filter forwards, new mail only.
+   */
   applyActions(ids: readonly string[], actions: Actions): Promise<void>;
 
   /** Moves messages to Trash; never deletes permanently. A message already gone counts as trashed. */
@@ -73,6 +76,13 @@ export interface MailProvider {
   /** Every filter in the mailbox, as Gmail holds it, forwarding included (for backup and import only). */
   listFilters(): Promise<ExistingFilter[]>;
 
+  /**
+   * The mailbox's forwarding addresses, in lower case, and whether each is
+   * accepted, so a filter may forward to it. Read only: the owner adds them
+   * in the mail service's own settings, never Sifter.
+   */
+  listForwardingAddresses(): Promise<ForwardingAddress[]>;
+
   /** Deletes a filter; deleting one that no longer exists succeeds. */
   deleteFilter(id: string): Promise<void>;
 
@@ -85,6 +95,11 @@ export interface MailProvider {
 
   /** Starts or renews push notifications for messages with any of the named labels, which must exist. */
   watch(labelNames: readonly string[], topicName: string): Promise<{ historyId: string; expiration: number }>;
+}
+
+export interface ForwardingAddress {
+  address: string;
+  accepted: boolean;
 }
 
 export interface MessageHeader {

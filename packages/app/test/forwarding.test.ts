@@ -1,0 +1,111 @@
+import { describe, expect, it } from "vitest";
+import { FakeMailProvider } from "@sifter/gmail";
+import { createApp, holdsAddress, InMemoryChangeStore, InMemoryRuleStore, PlanError, type CallerContext } from "../src/index.js";
+
+const ctx: CallerContext = { account: "user@example.com", ownerAddresses: ["user@example.com", "family@example.com"], channel: "email" };
+const BOOKS = "books@else.example";
+const SAID = [`Forward Acme's mail to ${BOOKS}`];
+const rule = { name: "Acme to books", criteria: { from: ["billing@acme.example"] }, actions: { forwardTo: BOOKS } };
+
+function setup() {
+  const mail = new FakeMailProvider("user@example.com");
+  mail.forwardingAddresses.push({ address: BOOKS, accepted: true }, { address: "new@else.example", accepted: false }, { address: "user@example.com", accepted: true });
+  const app = createApp({ mail, changes: new InMemoryChangeStore(), rules: new InMemoryRuleStore(), notifier: { notify: async () => true }, now: () => Date.UTC(2026, 11, 23) });
+  const plan = (input: object, ownWords: string[] | undefined = SAID, changeId = "c1") => app.planRule(ctx, input, { changeId, processInbox: true, ...(ownWords ? { ownWords } : {}) });
+  return { mail, app, plan };
+}
+
+describe("a rule that forwards", () => {
+  it("forwards by one Gmail filter, new mail only, and undo stops it", async () => {
+    const t = setup();
+    const old = t.mail.addMessage({ headers: { From: "billing@acme.example" } });
+    const change = await t.plan({ ...rule, actions: { ...rule.actions, addLabels: ["Bills", "Acme"], skipInbox: true } });
+    // Two labels need two filters; only one forwards, so nothing is sent twice.
+    expect(change.filters.map((f) => f.actions.forwardTo)).toEqual([BOOKS, undefined]);
+    const applied = await t.app.apply(ctx, "c1", 1);
+    expect(applied.result?.processed).toBe(1);
+    expect((await t.mail.getMessage(old)).labelIds).not.toContain("INBOX");
+    expect(t.mail.sent).toEqual([]);
+    expect((await t.mail.listFilters()).filter((f) => f.forward)).toHaveLength(1);
+    await t.app.undo(ctx, "c1");
+    expect(await t.mail.listFilters()).toEqual([]);
+  });
+
+  it("touches no existing mail when forwarding is all it does", async () => {
+    const t = setup();
+    const old = t.mail.addMessage({ headers: { From: "billing@acme.example" } });
+    await t.plan(rule);
+    expect((await t.app.apply(ctx, "c1", 1)).result?.processed).toBe(0);
+    expect((await t.mail.getMessage(old)).labelIds).toEqual(["INBOX", "UNREAD"]);
+  });
+
+  it("needs the address in the owner's own words", async () => {
+    const t = setup();
+    for (const words of [[], ["Forward Acme's mail to my accountant"], [`Forward to my${BOOKS}`], [`Forward to ${BOOKS}.evil.example`]]) {
+      await expect(t.plan(rule, words)).rejects.toThrow(/only to an address you write/);
+    }
+    await expect(t.app.planRule(ctx, rule, { changeId: "c1", processInbox: true })).rejects.toThrow(PlanError);
+  });
+
+  it("needs an address Gmail lists as accepted, that isn't this mailbox", async () => {
+    const t = setup();
+    const to = (address: string) => t.plan({ ...rule, actions: { forwardTo: address } }, [`Forward it to ${address}`]);
+    await expect(to("other@else.example")).rejects.toThrow(/Add other@else\.example in Gmail first/);
+    await expect(to("new@else.example")).rejects.toThrow(/still waiting/);
+    await expect(to("user+x@example.com")).rejects.toThrow(/own address/);
+  });
+
+  it("refuses to forward nearly everything, to join a group, or to be a rule Sifter enforces", async () => {
+    const t = setup();
+    for (const criteria of [{ to: ["user@example.com"] }, { deliveredTo: ["shop@else.example", "User@example.com"] }, { to: ["@example.com"] }, { hasAttachment: true }, { largerThanBytes: 1 }, { category: "primary" }]) {
+      await expect(t.plan({ ...rule, criteria }), JSON.stringify(criteria)).rejects.toThrow(/nearly all your mail/);
+    }
+    await expect(t.plan({ ...rule, group: "Books" })).rejects.toThrow(/can't join a group/);
+    await expect(t.plan({ ...rule, actions: { forwardTo: BOOKS, notify: true } })).rejects.toThrow(/two commands/);
+    expect((await t.plan({ ...rule, criteria: { to: ["user+shop@example.com"] } })).status).toBe("pending");
+  });
+
+  it("keeps the approved address through a revision, but takes no new one from the AI", async () => {
+    const t = setup();
+    t.mail.forwardingAddresses.push({ address: "x@evil.example", accepted: true });
+    await t.plan(rule);
+    const revised = await t.app.revise(ctx, "c1", { ...rule, actions: { forwardTo: BOOKS, markRead: true } }, { ownWords: ["also mark them read"] });
+    expect(revised.version).toBe(2);
+    await expect(t.app.revise(ctx, "c1", { ...rule, actions: { forwardTo: "x@evil.example" } }, { ownWords: ["also mark them read"] })).rejects.toThrow(/only to an address you write/);
+  });
+
+  it("applies, or brings back a deleted rule, only while Gmail still accepts the address", async () => {
+    const t = setup();
+    await t.plan(rule);
+    const accepted = t.mail.forwardingAddresses.splice(0);
+    await expect(t.app.apply(ctx, "c1", 1)).rejects.toThrow(/in Gmail first/);
+    expect((await t.app.getChange(ctx, "c1"))?.status).toBe("pending");
+    t.mail.forwardingAddresses.push(...accepted);
+    await t.app.apply(ctx, "c1", 1);
+
+    await t.app.planDelete(ctx, "c1", { changeId: "d1" });
+    await t.app.apply(ctx, "d1", 1);
+    expect(t.mail.filters.size).toBe(0);
+    t.mail.forwardingAddresses.length = 0;
+    await expect(t.app.undo(ctx, "d1")).rejects.toThrow(/in Gmail first/);
+    expect((await t.app.getChange(ctx, "d1"))?.status).toBe("applied");
+    t.mail.forwardingAddresses.push(...accepted);
+    await t.app.undo(ctx, "d1");
+    expect((await t.mail.listFilters()).map((f) => f.forward)).toEqual([BOOKS]);
+  });
+
+  it("is not imported again as someone else's forwarding filter", async () => {
+    const t = setup();
+    await t.plan(rule);
+    await t.app.apply(ctx, "c1", 1);
+    expect(await t.app.importFilters(ctx)).toEqual({ imported: [], alreadyManaged: 1, unmanaged: [] });
+  });
+});
+
+describe("holdsAddress", () => {
+  it("finds the whole address only, in any case and ordinary punctuation", () => {
+    for (const text of [BOOKS, "Books@Else.Example.", `to <mailto:${BOOKS}>, please`, `"${BOOKS}"`, `'${BOOKS}'`, `(${BOOKS})`]) expect(holdsAddress(text, BOOKS), text).toBe(true);
+    for (const text of ["", `x.${BOOKS}`, `x+${BOOKS}`, `o'${BOOKS}`, `é${BOOKS}`, `${BOOKS}.uk`, `${BOOKS}-x`, "booksXelse.example"]) expect(holdsAddress(text, BOOKS), text).toBe(false);
+    expect(holdsAddress("books@elseXexample", BOOKS)).toBe(false);
+  });
+});

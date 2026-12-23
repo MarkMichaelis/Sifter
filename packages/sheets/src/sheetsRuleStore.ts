@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Actions, Criteria, Enforcement, GroupMember } from "@sifter/core";
+import { Actions, GroupActions, Criteria, Enforcement, GroupMember } from "@sifter/core";
 import type { LogEntry, RuleStore, StoredGroup, StoredRule, UnmanagedFilter } from "@sifter/app";
 import type { TokenSource } from "@sifter/gmail";
 
@@ -289,7 +289,7 @@ function ruleFromRow(r: string[]): StoredRule {
 const StoredGroupRow = z
   .object({
     name: z.string().min(1),
-    actions: Actions,
+    actions: GroupActions,
     members: z.array(GroupMember),
     filterIds: z.array(z.string()),
     adoptedFilterIds: z.array(z.string()),

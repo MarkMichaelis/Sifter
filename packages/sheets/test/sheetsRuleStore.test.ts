@@ -138,13 +138,17 @@ describe("SheetsRuleStore", () => {
     expect((await store.getRule(ACCOUNT, "cmd-1"))?.name).toBe("=HYPERLINK(\"x\")");
   });
 
-  it("refuses a hand-edited row that the rule schema doesn't allow, such as forwarding", async () => {
+  it("refuses a hand-edited row that the rule schema doesn't allow, such as a malformed forwarding address or a group that forwards", async () => {
     const { sheets, id, store } = await sheetsStore();
     await store.putRule(ACCOUNT, rule);
     const row = sheets.tab(id, "Rules")[1]!;
     const actionsColumn = SHEET_TABS.Rules.indexOf("Actions");
-    row[actionsColumn] = JSON.stringify({ forwardTo: "someone@elsewhere.example" });
+    row[actionsColumn] = JSON.stringify({ forwardTo: "a@elsewhere.example, b@elsewhere.example" });
     await expect(store.getRule(ACCOUNT, "cmd-1")).rejects.toThrow(/Rules row 2/);
+    // A forwarding group would forward every sender added to it later.
+    await store.putGroup(ACCOUNT, { name: "News", actions: { skipInbox: true }, members: [], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] });
+    sheets.tab(id, "Groups")[1]![SHEET_TABS.Groups.indexOf("Actions")] = JSON.stringify({ forwardTo: "someone@elsewhere.example" });
+    await expect(store.getGroup(ACCOUNT, "News")).rejects.toThrow(/Groups row 2/);
   });
 
   it("tolerates hand edits that keep the meaning: a cleared log row, spaces between filter IDs", async () => {

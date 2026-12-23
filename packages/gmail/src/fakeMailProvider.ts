@@ -2,6 +2,7 @@ import { Actions, Criteria, firstHeader, headersFromList, parseAddress, parseLis
 import { assertFilterLabels, buildMime, GmailApiError, htmlToText, linksIn } from "./gmailProvider.js";
 import {
   HistoryExpiredError,
+  type ForwardingAddress,
   type MailboxChanges,
   type MailMessage,
   type MailProvider,
@@ -24,6 +25,8 @@ export class FakeMailProvider implements MailProvider {
   readonly filters = new Map<string, { criteria: Criteria; actions: Actions }>();
   /** Filters made outside Sifter, in Gmail's own form (forwarding included), as listFilters returns them. */
   readonly existingFilters = new Map<string, ExistingFilter>();
+  /** The mailbox's forwarding addresses, as the owner set them in Gmail. */
+  readonly forwardingAddresses: ForwardingAddress[] = [];
   readonly sent: OutgoingMessage[] = [];
   private readonly messages = new Map<string, StoredMessage>();
   private readonly labelIds = new Map<string, string>();
@@ -184,6 +187,11 @@ export class FakeMailProvider implements MailProvider {
   async createFilter(criteria: Criteria, actions: Actions): Promise<{ id: string; existed: boolean }> {
     const filter = { criteria: Criteria.parse(criteria), actions: Actions.parse(actions) };
     assertFilterLabels(filter.actions);
+    // Like Gmail, a filter forwards only to an accepted forwarding address.
+    const { forwardTo } = filter.actions;
+    if (forwardTo && !this.forwardingAddresses.some((f) => f.accepted && f.address === forwardTo)) {
+      throw new GmailApiError(400, "filters.create", "Unrecognized forwarding address");
+    }
     // Like Gmail, a filter's labels exist once it does.
     for (const name of filter.actions.addLabels ?? []) this.labelId(name);
     // Like Gmail, an identical filter isn't created twice.
@@ -193,6 +201,10 @@ export class FakeMailProvider implements MailProvider {
     const id = `filter-${this.nextId++}`;
     this.filters.set(id, filter);
     return { id, existed: false };
+  }
+
+  async listForwardingAddresses(): Promise<ForwardingAddress[]> {
+    return this.forwardingAddresses.map((f) => ({ ...f }));
   }
 
   async deleteFilter(id: string): Promise<void> {
@@ -212,7 +224,7 @@ export class FakeMailProvider implements MailProvider {
       const action = toGmailFilterAction(f.actions, (name) => name);
       // The fake's user labels have their name as ID.
       const label = (l: string) => (["INBOX", "UNREAD", "STARRED", "IMPORTANT", "TRASH", "SPAM"].includes(l) ? { id: l } : { id: l, name: l });
-      return { id, criteria: toGmailFilterCriteria(f.criteria), addLabels: (action.addLabelIds ?? []).map(label), removeLabels: (action.removeLabelIds ?? []).map(label) };
+      return { id, criteria: toGmailFilterCriteria(f.criteria), addLabels: (action.addLabelIds ?? []).map(label), removeLabels: (action.removeLabelIds ?? []).map(label), ...(action.forward ? { forward: action.forward } : {}) };
     });
     return [...made, ...this.existingFilters.values()].sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
   }
