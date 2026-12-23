@@ -84,10 +84,13 @@ export type MessageHandler = (account: string, messageId: string, signal: AbortS
 
 /**
  * Handles a thread that had a message taken out of the inbox (decision 80).
- * Runs on every notification that lists the thread, with no claim, so it must
- * be safe to run any number of times; throw to have the notification retried.
+ * Runs with no claim, so it must be safe to run any number of times. Best
+ * effort: a failure is logged and the thread is not tried again.
  */
-export type ArchiveHandler = (account: string, threadId: string, signal: AbortSignal) => Promise<void>;
+export type ArchiveHandler = (account: string, threadId: string) => Promise<void>;
+
+/** At most this many archived threads are checked per notification; one costs a thread read. */
+export const MAX_ARCHIVED_THREADS_PER_RUN = 50;
 
 export interface NotificationProcessorOptions {
   /** How long a claim lasts. Default DEFAULT_LEASE_MS. */
@@ -211,21 +214,35 @@ export class NotificationProcessor {
     // first one that can't finish, so a later command (a "yes" after a
     // revision) never overtakes an earlier one.
     const { handled, skipped } = await this.handleInOrder(account, changes.messageIds, deadline);
-    // Then archived threads, after the commands in them were handled. Not claimed: the handler is safe to repeat,
-    // and a failure keeps the cursor here, so the retry runs it again (the messages above are then skipped as done).
-    if (this.onArchived) {
-      for (const threadId of new Set(changes.archivedThreadIds ?? [])) {
-        const left = deadline - this.now();
-        if (left <= 0) throw new RetryLaterError("This run used its time budget; the rest waits for a retry.");
-        await this.onArchived(account, threadId, AbortSignal.timeout(left));
-      }
-    }
+    // Then archived threads, after the commands in them were handled. Best effort, so it never holds the cursor
+    // or later commands: a failure is logged, and threads past the cap or the time budget are skipped (decision 80).
+    if (this.onArchived) await this.cleanUpArchived(account, [...new Set(changes.archivedThreadIds ?? [])], deadline);
     // Every listed message is done, so the cursor can move up to what the listing covered.
     await this.store.advanceCursor(account, changes.historyId);
     if (BigInt(changes.historyId) < BigInt(notifiedHistoryId)) {
       throw new RetryLaterError("Mailbox history doesn't reach the notification's history ID yet.");
     }
     return { status: "processed", handled, skipped };
+  }
+
+  private async cleanUpArchived(account: string, threadIds: readonly string[], deadline: number): Promise<void> {
+    let done = 0;
+    for (const threadId of threadIds) {
+      if (done >= MAX_ARCHIVED_THREADS_PER_RUN || deadline - this.now() <= 0) {
+        log("WARNING", "Skipped the clean-up of some archived conversations.", { account, skipped: threadIds.length - done });
+        return;
+      }
+      done++;
+      try {
+        await this.onArchived!(account, threadId);
+      } catch (error) {
+        log("WARNING", "Couldn't clean up an archived conversation; it was left as it is.", {
+          account,
+          threadId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
   }
 
   /** Claims, handles and completes each message in order, stopping at the first that can't finish. */

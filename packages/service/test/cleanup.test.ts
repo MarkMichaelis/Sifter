@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FakeMailProvider } from "@sifter/gmail";
+import { FakeMailProvider, GmailApiError } from "@sifter/gmail";
 import { cleanUpArchivedThread, COMMAND_LABEL, commandFilter, ensureCommandFilter } from "../src/cleanup.js";
 
 describe("the command filter", () => {
@@ -100,8 +100,15 @@ describe("clean-up when you archive a conversation (decision 80)", () => {
     expect(trashed).toEqual([]);
   });
 
-  it("does nothing for a conversation that no longer exists", async () => {
+  it("does nothing for a conversation Gmail no longer has, and passes on any other failure", async () => {
     const mail = new FakeMailProvider("user@example.com");
+    mail.getThread = async () => {
+      throw new GmailApiError(404, "threads.get", "not found");
+    };
     await expect(cleanUpArchivedThread(mail, owner, "gone")).resolves.toBeUndefined();
+    mail.getThread = async () => {
+      throw new GmailApiError(500, "threads.get", "backend error");
+    };
+    await expect(cleanUpArchivedThread(mail, owner, "t1")).rejects.toBeInstanceOf(GmailApiError);
   });
 });
