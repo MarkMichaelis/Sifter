@@ -4,7 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
-  workflow_dispatch:   # scripts/merge-rules-update.sh starts it on the rules update
+  # A push that a workflow makes starts no CI, so the rules sync starts it here.
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -50,3 +51,19 @@ jobs:
             sleep 1
           done
           docker logs sifter; exit 1
+
+  # The one result to look at: it always reports, and it passes only when every
+  # other job passed. List each new job in `needs`.
+  ci-green:
+    needs: [test, image]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Pass only when every other job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          for result in $RESULTS; do [ "$result" = success ] || exit 1; done
