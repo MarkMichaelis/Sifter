@@ -207,18 +207,24 @@ describe("the criteria suggested for a message", () => {
 
   const automated: SenderIdentity = { ...base, address: "noreply@real.example", domain: "real.example" };
 
-  it.each(["real.example", "mail.real.example", "example"])("widens an automated sender to its domain when %s signed it", (d) => {
-    expect(suggestMatch({ ...automated, signingDomains: ["other.example", d] })).toEqual({
-      criteria: { from: ["@real.example"] },
+  it.each([
+    ["real.example", "real.example"],
+    ["mail.real.example", "real.example"],
+  ])("widens an automated sender at %s to its domain when %s signed it", (domain, signer) => {
+    const address = `noreply@${domain}`;
+    expect(suggestMatch({ ...automated, address, domain, signingDomains: ["other.example", signer] })).toEqual({
+      criteria: { from: [`@${domain}`] },
       enforcement: "gmail",
       basis: "sender-domain",
-      explanation: "noreply@real.example is an automated address, so this matches everything from real.example.",
+      explanation: `${address} is an automated address, so this matches everything from ${domain}.`,
     });
   });
 
   it.each([
     ["nobody signed it", automated],
     ["only another organization signed it", { ...automated, signingDomains: ["other.example"] }],
+    ["only a subdomain signed it", { ...automated, signingDomains: ["mail.real.example"] }],
+    ["a signer without a dot signed it", { ...automated, signingDomains: ["example"] }],
     ["the signer's name only ends the same way", { ...automated, signingDomains: ["unreal.example", "l.example"] }],
     ["a person sent it", { ...automated, address: "ann@real.example", signingDomains: ["real.example"] }],
     ["many senders share the domain", { ...automated, address: "noreply@x.substack.com", domain: "x.substack.com", signingDomains: ["substack.com"] }],

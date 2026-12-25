@@ -94,7 +94,7 @@ export function suggestMatch(identity: SenderIdentity): MatchSuggestion {
     identity.domain &&
     isAutomatedAddress(identity.address) &&
     !isSharedDomain(identity.domain) &&
-    signedBySameOrganization(identity.domain, identity.signingDomains)
+    signatureCovers(identity.domain, identity.signingDomains)
   ) {
     return {
       criteria: { from: [`@${identity.domain}`] },
@@ -116,9 +116,9 @@ export function suggestMatch(identity: SenderIdentity): MatchSuggestion {
   throw new Error("The sender could not be identified from the message headers.");
 }
 
-/** True when one of the DKIM-passing domains is the sender's domain or a parent or child of it. */
-function signedBySameOrganization(domain: string, signingDomains: readonly string[]): boolean {
-  return signingDomains.some((d) => d === domain || domain.endsWith(`.${d}`) || d.endsWith(`.${domain}`));
+/** True when one of the DKIM-passing domains is the domain itself or a parent of it; a subdomain's signature never covers its parent, and a domain without a dot covers nothing. */
+export function signatureCovers(domain: string, signingDomains: readonly string[]): boolean {
+  return signingDomains.some((d) => d.includes(".") && (domain === d || domain.endsWith(`.${d}`)));
 }
 
 /** The header each identity source corresponds to. */
