@@ -120,7 +120,7 @@ function splitAddressList(value: string): string[] {
   let comment = 0;
   for (let i = 0; i < value.length; i++) {
     const ch = value[i] ?? "";
-    if (ch === "\\" && inQuotes) {
+    if (ch === "\\" && (inQuotes || comment > 0)) {
       current += ch + (value[i + 1] ?? "");
       i++;
       continue;
@@ -162,7 +162,14 @@ function stripComments(value: string): string {
   let result = "";
   let depth = 0;
   let inQuotes = false;
-  for (const ch of value) {
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i] ?? "";
+    // An escaped quote or parenthesis is text, so it opens and closes nothing.
+    if (ch === "\\" && (inQuotes || depth > 0)) {
+      if (depth === 0) result += ch + (value[i + 1] ?? "");
+      i++;
+      continue;
+    }
     if (ch === '"' && depth === 0) inQuotes = !inQuotes;
     if (!inQuotes && ch === "(") depth++;
     if (depth === 0) result += ch;
