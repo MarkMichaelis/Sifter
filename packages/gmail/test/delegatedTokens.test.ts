@@ -1,25 +1,27 @@
 import { describe, expect, it } from "vitest";
-import { DelegatedTokenSource, RuntimeTokenSource } from "../src/index.js";
+import { DelegatedTokenSource, DelegationRefusedError, RuntimeTokenSource } from "../src/index.js";
 
 const SA = "sifter-runtime@project.iam.gserviceaccount.com";
 const METADATA = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default";
 const SCOPES = ["https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.settings.basic"];
 
-function harness(options: { failExchange?: boolean } = {}) {
+/** Answers for Google's steps; one that gives nothing leaves the usual answer. */
+type Steps = Partial<Record<"email" | "sign" | "exchange", () => Response | undefined>>;
+
+function harness(steps: Steps = {}) {
   let now = 1_700_000_000_000;
   const calls: { url: string; init?: RequestInit }[] = [];
   let issued = 0;
   const fetchFn = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = String(input);
     calls.push({ url, init });
-    if (url === `${METADATA}/email`) return new Response(SA);
+    if (url === `${METADATA}/email`) return steps.email?.() ?? new Response(SA);
     if (url === `${METADATA}/token`) return Response.json({ access_token: "runtime-token", expires_in: 3599 });
     if (url === `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${SA}:signJwt`) {
-      return Response.json({ keyId: "k", signedJwt: `signed(${JSON.parse(String(init?.body)).payload})` });
+      return steps.sign?.() ?? Response.json({ keyId: "k", signedJwt: `signed(${JSON.parse(String(init?.body)).payload})` });
     }
     if (url === "https://oauth2.googleapis.com/token") {
-      if (options.failExchange) return Response.json({ error: "unauthorized_client" }, { status: 401 });
-      return Response.json({ access_token: `mailbox-token-${++issued}`, expires_in: 3600 });
+      return steps.exchange?.() ?? Response.json({ access_token: `mailbox-token-${++issued}`, expires_in: 3600 });
     }
     return new Response("not found", { status: 404 });
   };
@@ -92,7 +94,7 @@ describe("DelegatedTokenSource", () => {
   });
 
   it("explains a refused delegation without leaking the assertion", async () => {
-    const { source } = harness({ failExchange: true });
+    const { source } = harness({ exchange: () => Response.json({ error: "unauthorized_client" }, { status: 401 }) });
     const error = (await source.getToken("user@example.com").then(
       () => undefined,
       (e: unknown) => e,
@@ -100,6 +102,46 @@ describe("DelegatedTokenSource", () => {
     expect(error.message).toMatch(/delegation/i);
     expect(error.message).toContain("401");
     expect(error.message).not.toContain("signed(");
+  });
+
+  it("tells a refusal the admin must fix from a failure that may pass", async () => {
+    const refused = await harness({ exchange: () => Response.json({ error: "unauthorized_client" }, { status: 401 }) }).source.getToken("user@example.com").catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(DelegationRefusedError);
+    const passing = await harness({ exchange: () => new Response("backend error", { status: 503 }) }).source.getToken("user@example.com").catch((e: unknown) => e);
+    expect(passing).toBeInstanceOf(Error);
+    expect(passing).not.toBeInstanceOf(DelegationRefusedError);
+    expect((passing as Error).message).toContain("503");
+  });
+
+  it("names the set-up fault when IAM won't sign, whatever the form of its answer", async () => {
+    const denied = harness({ sign: () => Response.json({ error: { message: "Permission 'iam.serviceAccounts.signJwt' denied" } }, { status: 403 }) });
+    await expect(denied.source.getToken("user@example.com")).rejects.toThrow("(403): Permission 'iam.serviceAccounts.signJwt' denied.");
+    const html = harness({ sign: () => new Response("<html>", { status: 502 }) });
+    await expect(html.source.getToken("user@example.com")).rejects.toThrow("(502).");
+    await expect(harness({ sign: () => Response.json({}) }).source.getToken("user@example.com")).rejects.toThrow(/no JWT/);
+  });
+
+  it("refuses an answer with no token rather than sending mail requests with none", async () => {
+    await expect(harness({ exchange: () => Response.json({}) }).source.getToken("user@example.com")).rejects.toThrow(/no access token/);
+  });
+
+  it("asks again after any step failed, rather than remembering the failure", async () => {
+    for (const step of ["email", "sign", "exchange"] as const) {
+      let fail = true;
+      const once = () => (fail ? new Response("", { status: 500 }) : undefined);
+      const { source } = harness({ [step]: once });
+      await expect(source.getToken("user@example.com")).rejects.toThrow(/500/);
+      fail = false;
+      expect(await source.getToken("user@example.com")).toBe("mailbox-token-1");
+    }
+  });
+
+  it("shares one renewal between callers that find the token expired", async () => {
+    const { source, calls, advance } = harness();
+    await source.getToken("user@example.com");
+    advance(3_600_000);
+    expect(await Promise.all([source.getToken("user@example.com"), source.getToken("User@Example.com")])).toEqual(["mailbox-token-2", "mailbox-token-2"]);
+    expect(calls.filter((c) => c.url.endsWith(":signJwt"))).toHaveLength(2);
   });
 });
 
