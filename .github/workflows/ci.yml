@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:   # scripts/merge-rules-update.sh starts it on the rules update
 
 concurrency:
   group: ci-${{ github.ref }}
