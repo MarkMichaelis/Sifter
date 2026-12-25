@@ -121,7 +121,7 @@ export class DelegatedTokenSource implements TokenSource {
       // admin hasn't authorized the scopes); it never contains the assertion.
       const detail = (await exchanged.text().catch(() => "")).slice(0, 200);
       if (/unauthorized_client|access_denied/.test(detail)) throw new DelegationRefusedError(exchanged.status, detail);
-      throw new Error(`Domain-wide delegation for a mailbox was refused (${exchanged.status}): ${detail}`);
+      throw new Error(`Domain-wide delegation for a mailbox failed (${exchanged.status}): ${detail}`);
     }
     return this.toCached((await exchanged.json()) as TokenResponse);
   }
