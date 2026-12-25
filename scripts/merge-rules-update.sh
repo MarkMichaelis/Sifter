@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Merges the pull request that the Sync Global Rules workflow opened, after CI
-# passes on it. GitHub starts no pull_request checks for a pull request that a
-# workflow opened, so this starts CI on the branch and waits for the result.
+# passes on it. On a pull request that a workflow opened, GitHub runs the
+# pull_request checks only after a person approves them, so this starts CI on the
+# branch and waits for the result.
 #
 # Needs GITHUB_REPOSITORY and a GH_TOKEN with contents, pull-requests and
 # actions write access. POLL_SECONDS and MAX_POLLS shorten the wait in tests.
@@ -23,6 +24,16 @@ changed=$(gh api "repos/$repo/pulls/$number/files" --jq '.[].filename')
 if [ "$changed" != "$file" ]; then
   echo "::error::Pull request $number changes more than $file. Review it by hand."
   exit 1
+fi
+
+# A pull request left over from an earlier day can hold rules that were taken
+# back since. The generated file is a header plus the deployed rules.
+raw='Accept: application/vnd.github.raw+json'
+deployed=$(gh api -H "$raw" "repos/IntelliTect-Samples/IntelliSDLC.ai/contents/GLOBAL-INSTRUCTIONS.md?ref=deployed")
+proposed=$(gh api -H "$raw" "repos/$repo/contents/$file?ref=$sha")
+if [ -z "$deployed" ] || [[ "$proposed" != *"$deployed" ]]; then
+  echo "::warning::Pull request $number does not hold the rules deployed now. It stays open."
+  exit 0
 fi
 
 runs="repos/$repo/actions/workflows/ci.yml/runs?event=workflow_dispatch&head_sha=$sha"
