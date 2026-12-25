@@ -6,7 +6,7 @@ const METADATA = "http://metadata.google.internal/computeMetadata/v1/instance/se
 const SCOPES = ["https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.settings.basic"];
 
 /** Answers for Google's steps; one that gives nothing leaves the usual answer. */
-type Steps = Partial<Record<"email" | "sign" | "exchange", () => Response | undefined>>;
+type Steps = Partial<Record<"email" | "runtime" | "sign" | "exchange", () => Response | undefined>>;
 
 function harness(steps: Steps = {}) {
   let now = 1_700_000_000_000;
@@ -16,7 +16,7 @@ function harness(steps: Steps = {}) {
     const url = String(input);
     calls.push({ url, init });
     if (url === `${METADATA}/email`) return steps.email?.() ?? new Response(SA);
-    if (url === `${METADATA}/token`) return Response.json({ access_token: "runtime-token", expires_in: 3599 });
+    if (url === `${METADATA}/token`) return steps.runtime?.() ?? Response.json({ access_token: "runtime-token", expires_in: 3599 });
     if (url === `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${SA}:signJwt`) {
       return steps.sign?.() ?? Response.json({ keyId: "k", signedJwt: `signed(${JSON.parse(String(init?.body)).payload})` });
     }
@@ -110,7 +110,7 @@ describe("DelegatedTokenSource", () => {
     const passing = await harness({ exchange: () => new Response("backend error", { status: 503 }) }).source.getToken("user@example.com").catch((e: unknown) => e);
     expect(passing).toBeInstanceOf(Error);
     expect(passing).not.toBeInstanceOf(DelegationRefusedError);
-    expect((passing as Error).message).toContain("503");
+    expect((passing as Error).message).toBe("Domain-wide delegation for a mailbox failed (503): backend error");
   });
 
   it("names the set-up fault when IAM won't sign, whatever the form of its answer", async () => {
@@ -126,7 +126,7 @@ describe("DelegatedTokenSource", () => {
   });
 
   it("asks again after any step failed, rather than remembering the failure", async () => {
-    for (const step of ["email", "sign", "exchange"] as const) {
+    for (const step of ["email", "runtime", "sign", "exchange"] as const) {
       let fail = true;
       const once = () => (fail ? new Response("", { status: 500 }) : undefined);
       const { source } = harness({ [step]: once });

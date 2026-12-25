@@ -284,7 +284,7 @@ describe("SheetsRuleStore retries", () => {
     const sheets = new FakeSheets();
     const id = await createRuleSpreadsheet({ account: ACCOUNT, tokens, fetch: sheets.fetch, title: "Sifter rules" });
     let issued = 1;
-    let accepted = "token-2";
+    let expired = (url: string) => url.includes(":append");
     const invalidated: string[] = [];
     const renewing: TokenSource = {
       getToken: async () => `token-${issued}`,
@@ -296,20 +296,36 @@ describe("SheetsRuleStore retries", () => {
     const store = new SheetsRuleStore({
       tokens: renewing,
       fetch: async (input, init) =>
-        new Headers(init?.headers).get("authorization") === `Bearer ${accepted}`
-          ? sheets.fetch(input as string, init)
-          : Response.json({ error: { message: "Invalid Credentials" } }, { status: 401 }),
+        expired(String(input)) && new Headers(init?.headers).get("authorization") !== "Bearer token-2"
+          ? Response.json({ error: { message: "Invalid Credentials" } }, { status: 401 })
+          : sheets.fetch(input as string, init),
       sleep: async () => undefined,
       spreadsheetFor: () => id,
     });
-    // Even an append is sent again: a rejected token means that nothing was written.
+    // The token expires between reading the log and adding to it. Even the append is sent again, as nothing was written.
     await store.logChange(ACCOUNT, entry);
     expect(await store.readLog(ACCOUNT)).toHaveLength(1);
     expect(invalidated).toEqual([ACCOUNT]);
 
-    accepted = "none";
+    issued = 3;
+    expired = () => true;
     await expect(store.readLog(ACCOUNT)).rejects.toThrow(/401.*Invalid Credentials/);
     expect(invalidated).toEqual([ACCOUNT, ACCOUNT]);
+  });
+
+  it("doesn't count the rejected token as one of its four tries", async () => {
+    const answers = [401, 503, 503, 503];
+    const store = new SheetsRuleStore({
+      tokens,
+      fetch: async () => {
+        const status = answers.shift();
+        return status ? new Response("", { status }) : Response.json({ values: [] });
+      },
+      sleep: async () => undefined,
+      spreadsheetFor: () => "sheet-1",
+    });
+    expect(await store.getRule(ACCOUNT, "cmd-1")).toBeUndefined();
+    expect(answers).toEqual([]);
   });
 
   it("waits for Sheets' per-minute quota on a rate limit, honouring Retry-After", async () => {
