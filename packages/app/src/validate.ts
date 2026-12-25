@@ -7,6 +7,7 @@ import {
   isSharedDomain,
   type Criteria,
   type SenderIdentity,
+  signatureCovers,
 } from "@sifter/core";
 import { PlanError, RuleInput, type CallerContext } from "./types.js";
 
@@ -292,7 +293,7 @@ function isAddress(entry: string): boolean {
  */
 function coveredBy(domain: string, evidence: SenderIdentity | undefined): boolean {
   if (!evidence) return false;
-  return evidence.signingDomains.some((d) => d.includes(".") && (domain === d || domain.endsWith(`.${d}`)));
+  return signatureCovers(domain, evidence.signingDomains);
 }
 
 interface Owned {
