@@ -238,6 +238,80 @@ describe("SheetsRuleStore retries", () => {
     expect(await store.readLog(ACCOUNT)).toHaveLength(1);
   });
 
+  it("retries a read or an update that got no answer, but never an append, which may have landed", async () => {
+    const sheets = new FakeSheets();
+    const id = await createRuleSpreadsheet({ account: ACCOUNT, tokens, fetch: sheets.fetch, title: "Sifter rules" });
+    let lost: ((url: string, method: string) => boolean) | undefined;
+    const waits: number[] = [];
+    const flaky: typeof fetch = async (input, init) => {
+      const response = await sheets.fetch(input as string, init);
+      if (lost?.(String(input), init?.method ?? "GET")) {
+        lost = undefined;
+        throw new TypeError("fetch failed");
+      }
+      return response;
+    };
+    const store = new SheetsRuleStore({ tokens, fetch: flaky, sleep: async (ms) => void waits.push(ms), spreadsheetFor: () => id });
+    await store.putRule(ACCOUNT, rule);
+    lost = (_url, method) => method === "GET";
+    expect(await store.getRule(ACCOUNT, "cmd-1")).toEqual(rule);
+    lost = (_url, method) => method === "PUT";
+    await store.putRule(ACCOUNT, { ...rule, name: "Renamed" });
+    expect(await store.listRules(ACCOUNT)).toEqual([{ ...rule, name: "Renamed" }]);
+    expect(waits).toHaveLength(2);
+
+    lost = (url) => url.includes(":append");
+    await expect(store.logChange(ACCOUNT, entry)).rejects.toThrow("fetch failed");
+    expect(await store.readLog(ACCOUNT)).toHaveLength(1);
+  });
+
+  it("gives up after four tries that got no answer", async () => {
+    let calls = 0;
+    const store = new SheetsRuleStore({
+      tokens,
+      fetch: async () => {
+        calls++;
+        throw new TypeError("fetch failed");
+      },
+      sleep: async () => undefined,
+      spreadsheetFor: () => "sheet-1",
+    });
+    await expect(store.getRule(ACCOUNT, "cmd-1")).rejects.toThrow("fetch failed");
+    expect(calls).toBe(4);
+  });
+
+  it("gets a new token once when Sheets rejects the one it has, and reports a second rejection", async () => {
+    const sheets = new FakeSheets();
+    const id = await createRuleSpreadsheet({ account: ACCOUNT, tokens, fetch: sheets.fetch, title: "Sifter rules" });
+    let issued = 1;
+    let accepted = "token-2";
+    const invalidated: string[] = [];
+    const renewing: TokenSource = {
+      getToken: async () => `token-${issued}`,
+      invalidate: (account) => {
+        invalidated.push(account);
+        issued++;
+      },
+    };
+    const store = new SheetsRuleStore({
+      tokens: renewing,
+      fetch: async (input, init) =>
+        new Headers(init?.headers).get("authorization") === `Bearer ${accepted}`
+          ? sheets.fetch(input as string, init)
+          : Response.json({ error: { message: "Invalid Credentials" } }, { status: 401 }),
+      sleep: async () => undefined,
+      spreadsheetFor: () => id,
+    });
+    // Even an append is sent again: a rejected token means that nothing was written.
+    await store.logChange(ACCOUNT, entry);
+    expect(await store.readLog(ACCOUNT)).toHaveLength(1);
+    expect(invalidated).toEqual([ACCOUNT]);
+
+    accepted = "none";
+    await expect(store.readLog(ACCOUNT)).rejects.toThrow(/401.*Invalid Credentials/);
+    expect(invalidated).toEqual([ACCOUNT, ACCOUNT]);
+  });
+
   it("waits for Sheets' per-minute quota on a rate limit, honouring Retry-After", async () => {
     const sheets = new FakeSheets();
     const id = await createRuleSpreadsheet({ account: ACCOUNT, tokens, fetch: sheets.fetch, title: "Sifter rules" });
