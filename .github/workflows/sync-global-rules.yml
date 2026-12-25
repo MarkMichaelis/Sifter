@@ -1,6 +1,8 @@
 # Keeps .claude/rules/intellisdlc-global.md current, so Claude project cloud
 # threads load the IntelliSDLC.ai global rules (issue #85). The reusable
 # workflow lives in IntelliSDLC.ai and follows its `deployed` branch.
+# main refuses a direct push, so the update arrives as a pull request, and the
+# merge job merges it after CI passes (issue #181).
 name: Sync Global Rules
 on:
   schedule:
@@ -9,9 +11,26 @@ on:
   push:                    # first run, as soon as this file lands
     branches: [main]
     paths: [.github/workflows/sync-global-rules.yml]
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
+concurrency:
+  group: sync-global-rules
 jobs:
   sync:
+    permissions:
+      contents: write
+      pull-requests: write
     uses: IntelliTect-Samples/IntelliSDLC.ai/.github/workflows/sync-global-rules.yml@deployed
+
+  merge:
+    needs: sync
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write        # merge
+      pull-requests: write
+      actions: write         # start CI
+    steps:
+      - uses: actions/checkout@v5
+      - run: scripts/merge-rules-update.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
