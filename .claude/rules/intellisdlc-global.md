@@ -407,24 +407,33 @@ overwritten.
   too, even where the tool asks for a few words.
   Some apps, such as a phone app, show only the code in that prompt, and the
   prompt can cover your messages. So if you will run a command that may need the
-  user's approval: also start its code with the description, as comments. Leave
-  them out of a command that runs without asking, because they can stop an allow
-  rule from matching.
-  Put the purpose in the first line, and keep the lines short, because a phone
-  shows only the top. Check that the comments match the code, because the user
-  approves what they say. Give each comment its own line above the code, outside
-  any quoted or encoded part, and use no quote marks in it, so that it cannot
-  change what runs. Use the comment mark of the shell that runs the text: `#` in
-  PowerShell and bash, `REM` in cmd. If the call cannot carry comments: send the
-  whole description in a message just before it. Example:
+  user's approval: also start its code with the whole description, as comments.
+  The user decides from this text alone, so a short label is not enough. Leave
+  the comments out of a command that runs without asking, because they can stop
+  an allow rule from matching.
+  Give every part in the list at the end of this bullet, each with its label.
+  Leave out `Risk` and `Undo` only when it changes nothing. In Claude Code, the
+  plugin refuses a command that would ask the user without these parts. That is
+  not the user's refusal: add the parts and send it again. Keep the lines short,
+  because a phone shows only the top. Check that the comments match the code,
+  because the user approves what they say. Give each comment its own line above
+  the code, outside any quoted or encoded part, and use no quote marks in it, so
+  that it cannot change what runs. Use the comment mark of the shell that runs
+  the text: `#` in PowerShell and bash, `REM` in cmd. If the call holds no code,
+  so it cannot carry comments: send the whole description in a message just
+  before it. Example:
   ```powershell
-  # Checks that the update from last night finished,
-  # because the report needs its result.
-  # Only reads: the update log.
-  # Runs on PC1 as PC1\me, not as admin.
+  # What: replaces the stored sign-in that the nightly test uses
+  # with the new one from C:\Tests\sign-in.json.
+  # Why: the old one expired, so the test fails every night.
+  # Changes: one GitHub secret of this repository.
+  # Risk: if the new sign-in is wrong, the test keeps failing.
+  # Undo: not possible, because GitHub never shows the old one.
+  # Where: PC1, as PC1\me, not as admin.
   $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
   if ($env:COMPUTERNAME -ne 'PC1' -or $me -ne 'PC1\me') { throw "Wrong place: $env:COMPUTERNAME, $me" }
-  Get-Content C:\Logs\update.log -Tail 20
+  Get-Content C:\Tests\sign-in.json -Raw | gh secret set NIGHTLY_SIGN_IN
+  if ($LASTEXITCODE -ne 0) { throw "gh failed ($LASTEXITCODE)" }
   ```
   With buttons, put the description in the question. If the question or access
   request cannot show the whole description: send the whole description in a
@@ -433,20 +442,19 @@ overwritten.
   Example of a tool description: "Checks that last night's update finished,
   because the report needs its result. Only reads. Runs on PC1 as PC1\me, not
   as admin. Reads the update log. Reads the scheduled task."
-  Example of a change: "Replaces the stored sign-in that the nightly test uses,
-  because the old one expired and the test fails. If the new one is wrong, the
-  test keeps failing until the next replacement. The old one cannot be restored.
-  Runs on PC1 as PC1\me, not as admin."
   In a message, put the code in a collapsed block
   (`<details><summary>Show the code</summary>`, a blank line, the code fence,
   `</details>`) where the surface renders one, and after the description where
   it does not. When the user must paste a block, put the description first and
   give the code only as the thing to copy.
-  The description, in this order:
-  - says what the command accomplishes, and why the current task needs it;
-  - says whether it only reads. If it changes something: says what it changes,
-    what can go wrong, and whether it can be undone;
-  - says whether it runs as admin or not, on which machine, and as which account;
+  The description, in this order, with the label of each part in a comment:
+  - says what the command accomplishes, and why the current task needs it
+    (`What:`, `Why:`);
+  - says whether it only reads (`Changes: nothing, it only reads`). If it changes
+    something: says what it changes, what can go wrong, and whether it can be
+    undone (`Changes:`, `Risk:`, `Undo:`);
+  - says whether it runs as admin or not, on which machine, and as which account
+    (`Where:`);
   - gives one bullet per action when it does more than one thing (one short
     sentence per action where the field holds plain text);
   - lays out each condition, for example "If the key is already there: nothing
