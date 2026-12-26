@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createPushoverNotifier, PUSHOVER_URL, pushForReply } from "../src/pushover.js";
+import { checkPushoverKeys, createPushoverNotifier, PUSHOVER_URL, PUSHOVER_VALIDATE_URL, pushForReply } from "../src/pushover.js";
 
 const KEYS = { appToken: "a".repeat(30), userKey: "u".repeat(30) };
 
@@ -85,6 +85,26 @@ describe("Pushover notifier", () => {
     expect(logged).toContain("401");
   });
 
+  it("logs Pushover's own reasons for a refusal, without the keys or the notification's text", async () => {
+    const logs: Array<Record<string, unknown>> = [];
+    const refuse = async (body: string) => {
+      logs.length = 0;
+      const notifier = createPushoverNotifier({
+        ...KEYS,
+        fetch: (async () => new Response(body, { status: 400 })) as unknown as typeof fetch,
+        log: (_severity, _message, fields = {}) => void logs.push(fields),
+      });
+      expect(await notifier.notify({ title: "Code from acme.example", message: "482913" })).toBe(false);
+      return logs;
+    };
+    expect(await refuse(JSON.stringify({ user: "invalid", errors: ["user identifier is not a valid user"], status: 0 }))).toEqual([{ status: 400, errors: ["user identifier is not a valid user"] }]);
+    const echoed = await refuse(JSON.stringify({ errors: [`bad ${KEYS.appToken} ${KEYS.userKey} 482913 Code from acme.example ${"x".repeat(1000)}`, 7, ...Array(20).fill("more")] }));
+    expect(JSON.stringify(echoed)).not.toMatch(new RegExp(`${KEYS.appToken}|${KEYS.userKey}|482913|acme`));
+    expect(JSON.stringify(echoed).length).toBeLessThan(1500);
+    // An answer that isn't Pushover's JSON still logs the status.
+    for (const body of ["<html>", "null", "[]", '{"errors":"text"}']) expect(await refuse(body)).toEqual([{ status: 400, errors: [] }]);
+  });
+
   it("keeps within Pushover's limits: leaves out a link over 512 characters and cuts long text", async () => {
     const t = setup([200]);
     await t.notifier.notify({ title: "T".repeat(300), message: "m".repeat(1100), url: `https://mail.google.com/${"x".repeat(600)}`, urlTitle: "Open" });
@@ -93,6 +113,37 @@ describe("Pushover notifier", () => {
     expect(sent.message!.length).toBeLessThanOrEqual(1024);
     expect(sent.url).toBeUndefined();
     expect(sent.url_title).toBeUndefined();
+  });
+});
+
+describe("checking the keys at start", () => {
+  const check = async (answer: () => Response) => {
+    const logs: unknown[] = [];
+    const calls: Array<{ url: string; body: Record<string, string> }> = [];
+    await checkPushoverKeys("user@example.com", {
+      ...KEYS,
+      fetch: (async (url: string, init: RequestInit) => (calls.push({ url, body: Object.fromEntries(new URLSearchParams(init.body as string)) }), answer())) as unknown as typeof fetch,
+      log: (severity, message, fields = {}) => void logs.push([severity, message, fields]),
+    });
+    return { logs, calls };
+  };
+
+  it("asks Pushover whether it knows the keys, and sends no notification", async () => {
+    const t = await check(() => new Response(JSON.stringify({ status: 1, devices: ["phone"] })));
+    expect(t.calls).toEqual([{ url: PUSHOVER_VALIDATE_URL, body: { token: KEYS.appToken, user: KEYS.userKey } }]);
+    expect(t.logs).toEqual([["INFO", "Pushover accepts the account's keys.", { account: "user@example.com" }]]);
+  });
+
+  it("logs an error with Pushover's reasons when it refuses the keys", async () => {
+    const t = await check(() => new Response(JSON.stringify({ status: 0, errors: ["application token is invalid"] }), { status: 400 }));
+    expect(t.logs).toEqual([["ERROR", "Pushover refuses the account's keys, so no notification can be sent.", { account: "user@example.com", status: 400, errors: ["application token is invalid"] }]]);
+  });
+
+  it("never throws, and doesn't blame the keys, when Pushover fails or doesn't answer", async () => {
+    for (const answer of [() => new Response("", { status: 503 }), () => { throw new TypeError("fetch failed"); }]) {
+      const t = await check(answer as () => Response);
+      expect(t.logs).toEqual([["WARNING", "Couldn't check the account's Pushover keys.", { account: "user@example.com", outcome: expect.stringMatching(/^(status 503|TypeError)$/) }]]);
+    }
   });
 });
 

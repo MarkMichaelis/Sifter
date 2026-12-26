@@ -1,5 +1,5 @@
 import { findVerificationCode, firstHeader, headersFromList, looksLikeCodeEmail, parseAddress, verifiedSenderDomain } from "@sifter/core";
-import type { MailProvider } from "@sifter/gmail";
+import { GmailApiError, type MailProvider } from "@sifter/gmail";
 import type { OwnerConfig } from "./commandIntake.js";
 import type { Notifier, PushNote } from "./pushover.js";
 import { log as serviceLog } from "./server.js";
@@ -55,7 +55,13 @@ export async function verificationCodeNote(deps: Omit<CodePushDependencies, "not
     log("INFO", "A verification code was found; pushing it.", fields);
     return { title: `Code from ${domain}`, message: code, ttl: CODE_PUSH_TTL_SECONDS };
   } catch (error) {
-    log("WARNING", "Couldn't check a message for a verification code; skipped.", { messageId, error: error instanceof Error ? error.name : "error" });
+    // Gone already, such as a draft that Gmail has saved again since: nothing to check.
+    if (error instanceof GmailApiError && error.status === 404) return undefined;
+    log("WARNING", "Couldn't check a message for a verification code; skipped.", {
+      messageId,
+      error: error instanceof Error ? error.name : "error",
+      ...(error instanceof GmailApiError ? { status: error.status } : {}),
+    });
     return undefined;
   }
 }
