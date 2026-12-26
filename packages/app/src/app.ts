@@ -115,10 +115,10 @@ export function createApp(deps: AppDependencies) {
    * it, so the row only says that the message matches. Headers decide where
    * they can, at no cost; any other condition is left to Gmail's own search.
    */
-  async function recordForwards(ctx: CallerContext, rules: readonly StoredRule[], messageId: string): Promise<void> {
+  function recordForwards(ctx: CallerContext, rules: readonly StoredRule[], messageId: string): void {
     const forwarding = rules.filter((r) => r.actions.forwardTo);
     if (!forwarding.length) return;
-    await deps.status?.(async (put) => {
+    deps.status?.(async (put) => {
       const message = await getIfExists(deps.mail, messageId, SIFTER_HEADERS);
       // Filters see only mail that arrives, and Gmail forwards no spam.
       if (!message || message.labelIds.some((l) => l === "SENT" || l === "DRAFT" || l === "SPAM")) return;
@@ -138,77 +138,6 @@ export function createApp(deps: AppDependencies) {
         });
       }
     });
-  }
-
-  /** The part of enforceRules that acts on the message. */
-  async function enforceSifterRules(ctx: CallerContext, all: readonly StoredRule[], messageId: string): Promise<string[]> {
-    const rules = all.filter((r) => r.enforcement === "sifter");
-    if (!rules.length) return [];
-    const names = rules.flatMap((r) => (r.criteria.header ? [r.criteria.header.name] : []));
-    const message = await getIfExists(deps.mail, messageId, [...new Set([...SIFTER_HEADERS, ...names])]);
-    if (!message || !message.labelIds.includes("INBOX")) return [];
-    const headers = headersFromList(message.headers);
-    const matching = rules.filter((r) => matchesHeaders(r.criteria, headers));
-    if (!matching.length) return [];
-    // Everything but taking the message out of the inbox first, rule by rule; one failing doesn't stop the others.
-    // With a notification due, marking it read waits for the push too, so an alert nobody was told of stays unread.
-    const notifies = matching.some((r) => r.actions.notify);
-    let recordNotification: (() => Promise<void> | undefined) | undefined;
-    const failures: unknown[] = [];
-    for (const rule of matching) {
-      const { skipInbox: _skip, trash: _trash, notify: _notify, notifyLink: _link, forwardTo: _forward, ...rest } = rule.actions;
-      if (notifies) delete rest.markRead;
-      if (!Object.values(rest).some((v) => v === true || (Array.isArray(v) && v.length > 0))) continue;
-      try {
-        await deps.mail.applyActions([messageId], rest as Actions);
-      } catch (error) {
-        failures.push(error);
-      }
-    }
-    // While anything failed the message stays in the inbox, so a retry runs every matching rule again.
-    if (failures.length === 1) throw failures[0];
-    if (failures.length > 1) throw new AggregateError(failures, `${failures.length} of Sifter's rules failed on message ${messageId}.`);
-    // Then one notification, however many rules ask. If it didn't go through, the message stays in the
-    // inbox, so an alert is never trashed unseen (decision 68).
-    if (notifies) {
-      // A notifier that throws counts as not sent.
-      // A rule that names a link has the body's links read, once, and only from a verified sender, the only
-      // mail whose link can be pushed. A failed read pushes the Gmail link: the alert matters more than its button.
-      const words = matching.flatMap((r) => (r.actions.notify && r.actions.notifyLink ? [r.actions.notifyLink] : []));
-      const links = words.length && verifiedSenderDomain(headers) ? ((await getIfExists(deps.mail, messageId, [], true).catch(() => undefined))?.links ?? []) : [];
-      // A code email's push shows the code alone, which copies in one step, in place of the subject (decision 85).
-      const code = await deps.codes?.find(messageId);
-      const note = { ...notificationFor(ctx.account, headers, matching.some((r) => r.actions.trash), words.length ? { words, links } : undefined, ctx.ownerAddresses), ...code };
-      let reason: string | undefined;
-      const sent = deps.notifier ? await deps.notifier.notify(note, (why) => void (reason = why)).catch(() => false) : false;
-      recordNotification = () =>
-        deps.status?.((put) =>
-          put({
-            id: `${messageId} notification`,
-            ...emailOf(ctx.account, message, headers),
-            what: "Phone notification",
-            rule: matching.filter((r) => r.actions.notify).map((r) => r.name).join(", "),
-            status: deps.notifier ? notificationStatus(sent, reason) : "Failed: this mailbox has no Pushover keys.",
-          }),
-        );
-      if (sent && code) deps.codes?.sent(messageId);
-      if (!sent) {
-        await recordNotification();
-        return matching.map((r) => r.id);
-      }
-    }
-    // Recorded last, so it never delays the steps above, but also when they fail: the push went out.
-    try {
-      // Then out of the inbox in one call: Trash when any rule asks (it leaves the inbox too), else archive;
-      // with a notification, marking read goes in the same call.
-      const markRead = notifies && matching.some((r) => r.actions.markRead) ? { markRead: true } : {};
-      if (matching.some((r) => r.actions.trash)) await deps.mail.applyActions([messageId], { trash: true, ...markRead } as Actions);
-      else if (matching.some((r) => r.actions.skipInbox)) await deps.mail.applyActions([messageId], { skipInbox: true, ...markRead } as Actions);
-      else if (markRead.markRead) await deps.mail.applyActions([messageId], markRead as Actions);
-    } finally {
-      await recordNotification?.();
-    }
-    return matching.map((r) => r.id);
   }
 
   return {
@@ -272,11 +201,64 @@ export function createApp(deps: AppDependencies) {
      */
     async enforceRules(ctx: CallerContext, messageId: string): Promise<string[]> {
       const all = await deps.rules.listRules(ctx.account);
-      try {
-        return await enforceSifterRules(ctx, all, messageId);
-      } finally {
-        await recordForwards(ctx, all, messageId);
+      recordForwards(ctx, all, messageId);
+      const rules = all.filter((r) => r.enforcement === "sifter");
+      if (!rules.length) return [];
+      const names = rules.flatMap((r) => (r.criteria.header ? [r.criteria.header.name] : []));
+      const message = await getIfExists(deps.mail, messageId, [...new Set([...SIFTER_HEADERS, ...names])]);
+      if (!message || !message.labelIds.includes("INBOX")) return [];
+      const headers = headersFromList(message.headers);
+      const matching = rules.filter((r) => matchesHeaders(r.criteria, headers));
+      if (!matching.length) return [];
+      // Everything but taking the message out of the inbox first, rule by rule; one failing doesn't stop the others.
+      // With a notification due, marking it read waits for the push too, so an alert nobody was told of stays unread.
+      const notifies = matching.some((r) => r.actions.notify);
+      const failures: unknown[] = [];
+      for (const rule of matching) {
+        const { skipInbox: _skip, trash: _trash, notify: _notify, notifyLink: _link, forwardTo: _forward, ...rest } = rule.actions;
+        if (notifies) delete rest.markRead;
+        if (!Object.values(rest).some((v) => v === true || (Array.isArray(v) && v.length > 0))) continue;
+        try {
+          await deps.mail.applyActions([messageId], rest as Actions);
+        } catch (error) {
+          failures.push(error);
+        }
       }
+      // While anything failed the message stays in the inbox, so a retry runs every matching rule again.
+      if (failures.length === 1) throw failures[0];
+      if (failures.length > 1) throw new AggregateError(failures, `${failures.length} of Sifter's rules failed on message ${messageId}.`);
+      // Then one notification, however many rules ask. If it didn't go through, the message stays in the
+      // inbox, so an alert is never trashed unseen (decision 68).
+      if (notifies) {
+        // A notifier that throws counts as not sent.
+        // A rule that names a link has the body's links read, once, and only from a verified sender, the only
+        // mail whose link can be pushed. A failed read pushes the Gmail link: the alert matters more than its button.
+        const words = matching.flatMap((r) => (r.actions.notify && r.actions.notifyLink ? [r.actions.notifyLink] : []));
+        const links = words.length && verifiedSenderDomain(headers) ? ((await getIfExists(deps.mail, messageId, [], true).catch(() => undefined))?.links ?? []) : [];
+        // A code email's push shows the code alone, which copies in one step, in place of the subject (decision 85).
+        const code = await deps.codes?.find(messageId);
+        const note = { ...notificationFor(ctx.account, headers, matching.some((r) => r.actions.trash), words.length ? { words, links } : undefined, ctx.ownerAddresses), ...code };
+        let reason: string | undefined;
+        const sent = deps.notifier ? await deps.notifier.notify(note, (why) => void (reason = why)).catch(() => false) : false;
+        deps.status?.((put) =>
+          put({
+            id: `${messageId} notification`,
+            ...emailOf(ctx.account, message, headers),
+            what: "Phone notification",
+            rule: matching.filter((r) => r.actions.notify).map((r) => r.name).join(", "),
+            status: deps.notifier ? notificationStatus(sent, reason) : "Failed: this mailbox has no Pushover keys.",
+          }),
+        );
+        if (sent && code) deps.codes?.sent(messageId);
+        if (!sent) return matching.map((r) => r.id);
+      }
+      // Then out of the inbox in one call: Trash when any rule asks (it leaves the inbox too), else archive;
+      // with a notification, marking read goes in the same call.
+      const markRead = notifies && matching.some((r) => r.actions.markRead) ? { markRead: true } : {};
+      if (matching.some((r) => r.actions.trash)) await deps.mail.applyActions([messageId], { trash: true, ...markRead } as Actions);
+      else if (matching.some((r) => r.actions.skipInbox)) await deps.mail.applyActions([messageId], { skipInbox: true, ...markRead } as Actions);
+      else if (markRead.markRead) await deps.mail.applyActions([messageId], markRead as Actions);
+      return matching.map((r) => r.id);
     },
 
     /**
