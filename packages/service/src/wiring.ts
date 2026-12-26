@@ -94,7 +94,10 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
   function codesFor(key: string): RuleCodes {
     return {
       find: (messageId) => verificationCodeNote({ mail: mailFor(key), owner: owner(key), now }, messageId),
-      sent: (messageId) => void codesSent.add(`${key} ${messageId}`),
+      sent: (messageId) => {
+        codesSent.add(`${key} ${messageId}`);
+        log("INFO", "Pushover took a verification code.", { messageId });
+      },
     };
   }
   const notifiers = new Map<string, Notifier>();
