@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { groupMembersLength, splitGroup, type Actions, type Criteria, type GroupMember } from "@sifter/core";
+import { groupMembersLength, splitGroup, type Actions, type Criteria, type Enforcement, type GroupMember } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
 import { settleForwarding } from "./forwarding.js";
 import { ChangeConflictError, type ChangeStore } from "./changeStore.js";
@@ -284,6 +284,17 @@ export function filtersFor(criteria: Criteria, actions: Actions): PlannedFilter[
   const { addLabels, forwardTo, ...rest } = actions;
   if (!addLabels?.length) return [{ criteria, actions }];
   return addLabels.map((label, i) => ({ criteria, actions: { ...rest, addLabels: [label], ...(forwardTo && i === 0 ? { forwardTo } : {}) } as Actions }));
+}
+
+/**
+ * The Gmail filters of a rule of its own. One Sifter enforces has none, except
+ * that a rule that forwards has a filter that only forwards (decision 84):
+ * its other actions stay with Sifter, since a filter that archived or trashed
+ * the mail would hide it from Sifter before the notification.
+ */
+export function ruleFilters(criteria: Criteria, actions: Actions, enforcement: Enforcement): PlannedFilter[] {
+  if (enforcement === "gmail") return filtersFor(criteria, actions);
+  return actions.forwardTo ? [{ criteria, actions: { forwardTo: actions.forwardTo } as Actions }] : [];
 }
 
 /** The group members a rule's criteria amount to, when it is only senders or only list IDs; otherwise undefined. */

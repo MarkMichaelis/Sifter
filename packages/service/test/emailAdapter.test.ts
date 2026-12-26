@@ -1451,6 +1451,24 @@ describe("respondToCommand", () => {
   });
 });
 
+describe("a rule that forwards and notifies (decision 84)", () => {
+  const change = {
+    id: "c1", account: "user@example.com", kind: "rule", status: "applied", version: 1, enforcement: "sifter", processInbox: true, channel: "email", createdAt: 0, expiresAt: 1,
+    rule: { name: "Bills", criteria: { from: ["billing@acme.example"] }, actions: { forwardTo: "books@else.example", notify: true, skipInbox: true } },
+    filters: [], preview: { total: 1, samples: [], rows: [], columns: [], query: "from:billing@acme.example" },
+    result: { filterIds: ["f1"], adoptedFilterIds: [], processed: 0 },
+  } as Change;
+
+  it("says which part Gmail does and which Sifter does", () => {
+    const text = renderPreview(change);
+    expect(text).toContain("`from:billing@acme.example` \u2192 forward to books@else.example. Sifter does the rest itself (");
+    expect(text).toContain("not forwarded and sends no notification");
+    expect(text).not.toContain("no Gmail filter");
+    expect(renderApplied(change)).toContain("A Gmail filter forwards; Sifter does the rest itself.");
+    expect(renderRules(change.account, [{ ...change.rule, id: "c1", enforcement: "sifter", filterIds: ["f1"], adoptedFilterIds: [], changeId: "c1" }], [])).toContain("Gmail forwards, Sifter does the rest");
+  });
+});
+
 describe("a rule that forwards", () => {
   const BOOKS = "books@else.example";
   const forwardRule: Extract<Interpretation, { intent: "create" }> = { intent: "create", rule: { name: "Acme to books", criteria: { listId: ["billing.acme.example"] }, actions: { forwardTo: BOOKS } } };
