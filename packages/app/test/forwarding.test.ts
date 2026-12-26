@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FakeMailProvider } from "@sifter/gmail";
-import { createApp, FORWARDING_WAIT_MS, ForwardingWaitError, holdsAddress, InMemoryChangeStore, InMemoryRuleStore, PlanError, type CallerContext } from "../src/index.js";
+import { createApp, FORWARDING_WAIT_MS, ForwardingWaitError, holdsAddress, InMemoryChangeStore, InMemoryRuleStore, PlanError, type CallerContext, type RuleNote } from "../src/index.js";
 
 const ctx: CallerContext = { account: "user@example.com", ownerAddresses: ["user@example.com", "family@example.com"], channel: "email" };
 const BOOKS = "books@else.example";
@@ -11,9 +11,11 @@ function setup() {
   const mail = new FakeMailProvider("user@example.com");
   mail.forwardingAddresses.push({ address: BOOKS, accepted: true }, { address: "new@else.example", accepted: false }, { address: "user@example.com", accepted: true });
   const clock = { now: Date.UTC(2026, 11, 23) };
-  const app = createApp({ mail, changes: new InMemoryChangeStore(), rules: new InMemoryRuleStore(), notifier: { notify: async () => true }, now: () => clock.now });
+  const notes: RuleNote[] = [];
+  const push = { works: true };
+  const app = createApp({ mail, changes: new InMemoryChangeStore(), rules: new InMemoryRuleStore(), notifier: { notify: async (note) => (notes.push(note), push.works) }, now: () => clock.now });
   const plan = (input: object, ownWords: string[] | undefined = SAID, changeId = "c1") => app.planRule(ctx, input, { changeId, processInbox: true, ...(ownWords ? { ownWords } : {}) });
-  return { mail, app, plan, clock };
+  return { mail, app, plan, clock, notes, push };
 }
 
 describe("a rule that forwards", () => {
@@ -55,13 +57,14 @@ describe("a rule that forwards", () => {
     await expect(to("user+x@example.com")).rejects.toThrow(/own address/);
   });
 
-  it("refuses to forward nearly everything, to join a group, or to be a rule Sifter enforces", async () => {
+  it("refuses to forward nearly everything, to join a group, or to match a header", async () => {
     const t = setup();
     for (const criteria of [{ to: ["user@example.com"] }, { deliveredTo: ["shop@else.example", "User@example.com"] }, { to: ["@example.com"] }, { hasAttachment: true }, { largerThanBytes: 1 }, { category: "primary" }]) {
       await expect(t.plan({ ...rule, criteria }), JSON.stringify(criteria)).rejects.toThrow(/nearly all your mail/);
     }
     await expect(t.plan({ ...rule, group: "Books" })).rejects.toThrow(/can't join a group/);
-    await expect(t.plan({ ...rule, actions: { forwardTo: BOOKS, notify: true } })).rejects.toThrow(/two commands/);
+    // The filter would ignore the header and forward too much, so two rules are no way out either.
+    await expect(t.plan({ ...rule, criteria: { ...rule.criteria, header: { name: "X-Kind", value: "invoice" } } })).rejects.toThrow(/can't match one\. Match the sender/);
     expect((await t.plan({ ...rule, criteria: { to: ["user+shop@example.com"] } })).status).toBe("pending");
   });
 
@@ -111,6 +114,79 @@ describe("a rule that forwards", () => {
     await t.plan(rule);
     await t.app.apply(ctx, "c1", 1);
     expect(await t.app.importFilters(ctx)).toEqual({ imported: [], alreadyManaged: 1, unmanaged: [] });
+  });
+});
+
+describe("a rule that forwards and notifies (decision 84)", () => {
+  const both = { ...rule, actions: { forwardTo: BOOKS, notify: true, trash: true, addLabels: ["Bills"] } };
+  const message = { headers: { From: "billing@acme.example", Subject: "Invoice" } };
+
+  it("is one rule: Gmail only forwards, and Sifter does the rest after the push", async () => {
+    const t = setup();
+    const old = t.mail.addMessage(message);
+    const change = await t.plan(both);
+    expect(change).toMatchObject({ enforcement: "sifter", filters: [{ criteria: both.criteria, actions: { forwardTo: BOOKS } }] });
+    // A filter that also trashed the mail would hide it from Sifter.
+    expect(Object.keys(change.filters[0]!.actions)).toEqual(["forwardTo"]);
+    await t.app.apply(ctx, "c1", 1);
+    expect([...t.mail.filters.values()].map((f) => f.actions)).toEqual([{ forwardTo: BOOKS }]);
+    // Old mail gets the other actions only: no push.
+    expect((await t.mail.getMessage(old)).labelIds).toContain("TRASH");
+    expect(t.notes).toEqual([]);
+
+    const id = t.mail.addMessage(message);
+    t.push.works = false;
+    await t.app.enforceRules(ctx, id);
+    expect((await t.mail.getMessage(id)).labelIds).toContain("INBOX");
+    t.push.works = true;
+    expect(await t.app.enforceRules(ctx, id)).toEqual(["c1"]);
+    expect(t.notes).toHaveLength(2);
+    expect((await t.mail.getMessage(id)).labelIds).toContain("TRASH");
+    expect(t.mail.sent).toEqual([]);
+  });
+
+  it("stops both parts with one undo, or one delete, whose undo brings both back", async () => {
+    const t = setup();
+    await t.plan(both);
+    await t.app.apply(ctx, "c1", 1);
+    const working = async () => ({ forwards: (await t.mail.listFilters()).map((f) => f.forward), acted: await t.app.enforceRules(ctx, t.mail.addMessage(message)) });
+    expect(await working()).toEqual({ forwards: [BOOKS], acted: ["c1"] });
+    await t.app.planDelete(ctx, "c1", { changeId: "d1" });
+    await t.app.apply(ctx, "d1", 1);
+    expect(await working()).toEqual({ forwards: [], acted: [] });
+    await t.app.undo(ctx, "d1");
+    expect(await working()).toEqual({ forwards: [BOOKS], acted: ["c1"] });
+    await t.app.undo(ctx, "c1");
+    expect(await working()).toEqual({ forwards: [], acted: [] });
+  });
+
+  it("previews what Gmail will forward, not only what Sifter would check", async () => {
+    const t = setup();
+    for (let i = 0; i < 3; i++) t.mail.addMessage(message);
+    const scanned: unknown[] = [];
+    const search = t.mail.search.bind(t.mail);
+    t.mail.search = async (criteria, options) => (scanned.push(options?.max), search(criteria, options));
+    expect((await t.plan(both)).preview.total).toBe(3);
+    const forwardOnly = [...scanned];
+    scanned.length = 0;
+    await t.plan(rule, SAID, "c2");
+    expect(forwardOnly).toEqual(scanned);
+  });
+
+  it("keeps every forwarding check, and can start from a pending rule that only forwards", async () => {
+    const t = setup();
+    await expect(t.plan(both, ["Forward it to my accountant and tell me"])).rejects.toThrow(/only to an address you write/);
+    await expect(t.plan({ ...both, criteria: { to: ["user@example.com"] } })).rejects.toThrow(/nearly all your mail/);
+    await t.plan(rule);
+    expect((await t.app.revise(ctx, "c1", both, { ownWords: ["also notify me"] })).enforcement).toBe("sifter");
+  });
+
+  it("waits as a whole for an address that hasn't confirmed", async () => {
+    const t = setup();
+    await t.plan({ ...both, actions: { ...both.actions, forwardTo: "new@else.example" } }, ["to new@else.example"]);
+    await expect(t.app.apply(ctx, "c1", 1)).rejects.toBeInstanceOf(ForwardingWaitError);
+    expect(await t.app.enforceRules(ctx, t.mail.addMessage(message))).toEqual([]);
+    expect(t.notes).toEqual([]);
   });
 });
 

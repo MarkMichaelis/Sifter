@@ -1,7 +1,7 @@
-import { type Actions, type AnalysisFinding, analyzeRules, buildConsolidationPlan, criteriaLength, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, verifiedSenderDomain, type GroupMember, type SenderIdentity } from "@sifter/core";
+import { type Actions, type AnalysisFinding, analyzeRules, buildConsolidationPlan, criteriaLength, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, verifiedSenderDomain, type Enforcement, type GroupMember, type SenderIdentity } from "@sifter/core";
 import { notificationFor, type RuleNotifier } from "./notify.js";
 import type { MailProvider } from "@sifter/gmail";
-import { applyChange, checkGroupFits, filtersFor, groupMembers, mergeMembers, sameMember } from "./apply.js";
+import { applyChange, checkGroupFits, groupMembers, mergeMembers, ruleFilters, sameMember } from "./apply.js";
 import { memberCriteria, normalMember } from "./members.js";
 import { undoChange } from "./undo.js";
 import type { ChangeStore } from "./changeStore.js";
@@ -69,6 +69,9 @@ export interface PlanOptions {
   ownWords?: readonly string[];
 }
 
+/** Whose matching the preview shows: Gmail's for a rule that forwards, since its filter decides what is sent on. */
+const previewedBy = (rule: RuleInput, enforcement: Enforcement): Enforcement => (rule.actions.forwardTo ? "gmail" : enforcement);
+
 /** The application API: every use case, shared by the email and MCP adapters. */
 export function createApp(deps: AppDependencies) {
   const now = deps.now ?? Date.now;
@@ -95,9 +98,8 @@ export function createApp(deps: AppDependencies) {
       throw new PlanError('Pushover isn\'t set up for this mailbox, so Sifter can\'t send notifications. Add "pushover": { "userKey", "appToken" } to its settings, then send the command again.');
     }
     const enforcement = enforcementFor(rule.criteria, rule.actions);
-    const preview = await buildPreview(deps.mail, ctx, rule.criteria, enforcement);
-    // Sifter enforces a rule itself with no Gmail filter at all.
-    return { rule, enforcement, filters: enforcement === "sifter" ? [] : filtersFor(rule.criteria, rule.actions), preview, ...(forwarding ? { forwarding } : {}) };
+    const preview = await buildPreview(deps.mail, ctx, rule.criteria, previewedBy(rule, enforcement));
+    return { rule, enforcement, filters: ruleFilters(rule.criteria, rule.actions, enforcement), preview, ...(forwarding ? { forwarding } : {}) };
   }
 
   return {
@@ -412,9 +414,9 @@ export function createApp(deps: AppDependencies) {
         rule,
         enforcement: record.enforcement,
         // What undoing the delete would create again.
-        filters: record.enforcement === "sifter" ? [] : filtersFor(rule.criteria, rule.actions),
+        filters: ruleFilters(rule.criteria, rule.actions, record.enforcement),
         processInbox: false,
-        preview: await buildPreview(deps.mail, ctx, rule.criteria, record.enforcement),
+        preview: await buildPreview(deps.mail, ctx, rule.criteria, previewedBy(rule, record.enforcement)),
         channel: ctx.channel,
         createdAt: created,
         expiresAt: created + CHANGE_TTL_MS,

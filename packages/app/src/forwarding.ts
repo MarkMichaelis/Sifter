@@ -1,4 +1,4 @@
-import { canonicalAddress, enforcementFor, type Actions, type Criteria } from "@sifter/core";
+import { canonicalAddress, type Actions, type Criteria } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
 import type { ChangeStore } from "./changeStore.js";
 import { ForwardingWaitError, PlanError, type CallerContext, type Change, type RuleInput } from "./types.js";
@@ -72,8 +72,8 @@ export function checkForwardingRule(ctx: CallerContext, rule: RuleInput): void {
     throw new PlanError(`${address} is this mailbox's own address, so there is nowhere to forward to.`);
   }
   if (rule.group) throw new PlanError("A rule that forwards can't join a group, since every sender added to the group later would be forwarded too. Send it as a rule of its own.");
-  if (enforcementFor(rule.criteria, rule.actions) === "sifter") {
-    throw new PlanError("Gmail does the forwarding, so a rule that forwards can't also match a header or send a notification. Send those as two commands.");
+  if (rule.criteria.header) {
+    throw new PlanError("Gmail does the forwarding, and Sifter can't yet rely on a Gmail filter to check a header, so a rule that forwards can't match one. Match the sender, the mailing list, a recipient or words instead.");
   }
   if (!narrowed(rule.criteria, ctx)) {
     throw new PlanError("That would forward nearly all your mail. Name a sender, a mailing list, words in the email, or a recipient other than you.");

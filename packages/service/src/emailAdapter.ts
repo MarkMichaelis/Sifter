@@ -579,7 +579,9 @@ function previewIntro(change: Change): string[] {
     'Reply "yes" to delete it.',
   ] : [
     preview.checkedNewest ? `This matches at least ${count} among the newest ${preview.checkedNewest} Sifter checked${samples}.` : `This matches ${count}${samples}.`,
-    change.enforcement === "sifter"
+    change.enforcement === "sifter" && change.rule.actions.forwardTo
+      ? `Filter: \`${clean(preview.query, 1300)}\` → forward to ${change.rule.actions.forwardTo}. Sifter does the rest itself (${describeActions(withoutForward(change.rule.actions))}), on new inbox mail within about a minute, and only while Sifter is running.`
+      : change.enforcement === "sifter"
       ? `Sifter checks this rule itself, with no Gmail filter, since Gmail filters can't ${change.rule.criteria.header ? "match the header" : "send a notification"}: \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}. It acts on new inbox mail within about a minute, and only while Sifter is running.`
       : `Filter: \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}.`,
     ...(change.rule.actions.notify
@@ -595,7 +597,9 @@ function previewIntro(change: Change): string[] {
       ? [...forwardingStep(change), `From then on Gmail sends every new email that matches, attachments included, to ${change.rule.actions.forwardTo}, until you undo or delete this rule. Mail already forwarded can't be called back.`]
       : []),
     change.processInbox && change.rule.actions.forwardTo
-      ? "Mail already in your inbox is not forwarded; the rule's other actions, if any, do apply to it."
+      ? change.rule.actions.notify
+        ? "Mail already in your inbox is not forwarded and sends no notification; the rule's other actions, if any, do apply to it."
+        : "Mail already in your inbox is not forwarded; the rule's other actions, if any, do apply to it."
       : change.processInbox
       ? change.rule.actions.notify
         ? "It also applies to matching mail already in your inbox, without notifications for that mail."
@@ -1034,8 +1038,10 @@ function describeRule(rule: StoredRule): string {
   const query = clean(toGmailSearchQuery(rule.criteria), 300);
   const group = rule.group ? `the group "${clean(rule.group, 80)}"` : "";
   const does = rule.group && rule.filterIds.length === 0 ? `in ${group}` : `${describeActions(rule.actions)}${group ? ` (in ${group})` : ""}`;
-  return `"${clean(rule.name)}": \`${query}\` → ${does}${rule.enforcement === "sifter" ? " (checked by Sifter)" : ""}`;
+  return `"${clean(rule.name)}": \`${query}\` → ${does}${rule.enforcement === "sifter" ? (rule.actions.forwardTo ? " (Gmail forwards, Sifter does the rest)" : " (checked by Sifter)") : ""}`;
 }
+
+const withoutForward = ({ forwardTo: _forward, ...rest }: Actions): Actions => rest;
 
 /** Sifter never deletes a filter it didn't make, so an identical forwarding filter made by hand would go on forwarding. */
 function keptForwarding(change: Change): string {
@@ -1081,7 +1087,9 @@ export function renderApplied(change: Change): string {
   const lines = [
     `Applied "${clean(change.rule.name)}": \`${clean(change.preview.query, 1300)}\` → ${describeActions(change.rule.actions)}.`,
     change.enforcement === "sifter"
-      ? "Sifter checks it itself; no Gmail filter."
+      ? change.rule.actions.forwardTo
+        ? "A Gmail filter forwards; Sifter does the rest itself."
+        : "Sifter checks it itself; no Gmail filter."
       : result?.group
         ? `It is in the group ${clean(result.group, 80)}, now ${filters} Gmail filter${filters === 1 ? "" : "s"}.`
         : `${filters} Gmail filter${filters === 1 ? "" : "s"}.`,
