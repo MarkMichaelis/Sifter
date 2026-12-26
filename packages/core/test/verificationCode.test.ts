@@ -79,6 +79,12 @@ describe("findVerificationCode", () => {
     expect(looksLikeCodeEmail("Use this code to verify your account")).toBe(true);
     expect(findVerificationCode("Your Acme® Account Verification Code", body)).toBe("679817");
     expect(findVerificationCode("Hello", "SAVE20\nUse this code to verify your 20% discount")).toBeUndefined();
+    expect(findVerificationCode("Hello", "Use this code to verify your account: 679817")).toBe("679817");
+    expect(findVerificationCode("Hello", "679817\nUse this code to verify your account ending in 4821.")).toBe("679817");
+    // A wrong code is worse than none: a number in running text isn't the code.
+    for (const other of ["Customer ID 884422\n\nUse this code to verify your account.\n\n123456", "Hi USER1234,\nUse this code to verify your account.", "Use this code to verify your account ending in 4821."]) {
+      expect(findVerificationCode("Hello", other)).toBeUndefined();
+    }
     // Numbers on two lines aren't one code.
     expect(findVerificationCode("Verification code", "123\n\n4567\nUse this code to verify your account")).toBe("4567");
   });

@@ -67,6 +67,15 @@ export function findVerificationCode(subject: string, text: string): string | un
     // "Your code is" alone also starts promo codes, so after it only digits count.
     const digitsOnly = /^your code is$/i.test(match[0]);
     const pick = (codes: string[]) => (digitsOnly ? codes.filter((c) => /^\d+$/.test(c)) : codes);
+    // "Use this code to verify your account" points at a code shown apart: alone on the line above, or after a colon or
+    // line break. A number in running text there is something else ("account ending in 4821", "Customer ID 884422").
+    if (/^(?:use|enter)\b/i.test(match[0])) {
+      const near = codes.filter((c) => c.index >= beforeStart && c.end <= afterEnd);
+      const code = near.findLast((c) => c.end <= match.index && /(?:^|\n) ?$/.test(text.slice(Math.max(0, c.index - 2), c.index)) && /^ ?(?:\n|$)/.test(text.slice(c.end, c.end + 2)))
+        ?? near.find((c) => c.index >= start && /[:\n] ?$/.test(text.slice(c.index - 2, c.index)));
+      if (code) found.add(code.code);
+      continue;
+    }
     const code = pick(codesIn(codes, start, afterEnd))[0] ?? pick(codesIn(codes, beforeStart, match.index)).at(-1);
     if (code) found.add(code);
   }
