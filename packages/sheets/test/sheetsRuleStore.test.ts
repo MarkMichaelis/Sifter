@@ -197,7 +197,11 @@ describe("SheetsRuleStore", () => {
     sheets.spreadsheets.get(id)!.delete("Status");
     const row = { id: "m1 code", received: Date.UTC(2026, 11, 26, 17, 34, 49), from: "a@b.example", what: "Phone notification", rule: "=1+1", status: "Failed.", link: "https://mail.example/#m1" };
     await store.putStatus(ACCOUNT, row);
+    await store.putStatus(ACCOUNT, { ...row, status: "Not sent." });
+    expect(sheets.tab(id, "Status")[1]![5]).toBe("Not sent.");
     await store.putStatus(ACCOUNT, { ...row, status: "Pushover took the notification." });
+    // It went out, whatever a retry says.
+    await store.putStatus(ACCOUNT, row);
     const { link: _link, ...other } = row;
     await store.putStatus(ACCOUNT, { ...other, id: "m2 code" });
     expect(sheets.tab(id, "Status")).toEqual([

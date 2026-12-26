@@ -5,7 +5,7 @@ import { createApp, InMemoryChangeStore, InMemoryRuleStore, type CallerContext, 
 const ACCOUNT = "user@example.com";
 const ctx: CallerContext = { account: ACCOUNT, ownerAddresses: [ACCOUNT], channel: "email" };
 const BOOKS = "books@else.example";
-const FORWARDED = "Matched the rule. Gmail does the forwarding and doesn't tell Sifter whether it was sent.";
+const FORWARDED = "The email matches the rule. Gmail does the forwarding and doesn't tell Sifter whether it was sent.";
 
 async function setup(input: object, push: { taken: boolean; reason?: string } = { taken: true }) {
   const mail = new FakeMailProvider(ACCOUNT);
@@ -22,7 +22,9 @@ async function setup(input: object, push: { taken: boolean; reason?: string } = 
         return push.taken;
       },
     },
-    status: { record: async (row) => void rows.push(row), problem: (error) => void problems.push(error) },
+    status: async (work) => {
+      await work(async (row) => void rows.push(row)).catch((error: unknown) => problems.push(error));
+    },
   });
   await app.planRule(ctx, input, { changeId: "c1", processInbox: false, ownWords: [`Forward it to ${BOOKS}`] });
   await app.apply(ctx, "c1", 1);
@@ -76,6 +78,41 @@ describe("the status of an email", () => {
     expect(t.rows).toHaveLength(1);
     await t.receive({ subject: "Something else" });
     expect(t.rows).toHaveLength(1);
+    // The search covers Trash, where the rule's filter may have put it, and only mail since this one.
+    const search = t.mail.search.bind(t.mail);
+    const since: unknown[] = [];
+    t.mail.search = async (criteria, options) => (since.push(options?.receivedSince), search(criteria, options));
+    await t.receive({ labelIds: ["TRASH"] });
+    expect(t.rows).toHaveLength(2);
+    expect(since).toEqual([999_000]);
+  });
+
+  it("searches Gmail only for a rule its headers can't settle", async () => {
+    const t = await setup(forward);
+    t.mail.search = async () => {
+      throw new Error("not needed");
+    };
+    await t.receive({ from: "other@acme.example" });
+    await t.receive();
+    expect(t.problems).toEqual([]);
+    expect(t.rows).toHaveLength(1);
+  });
+
+  it("is recorded even when a rule's own actions fail, whose error still reaches the caller", async () => {
+    const t = await setup({ ...forward, actions: { forwardTo: BOOKS, notify: true, trash: true } });
+    const broken = new Error("Gmail is down");
+    t.mail.applyActions = async () => {
+      throw broken;
+    };
+    await expect(t.receive()).rejects.toBe(broken);
+    expect(t.rows.map((r) => r.status)).toEqual(["Pushover took the notification.", FORWARDED]);
+  });
+
+  it("keeps a sender's address short enough for a cell", async () => {
+    const from = `${"a".repeat(300)}@acme.example`;
+    const t = await setup({ ...forward, criteria: { from: [from] } });
+    await t.receive({ from });
+    expect(t.rows[0]!.from).toHaveLength(254);
   });
 
   it("never fails the message when it can't find out, and says so to the log", async () => {

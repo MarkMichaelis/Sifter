@@ -17,7 +17,7 @@ import { log, RetryLaterError, type ServiceHandlers } from "./server.js";
 
 /** The title of the rules Sheet Sifter makes in each account's Drive. */
 export const RULE_SHEET_TITLE = "Sifter rules";
-/** How long recording a status row may hold up the account's mail; a slower write still finishes. */
+/** How long finding out and recording statuses may hold up a message, each time. */
 export const STATUS_WAIT_MS = 15_000;
 /** How long one call to the AI may take, so a hung call can't outlast the message's time budget. */
 export const AI_TIMEOUT_MS = 60_000;
@@ -91,18 +91,16 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     }
     return app;
   }
-  /** The account's Status tab (decision 87). Best effort: a failure is logged, and a slow write isn't waited for. */
+  /** The account's Status tab (decision 87). A slow write isn't waited for, though it may still finish. */
   function statusFor(key: string): StatusLog {
-    const problem = (error: unknown) => log("WARNING", "Couldn't record an email's status.", { account: key, error: error instanceof Error ? error.name : "error" });
-    return {
-      problem,
-      async record(row) {
-        let timer: NodeJS.Timeout | undefined;
-        const enough = new Promise<void>((resolve) => (timer = setTimeout(resolve, STATUS_WAIT_MS)));
-        const write = (async () => deps.rules.putStatus(key, row))().catch(problem);
-        await Promise.race([write, enough]);
-        clearTimeout(timer);
-      },
+    return async (work) => {
+      let timer: NodeJS.Timeout | undefined;
+      const enough = new Promise<void>((resolve) => (timer = setTimeout(resolve, STATUS_WAIT_MS)));
+      const done = (async () => work((row) => deps.rules.putStatus(key, row)))().catch((error: unknown) =>
+        log("WARNING", "Couldn't record an email's status.", { account: key, error: error instanceof Error ? error.name : "error" }),
+      );
+      await Promise.race([done, enough]);
+      clearTimeout(timer);
     };
   }
   /** Messages whose code a rule's notification already carried, until the code check that follows the rules. */
@@ -157,7 +155,7 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     async (account, messageId) => {
       if (codesSent.delete(`${account.toLowerCase()} ${messageId}`)) return;
       const notifier = notifierOf(account, "codes");
-      if (notifier) await pushVerificationCode({ mail: mailFor(account), owner: owner(account), notifier, now, record: statusFor(account.toLowerCase()).record }, messageId);
+      if (notifier) await pushVerificationCode({ mail: mailFor(account), owner: owner(account), notifier, now, status: statusFor(account.toLowerCase()) }, messageId);
     },
   );
   // Every message, from a notification or the daily catch-up, waits for its account to be ready:

@@ -498,6 +498,26 @@ describe("Pushover notifications", () => {
     }
   });
 
+  it("put a rule's notification and forward in the account's Status tab", async () => {
+    const mail = new FakeMailProvider(ACCOUNT);
+    const rules = new InMemoryRuleStore();
+    const criteria = { from: ["billing@acme.example"] };
+    await rules.putRule(ACCOUNT, { id: "r1", name: "Acme to books", criteria, actions: { forwardTo: "books@else.example", notify: true }, enforcement: "sifter", filterIds: ["f1"], adoptedFilterIds: [], changeId: "r1" });
+    const handlers = createHandlers(withPushover, {
+      mailFor: () => mail,
+      ai: { interpret: async () => createRule },
+      changes: new InMemoryChangeStore(),
+      rules,
+      processing: new InMemoryProcessingStateStore(),
+      notifierFor: () => ({ notify: async () => true }),
+      now: () => NOW,
+    });
+    await handlers.onDailyJob();
+    mail.addMessage({ labelIds: ["INBOX", "UNREAD"], headers: { From: "billing@acme.example", To: ACCOUNT, Subject: "Invoice" }, internalDate: NOW });
+    await handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: mail.historyId });
+    expect(rules.listStatus(ACCOUNT).map((r) => r.what)).toEqual(["Phone notification", "Forward to books@else.example"]);
+  });
+
   it("let a rule send a notification whenever the account has keys, even with codes and reply notes off", async () => {
     const keysOnly = parseConfig(
       JSON.stringify({ projectId: "my-sifter", ai: { provider: "gemini", model: "gemini-model", location: "us-central1" }, accounts: [{ address: ACCOUNT, pushover: { ...keys, codes: false } }] }),

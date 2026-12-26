@@ -1,7 +1,7 @@
 import { getDomain } from "tldts";
 import { canonicalAddress, domainOf, firstHeader, gmailPhoneSearchUrl, gmailSearchUrl, parseAddress, parseAddressList, verifiedSenderDomain, type HeaderMap } from "@sifter/core";
 import type { MailLink } from "@sifter/gmail";
-import type { StatusRow } from "./ruleStore.js";
+import { NOTIFICATION_TAKEN, type StatusRow } from "./ruleStore.js";
 
 /** One Pushover notification. */
 export interface RuleNote {
@@ -28,17 +28,15 @@ export interface RuleNotifier {
 
 /** The Status tab's words for a phone notification (spec: The Status tab). Taking it isn't showing it on a phone. */
 export function notificationStatus(taken: boolean, reason?: string): string {
-  return taken ? "Pushover took the notification." : `Failed: ${reason ? `Pushover said "${reason}"` : "Pushover didn't take the notification"}.`;
+  return taken ? NOTIFICATION_TAKEN : `Failed: ${reason ? `Pushover said "${reason}"` : "Pushover didn't take the notification"}.`;
 }
-
-/** The headers `emailOf` reads. */
-export const STATUS_HEADERS = ["From", "Message-ID"] as const;
 
 /** Which email a status row is about: when it came, its sender's address, and a link that opens it in Gmail. */
 export function emailOf(account: string, message: { internalDate: number }, headers: HeaderMap): Pick<StatusRow, "received" | "from" | "link"> {
   const id = messageIdOf(headers);
   const link = id ? gmailSearchUrl(account, `rfc822msgid:${id} in:anywhere`) : undefined;
-  return { received: message.internalDate, from: parseAddress(firstHeader(headers, "From"))?.address ?? "(unknown)", ...(link ? { link } : {}) };
+  // No real address is longer; a sender could otherwise write one too long for a cell.
+  return { received: message.internalDate, from: parseAddress(firstHeader(headers, "From"))?.address.slice(0, 254) ?? "(unknown)", ...(link ? { link } : {}) };
 }
 
 /** The Message-ID, when it is safe to search for. */
