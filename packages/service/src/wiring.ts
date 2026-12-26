@@ -1,5 +1,5 @@
 import { createVertexAiClient, type AiClient } from "@sifter/ai";
-import { createApp, type BackupStore, type CallerContext, type ChangeStore, type ImportPlanStore, type RuleCodes, type RuleStore, type StatusLog } from "@sifter/app";
+import { createApp, type BackupStore, type CallerContext, type ChangeStore, type ImportPlanStore, type RuleCodes, type RuleStore, type StatusLog, type StatusWork } from "@sifter/app";
 import { DelegatedTokenSource, GmailProvider, RuntimeTokenSource, type MailProvider } from "@sifter/gmail";
 import { createRuleSpreadsheet, DriveBackupStore, SheetsRuleStore } from "@sifter/sheets";
 import { cleanUpArchivedThread } from "./cleanup.js";
@@ -17,7 +17,7 @@ import { log, RetryLaterError, type ServiceHandlers } from "./server.js";
 
 /** The title of the rules Sheet Sifter makes in each account's Drive. */
 export const RULE_SHEET_TITLE = "Sifter rules";
-/** How long finding out and recording statuses may hold up a message, each time. */
+/** How long recording a message's statuses may hold up the account's next message. */
 export const STATUS_WAIT_MS = 15_000;
 /** How long one call to the AI may take, so a hung call can't outlast the message's time budget. */
 export const AI_TIMEOUT_MS = 60_000;
@@ -91,17 +91,26 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     }
     return app;
   }
-  /** The account's Status tab (decision 87). A slow write isn't waited for, though it may still finish. */
+  /** Status rows still to record for the message each account is handling (decision 87). */
+  const statusWork = new Map<string, StatusWork[]>();
   function statusFor(key: string): StatusLog {
-    return async (work) => {
-      let timer: NodeJS.Timeout | undefined;
-      const enough = new Promise<void>((resolve) => (timer = setTimeout(resolve, STATUS_WAIT_MS)));
-      const done = (async () => work((row) => deps.rules.putStatus(key, row)))().catch((error: unknown) =>
-        log("WARNING", "Couldn't record an email's status.", { account: key, error: error instanceof Error ? error.name : "error" }),
-      );
-      await Promise.race([done, enough]);
-      clearTimeout(timer);
+    return (work) => void statusWork.set(key, [...(statusWork.get(key) ?? []), work]);
+  }
+  /** Records them, once the message is handled. A slow write isn't waited for, though it may still finish. Never throws. */
+  async function recordStatuses(key: string): Promise<void> {
+    const waiting = statusWork.get(key);
+    if (!waiting) return;
+    statusWork.delete(key);
+    const record = async () => {
+      for (const work of waiting) {
+        await work((row) => deps.rules.putStatus(key, row)).catch((error: unknown) =>
+          log("WARNING", "Couldn't record an email's status.", { account: key, error: error instanceof Error ? error.name : "error" }),
+        );
+      }
     };
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([record(), new Promise<void>((resolve) => (timer = setTimeout(resolve, STATUS_WAIT_MS)))]);
+    clearTimeout(timer);
   }
   /** Messages whose code a rule's notification already carried, until the code check that follows the rules. */
   const codesSent = new Set<string>();
@@ -162,7 +171,11 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
   // a failure is thrown, so the message is released and retried rather than handled without its rules Sheet.
   const handle: typeof handleMessage = async (account, messageId, signal) => {
     await deps.prepareAccount?.(account);
-    await handleMessage(account, messageId, signal);
+    try {
+      await handleMessage(account, messageId, signal);
+    } finally {
+      await recordStatuses(account.toLowerCase());
+    }
   };
   const processor = new NotificationProcessor(
     { listAddedMessages: (account, startHistoryId) => mailFor(account).listAddedMessages(startHistoryId) },

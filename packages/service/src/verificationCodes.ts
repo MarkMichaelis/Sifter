@@ -94,18 +94,18 @@ export async function pushVerificationCode(deps: CodePushDependencies, messageId
   const email = await findCode(deps, messageId);
   if (!email) return "skipped";
   if (!email.note) {
-    await deps.status?.((put) => put(email.row(email.missing!)));
+    deps.status?.((put) => put(email.row(email.missing!)));
     return "skipped";
   }
   let reason: string | undefined;
   try {
     const taken = await deps.notifier.notify(email.note, (why) => void (reason = why));
     log(taken ? "INFO" : "WARNING", taken ? "Pushover took a verification code." : "Pushover didn't take a verification code.", { messageId });
-    await deps.status?.((put) => put(email.row(notificationStatus(taken, reason))));
+    deps.status?.((put) => put(email.row(notificationStatus(taken, reason))));
     return taken ? "pushed" : "skipped";
   } catch (error) {
     log("WARNING", "Couldn't push a verification code; skipped.", { messageId, error: error instanceof Error ? error.name : "error" });
-    await deps.status?.((put) => put(email.row(notificationStatus(false))));
+    deps.status?.((put) => put(email.row(notificationStatus(false))));
     return "skipped";
   }
 }

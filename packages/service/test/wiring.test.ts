@@ -515,7 +515,46 @@ describe("Pushover notifications", () => {
     await handlers.onDailyJob();
     mail.addMessage({ labelIds: ["INBOX", "UNREAD"], headers: { From: "billing@acme.example", To: ACCOUNT, Subject: "Invoice" }, internalDate: NOW });
     await handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: mail.historyId });
-    expect(rules.listStatus(ACCOUNT).map((r) => r.what)).toEqual(["Phone notification", "Forward to books@else.example"]);
+    expect(rules.listStatus(ACCOUNT).map((r) => r.what)).toEqual(["Forward to books@else.example", "Phone notification"]);
+  });
+
+  it("record statuses only after the notifications and the mailbox changes, a code's push included", async () => {
+    const mail = new FakeMailProvider(ACCOUNT);
+    const rules = new InMemoryRuleStore();
+    const criteria = { from: ["no-reply@acme.example"] };
+    await rules.putRule(ACCOUNT, { id: "r1", name: "Acme", criteria, actions: { forwardTo: "books@else.example", notify: true, skipInbox: true }, enforcement: "sifter", filterIds: ["f1"], adoptedFilterIds: [], changeId: "r1" });
+    const steps: string[] = [];
+    const put = rules.putStatus.bind(rules);
+    rules.putStatus = async (account, row) => (steps.push(row.what), put(account, row));
+    let takes = false;
+    const act = mail.applyActions.bind(mail);
+    mail.applyActions = async (ids, actions) => (steps.push("archive"), act(ids, actions));
+    const handlers = createHandlers(withPushover, {
+      mailFor: () => mail,
+      ai: { interpret: async () => createRule },
+      changes: new InMemoryChangeStore(),
+      rules,
+      processing: new InMemoryProcessingStateStore(),
+      notifierFor: () => ({ notify: async () => (steps.push("push"), takes) }),
+      now: () => NOW,
+    });
+    await handlers.onDailyJob();
+    const receive = async () => {
+      steps.length = 0;
+      mail.addMessage({
+        labelIds: ["INBOX", "UNREAD"],
+        headers: { From: "no-reply@acme.example", To: ACCOUNT, Subject: "Your verification code", "Authentication-Results": "mx.google.com; dkim=pass header.i=@acme.example" },
+        text: "Your verification code is 482913.",
+        snippet: "Your verification code is 482913.",
+        internalDate: NOW,
+      });
+      await handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: mail.historyId });
+      return steps;
+    };
+    // The rule's push fails, so the code check pushes once more; both come before any row.
+    expect(await receive()).toEqual(["push", "push", "Forward to books@else.example", "Phone notification", "Phone notification"]);
+    takes = true;
+    expect(await receive()).toEqual(["push", "archive", "Forward to books@else.example", "Phone notification"]);
   });
 
   it("let a rule send a notification whenever the account has keys, even with codes and reply notes off", async () => {

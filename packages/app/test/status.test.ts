@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FakeMailProvider } from "@sifter/gmail";
-import { createApp, InMemoryChangeStore, InMemoryRuleStore, type CallerContext, type StatusRow } from "../src/index.js";
+import { createApp, InMemoryChangeStore, InMemoryRuleStore, type CallerContext, type StatusRow, type StatusWork } from "../src/index.js";
 
 const ACCOUNT = "user@example.com";
 const ctx: CallerContext = { account: ACCOUNT, ownerAddresses: [ACCOUNT], channel: "email" };
@@ -12,6 +12,7 @@ async function setup(input: object, push: { taken: boolean; reason?: string } = 
   mail.forwardingAddresses.push({ address: BOOKS, accepted: true });
   const rows: StatusRow[] = [];
   const problems: unknown[] = [];
+  const waiting: StatusWork[] = [];
   const app = createApp({
     mail,
     changes: new InMemoryChangeStore(),
@@ -22,9 +23,7 @@ async function setup(input: object, push: { taken: boolean; reason?: string } = 
         return push.taken;
       },
     },
-    status: async (work) => {
-      await work(async (row) => void rows.push(row)).catch((error: unknown) => problems.push(error));
-    },
+    status: (work) => void waiting.push(work),
   });
   await app.planRule(ctx, input, { changeId: "c1", processInbox: false, ownWords: [`Forward it to ${BOOKS}`] });
   await app.apply(ctx, "c1", 1);
@@ -35,7 +34,11 @@ async function setup(input: object, push: { taken: boolean; reason?: string } = 
       text: extra.subject ?? "Private 482913",
       internalDate: 1_000_000,
     });
-    await app.enforceRules(ctx, id);
+    try {
+      await app.enforceRules(ctx, id);
+    } finally {
+      for (const work of waiting.splice(0)) await work(async (row) => void rows.push(row)).catch((error: unknown) => problems.push(error));
+    }
     return id;
   };
   return { mail, rows, problems, receive };
@@ -105,7 +108,7 @@ describe("the status of an email", () => {
       throw broken;
     };
     await expect(t.receive()).rejects.toBe(broken);
-    expect(t.rows.map((r) => r.status)).toEqual(["Pushover took the notification.", FORWARDED]);
+    expect(t.rows.map((r) => r.status)).toEqual([FORWARDED, "Pushover took the notification."]);
   });
 
   it("keeps a sender's address short enough for a cell", async () => {
@@ -131,15 +134,15 @@ describe("the status of an email", () => {
     const taken = await setup(both);
     const id = await taken.receive();
     expect(taken.rows.map((r) => [r.id, r.what, r.rule, r.status])).toEqual([
-      [`${id} notification`, "Phone notification", "Acme to books", "Pushover took the notification."],
       [`${id} forward c1`, `Forward to ${BOOKS}`, "Acme to books", FORWARDED],
+      [`${id} notification`, "Phone notification", "Acme to books", "Pushover took the notification."],
     ]);
     const refused = await setup(both, { taken: false, reason: "user key is invalid" });
     await refused.receive();
-    expect(refused.rows[0]!.status).toBe('Failed: Pushover said "user key is invalid".');
+    expect(refused.rows[1]!.status).toBe('Failed: Pushover said "user key is invalid".');
     const silent = await setup(both, { taken: false });
     await silent.receive({ id: "<odd id>" });
-    expect(silent.rows[0]!.status).toBe("Failed: Pushover didn't take the notification.");
-    expect(silent.rows[0]).not.toHaveProperty("link");
+    expect(silent.rows[1]!.status).toBe("Failed: Pushover didn't take the notification.");
+    expect(silent.rows[1]).not.toHaveProperty("link");
   });
 });

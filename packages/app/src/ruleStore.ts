@@ -62,11 +62,15 @@ export interface StatusRow {
 /** The status of a notification Pushover took. A later try of the same email never replaces it: the first one went out. */
 export const NOTIFICATION_TAKEN = "Pushover took the notification.";
 
+/** Finds out and records status rows. */
+export type StatusWork = (put: (row: StatusRow) => Promise<void>) => Promise<void>;
+
 /**
- * Runs work that finds out and records status rows. Best effort: it never
- * throws, logs a failure, and stops waiting for work that takes too long.
+ * Takes work to run once everything else for the message is done, so that
+ * recording never delays a notification. Best effort: it never throws, and a
+ * failure is only logged.
  */
-export type StatusLog = (work: (put: (row: StatusRow) => Promise<void>) => Promise<void>) => Promise<void>;
+export type StatusLog = (work: StatusWork) => void;
 
 /** Rules, groups and the log, per account. A Google Sheet per account in production (`@sifter/sheets`). */
 export interface RuleStore {
