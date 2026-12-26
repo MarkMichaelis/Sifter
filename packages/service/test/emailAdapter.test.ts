@@ -1507,6 +1507,41 @@ describe("a rule that forwards", () => {
     expect(t.mail.sent.at(-1)!.text).toContain(`Gmail now sends each new matching email to ${BOOKS}.`);
   });
 
+  it("says what still forwards after an undo or a delete, and only when something does (decision 86)", async () => {
+    const apply = async (make?: (t: ReturnType<typeof setup>) => void) => {
+      const t = setup([forwardRule]);
+      t.mail.forwardingAddresses.push({ address: BOOKS, accepted: true });
+      make?.(t);
+      const previewed = await t.run(t.command(`Forward these to ${BOOKS}.${quoted}`));
+      const applied = await t.run(t.command("yes", await replyTo(t, previewed)));
+      return { t, undo: async () => (await t.run(t.command("undo", await replyTo(t, applied))), t.mail.sent.at(-1)!.text) };
+    };
+    const { undo } = await apply();
+    const alone = await undo();
+    expect(alone).toContain(`No Gmail filter forwards to ${BOOKS} any more.`);
+    expect(alone).not.toMatch(/If you had|Still forwarding|couldn't check/);
+
+    // One made by hand is named by what it matches; one that forwards elsewhere isn't.
+    const byHand = await apply((t) => {
+      t.mail.addExistingFilter({ criteria: { from: "shop@other.example", hasAttachment: true }, addLabels: [], removeLabels: [], forward: BOOKS.toUpperCase() });
+      t.mail.addExistingFilter({ criteria: { from: "elsewhere@other.example" }, addLabels: [], removeLabels: [], forward: "else@else.example" });
+    });
+    const kept = await byHand.undo();
+    expect(kept).toContain(`Still forwarding to ${BOOKS}: a filter not made by a Sifter rule, \`from:(shop@other.example) has:attachment\`.`);
+    expect(kept).not.toContain("elsewhere");
+    expect(kept).not.toContain("any more");
+
+    // Gmail can't say: nothing is claimed, and the undo is still answered.
+    const failing = await apply();
+    failing.t.mail.listFilters = async () => {
+      throw new Error("Gmail is down");
+    };
+    const unknown = await failing.undo();
+    expect(unknown).toContain("Undid");
+    expect(unknown).toContain("couldn't check whether another Gmail filter still forwards");
+    expect(unknown).not.toContain("any more");
+  });
+
   it("refuses an address the AI took from the quoted email rather than the command", async () => {
     const t = setup([forwardRule]);
     t.mail.forwardingAddresses.push({ address: BOOKS, accepted: true });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FakeMailProvider } from "@sifter/gmail";
-import { createApp, FORWARDING_WAIT_MS, ForwardingWaitError, holdsAddress, InMemoryChangeStore, InMemoryRuleStore, PlanError, type CallerContext, type RuleNote } from "../src/index.js";
+import { createApp, FORWARDING_WAIT_MS, ForwardingWaitError, holdsAddress, InMemoryChangeStore, InMemoryRuleStore, PlanError, type CallerContext, type Change, type RuleNote } from "../src/index.js";
 
 const ctx: CallerContext = { account: "user@example.com", ownerAddresses: ["user@example.com", "family@example.com"], channel: "email" };
 const BOOKS = "books@else.example";
@@ -115,6 +115,36 @@ describe("a rule that forwards", () => {
     await t.plan(rule);
     await t.app.apply(ctx, "c1", 1);
     expect(await t.app.importFilters(ctx)).toEqual({ imported: [], alreadyManaged: 1, unmanaged: [] });
+  });
+});
+
+describe("what still forwards after a rule is gone (decision 86)", () => {
+  it("names another rule's filter, one handed over included, but not the filter just removed", async () => {
+    const t = setup();
+    await t.plan(rule);
+    await t.app.apply(ctx, "c1", 1);
+    // The same mail, so the same filter; and other mail to the same address.
+    await t.plan({ ...rule, name: "Acme and tell me", actions: { forwardTo: BOOKS, notify: true } }, SAID, "c2");
+    await t.app.apply(ctx, "c2", 1);
+    await t.plan({ ...rule, name: "Shop", criteria: { from: ["shop@other.example"] } }, SAID, "c3");
+    await t.app.apply(ctx, "c3", 1);
+    const names = async (change: Change) => (await t.app.filtersStillForwarding(ctx, change)).map((f) => f.rule);
+    expect(await names(await t.app.undo(ctx, "c1"))).toEqual(["Acme and tell me", "Shop"]);
+    await t.app.planDelete(ctx, "c3", { changeId: "d3" });
+    expect(await names(await t.app.apply(ctx, "d3", 1))).toEqual(["Acme and tell me"]);
+    // Gmail may list a deleted filter for a moment.
+    const stale = await t.mail.listFilters();
+    const undone = await t.app.undo(ctx, "c2");
+    t.mail.listFilters = async () => stale;
+    expect(await names(undone)).toEqual([]);
+  });
+
+  it("names a filter the owner made, which Sifter used and left", async () => {
+    const t = setup();
+    await t.mail.createFilter(rule.criteria, rule.actions);
+    await t.plan(rule);
+    await t.app.apply(ctx, "c1", 1);
+    expect(await t.app.filtersStillForwarding(ctx, await t.app.undo(ctx, "c1"))).toEqual([{ criteria: { from: "billing@acme.example" } }]);
   });
 });
 

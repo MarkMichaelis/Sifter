@@ -73,7 +73,7 @@ export interface MailProvider {
    */
   createFilter(criteria: Criteria, actions: Actions): Promise<{ id: string; existed: boolean }>;
 
-  /** Every filter in the mailbox, as Gmail holds it, forwarding included (for backup and import only). */
+  /** Every filter in the mailbox, as Gmail holds it, forwarding included (for backup, import, and saying what still forwards). */
   listFilters(): Promise<ExistingFilter[]>;
 
   /**

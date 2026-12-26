@@ -9,7 +9,7 @@ import type { RuleStore, StoredGroup, StoredRule } from "./ruleStore.js";
 import type { ImportPlan, ImportPlanStore } from "./importPlanStore.js";
 import { buildPreview, getIfExists } from "./preview.js";
 import { ChangeNotPendingError, PlanError, type CallerContext, type Change, type RuleInput } from "./types.js";
-import { checkForwarding } from "./forwarding.js";
+import { checkForwarding, filtersStillForwarding, type ForwardingFilter } from "./forwarding.js";
 import { validateRuleInput } from "./validate.js";
 import { applyImportPlan } from "./importApply.js";
 import { undoImportPlan } from "./importUndo.js";
@@ -478,6 +478,11 @@ export function createApp(deps: AppDependencies) {
     /** A group by name, ignoring case. */
     getGroup(ctx: CallerContext, name: string): Promise<StoredGroup | undefined> {
       return deps.rules.getGroup(ctx.account, name);
+    },
+
+    /** The filters that still forward to a change's address once it is undone, or its delete applied; read-only. */
+    filtersStillForwarding(ctx: CallerContext, change: Change): Promise<ForwardingFilter[]> {
+      return filtersStillForwarding(deps, ctx, change);
     },
 
     /** Reverses an applied change; see undoChange. */
