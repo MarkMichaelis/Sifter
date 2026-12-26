@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { FakeMailProvider } from "@sifter/gmail";
+import { FakeMailProvider, GmailApiError } from "@sifter/gmail";
 import type { AiClient, Interpretation } from "@sifter/ai";
 import { InMemoryChangeStore, InMemoryImportPlanStore, InMemoryRuleStore, type StoredRule } from "@sifter/app";
 import { parseConfig } from "../src/config.js";
@@ -489,6 +489,10 @@ describe("Pushover notifications", () => {
         throw new Error("Sheets is down");
       };
       await expect(receive()).resolves.toBeUndefined();
+      rules.putStatus = () => {
+        throw new Error("thrown before there is a promise");
+      };
+      await expect(receive()).resolves.toBeUndefined();
       rules.putStatus = () => new Promise<void>(() => undefined);
       const slow = receive();
       await vi.advanceTimersByTimeAsync(STATUS_WAIT_MS);
@@ -555,6 +559,13 @@ describe("Pushover notifications", () => {
     expect(await receive()).toEqual(["push", "push", "Forward to books@else.example", "Phone notification", "Phone notification"]);
     takes = true;
     expect(await receive()).toEqual(["push", "archive", "Forward to books@else.example", "Phone notification"]);
+    // Also when the message fails after its push and is left for a retry.
+    mail.applyActions = async () => {
+      steps.push("archive");
+      throw new GmailApiError(503, "messages.batchModify", "down");
+    };
+    await expect(receive()).rejects.toThrow(/503/);
+    expect(steps).toEqual(["push", "archive", "Forward to books@else.example", "Phone notification"]);
   });
 
   it("let a rule send a notification whenever the account has keys, even with codes and reply notes off", async () => {
