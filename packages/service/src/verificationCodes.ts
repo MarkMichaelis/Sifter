@@ -38,18 +38,18 @@ export async function verificationCodeNote(deps: Omit<CodePushDependencies, "not
     if (!looksLikeCodeEmail(`${subject}\n${message.snippet}`)) return undefined;
     const fields = { messageId, ageSeconds: Math.round((deps.now() - message.internalDate) / 1000) };
     if (deps.now() - message.internalDate > CODE_MAX_AGE_MS) {
-      log("INFO", "A code email wasn't pushed: it reached Sifter too late.", fields);
+      log("INFO", "No code was pushed from a code email: it reached Sifter too late.", fields);
       return undefined;
     }
     const domain = verifiedSenderDomain(headers);
     if (!domain) {
-      log("INFO", "A code email wasn't pushed: it isn't DKIM-signed by its From domain.", fields);
+      log("INFO", "No code was pushed from a code email: it isn't DKIM-signed by its From domain.", fields);
       return undefined;
     }
     const body = await deps.mail.getMessage(messageId, { headers: [], body: true });
     const code = findVerificationCode(subject, body.text ?? "");
     if (!code) {
-      log("INFO", "A code email wasn't pushed: no single code was found in it.", fields);
+      log("INFO", "No code was pushed from a code email: no single code was found in it.", fields);
       return undefined;
     }
     log("INFO", "A verification code was found; pushing it.", fields);
