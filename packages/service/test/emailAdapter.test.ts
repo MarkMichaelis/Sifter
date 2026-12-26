@@ -1531,6 +1531,20 @@ describe("a rule that forwards", () => {
     expect(kept).not.toContain("elsewhere");
     expect(kept).not.toContain("any more");
 
+    // A delete says the same, naming Sifter's rules, and at most five filters.
+    const t = setup([{ intent: "delete", target: "Rule r1" }, { intent: "delete", target: "Rule r2" }]);
+    t.mail.forwardingAddresses.push({ address: BOOKS, accepted: true });
+    const plan = (id: string, from: string) => t.app.planRule(ctx, { name: `Rule ${id}`, criteria: { from: [from] }, actions: { forwardTo: BOOKS } }, { changeId: id, processInbox: false, ownWords: [BOOKS] });
+    for (const id of ["r1", "r2"]) await t.app.apply(ctx, (await plan(id, `${id}@acme.example`)).id, 1);
+    const deleted = async (name: string) => {
+      const asked = await t.run(t.command(`Delete the ${name} rule.`, { headers: { "In-Reply-To": "", Subject: "Delete" } }));
+      expect((await t.run(t.command("yes", await replyTo(t, asked)))).kind).toBe("applied");
+      return t.mail.sent.at(-1)!.text;
+    };
+    expect(await deleted("Rule r1")).toContain(`Still forwarding to ${BOOKS}: your rule "Rule r2".\n`);
+    for (let i = 0; i < 6; i++) t.mail.addExistingFilter({ criteria: { from: `hand${i}@other.example` }, addLabels: [], removeLabels: [], forward: BOOKS });
+    expect(await deleted("Rule r2")).toMatch(/hand4@other\.example\)`; and 1 more\. Delete a filter that isn't a Sifter rule/);
+
     // Gmail can't say: nothing is claimed, and the undo is still answered.
     const failing = await apply();
     failing.t.mail.listFilters = async () => {

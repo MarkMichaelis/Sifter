@@ -380,7 +380,7 @@ async function undoAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comman
     }
     throw error;
   }
-  return reply(deps, command, "undone", renderUndone(undone, await forwardingLeft(deps, ctx, undone)), undone.id);
+  return reply(deps, command, "undone", renderUndone(undone, undone.kind === "rule" ? await forwardingLeft(deps, ctx, undone) : undefined), undone.id);
 }
 
 /** Step 6: the command's thread already holds Sifter's reply to it. Only one you sent counts, since anyone can add the header. */
