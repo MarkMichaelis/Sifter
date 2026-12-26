@@ -74,6 +74,14 @@ describe("findVerificationCode", () => {
     expect(findVerificationCode("Your code", "Your verification code: 123 4567890")).toBeUndefined();
     expect(findVerificationCode("Your code", "Passcode: 1234usd")).toBeUndefined();
   });
+  it("finds a code on its own line above \"use this code to verify\", whatever the layout around it (#194)", () => {
+    const body = `Your safety comes first.\nACME\n679817\n${" \n".repeat(60)}Use this code to verify your account. It will expire in 10 minutes.\nP.O. Box 20706`;
+    expect(looksLikeCodeEmail("Use this code to verify your account")).toBe(true);
+    expect(findVerificationCode("Your Acme® Account Verification Code", body)).toBe("679817");
+    expect(findVerificationCode("Hello", "SAVE20\nUse this code to verify your 20% discount")).toBeUndefined();
+    // Numbers on two lines aren't one code.
+    expect(findVerificationCode("Verification code", "123\n\n4567\nUse this code to verify your account")).toBe("4567");
+  });
   it("finds nothing without a keyword", () => {
     expect(findVerificationCode("Invoice", "Invoice 482913 is attached.")).toBeUndefined();
   });

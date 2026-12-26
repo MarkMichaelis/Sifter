@@ -587,8 +587,8 @@ function previewIntro(change: Change): string[] {
     ...(change.rule.actions.notify
       ? [
           change.rule.actions.notifyLink
-            ? `The notification names the sender's domain and the subject. It carries the email's "${clean(change.rule.actions.notifyLink, 80)}" link only when Gmail confirms the sender signed the email and the link goes to the sender's own site; otherwise it links to the email in Gmail. If Pushover doesn't take it, the email stays in your inbox.`
-            : "The notification names the sender's domain and the subject, and links to the email in Gmail; it never carries links from the email itself. If Pushover doesn't take it, the email stays in your inbox.",
+            ? `The notification names the sender's domain and the subject. It carries the email's "${clean(change.rule.actions.notifyLink, 80)}" link only when Gmail confirms the sender signed the email and the link goes to the sender's own site; otherwise it links to the email in Gmail. For a verification-code email from a signed sender it shows the code instead, unless code notifications are off. If Pushover doesn't take it, the email stays in your inbox.`
+            : "The notification names the sender's domain and the subject, and links to the email in Gmail; it never carries links from the email itself. For a verification-code email from a signed sender it shows the code instead, unless code notifications are off. If Pushover doesn't take it, the email stays in your inbox.",
         ]
       : []),
     `Rule name (the AI's wording): ${clean(change.rule.name)}`,

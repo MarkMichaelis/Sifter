@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FakeMailProvider } from "@sifter/gmail";
 import type { AiClient, Interpretation } from "@sifter/ai";
-import { InMemoryChangeStore, InMemoryImportPlanStore, InMemoryRuleStore } from "@sifter/app";
+import { InMemoryChangeStore, InMemoryImportPlanStore, InMemoryRuleStore, type StoredRule } from "@sifter/app";
 import { parseConfig } from "../src/config.js";
 import { COMMAND_LABEL } from "../src/cleanup.js";
 import { SIFTER_IMPORT_HEADER } from "../src/commandIntake.js";
@@ -478,6 +478,41 @@ describe("Pushover notifications", () => {
     const without = wired(config, notifyRule);
     await without.send();
     expect(without.mail.sent[0]!.text).toContain("Pushover isn't set up");
+  });
+
+  it("send one push with the code alone when a rule that notifies matches a code email, even one it trashes (decision 85)", async () => {
+    const settings = (codes: boolean) =>
+      parseConfig(JSON.stringify({ projectId: "my-sifter", ai: { provider: "gemini", model: "gemini-model", location: "us-central1" }, accounts: [{ address: ACCOUNT, pushover: { ...keys, codes } }] }));
+    const codeRule: Interpretation = { intent: "create", rule: { name: "Codes", criteria: { from: ["no-reply@acme.example"] }, actions: { notify: true, trash: true } } };
+    const run = async (codes: boolean, dkim: string, actions: object = { notify: true, trash: true }) => {
+      const mail = new FakeMailProvider(ACCOUNT);
+      const rules = new InMemoryRuleStore();
+      await rules.putRule(ACCOUNT, { id: "r1", ...codeRule.rule, actions, enforcement: "sifter", filterIds: [], adoptedFilterIds: [], changeId: "r1" } as StoredRule);
+      const notes: PushNote[] = [];
+      const handlers = createHandlers(settings(codes), {
+        mailFor: () => mail, ai: { interpret: async () => codeRule }, changes: new InMemoryChangeStore(), rules, processing: new InMemoryProcessingStateStore(),
+        notifierFor: () => ({ notify: async (note) => (notes.push(note), true) }), now: () => NOW,
+      });
+      await handlers.onDailyJob();
+      mail.addMessage({
+        labelIds: ["INBOX", "UNREAD"],
+        headers: { From: "no-reply@acme.example", To: ACCOUNT, Subject: "Your Acme Account Verification Code", "Message-ID": "<code-1@acme.example>", "Authentication-Results": `mx.google.com; dkim=${dkim} header.d=acme.example` },
+        text: "679817\n\nUse this code to verify your account.", snippet: "679817 Use this code to verify your account.", internalDate: NOW,
+      });
+      await handlers.onDailyJob();
+      return notes;
+    };
+    const [note, ...more] = await run(true, "pass");
+    expect(more).toEqual([]);
+    expect(note).toMatchObject({ title: "Code from acme.example", message: "679817", ttl: 900 });
+    expect(note!.url).toContain("rfc822msgid");
+    // The mail stays in the inbox here, where the code check would push it a second time.
+    expect(await run(true, "pass", { notify: true })).toHaveLength(1);
+    // An unsigned sender, or codes turned off: the subject, never the code.
+    for (const notes of [await run(true, "fail"), await run(false, "pass")]) {
+      expect(notes).toHaveLength(1);
+      expect(JSON.stringify(notes)).not.toContain("679817");
+    }
   });
 
   it("push nothing for an account without Pushover keys", async () => {
