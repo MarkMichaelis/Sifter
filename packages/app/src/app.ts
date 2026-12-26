@@ -1,5 +1,5 @@
 import { type Actions, type AnalysisFinding, analyzeRules, buildConsolidationPlan, criteriaLength, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, verifiedSenderDomain, type Enforcement, type GroupMember, type SenderIdentity } from "@sifter/core";
-import { notificationFor, type RuleNotifier } from "./notify.js";
+import { notificationFor, type RuleCodes, type RuleNotifier } from "./notify.js";
 import type { MailProvider } from "@sifter/gmail";
 import { applyChange, checkGroupFits, groupMembers, mergeMembers, ruleFilters, sameMember } from "./apply.js";
 import { memberCriteria, normalMember } from "./members.js";
@@ -50,6 +50,8 @@ export interface AppDependencies {
   importPlans?: ImportPlanStore;
   /** Sends a rule's Pushover notification (decision 68); without one, a rule that notifies is refused. */
   notifier?: RuleNotifier;
+  /** Finds verification codes for those notifications; without it, they show the subject. */
+  codes?: RuleCodes;
   now?: () => number;
 }
 
@@ -195,8 +197,11 @@ export function createApp(deps: AppDependencies) {
         // mail whose link can be pushed. A failed read pushes the Gmail link: the alert matters more than its button.
         const words = matching.flatMap((r) => (r.actions.notify && r.actions.notifyLink ? [r.actions.notifyLink] : []));
         const links = words.length && verifiedSenderDomain(headers) ? ((await getIfExists(deps.mail, messageId, [], true).catch(() => undefined))?.links ?? []) : [];
-        const note = notificationFor(ctx.account, headers, matching.some((r) => r.actions.trash), words.length ? { words, links } : undefined, ctx.ownerAddresses);
+        // A code email's push shows the code alone, which copies in one step, in place of the subject (decision 85).
+        const code = await deps.codes?.find(messageId);
+        const note = { ...notificationFor(ctx.account, headers, matching.some((r) => r.actions.trash), words.length ? { words, links } : undefined, ctx.ownerAddresses), ...code };
         const sent = deps.notifier ? await deps.notifier.notify(note).catch(() => false) : false;
+        if (sent && code) deps.codes?.sent(messageId);
         if (!sent) return matching.map((r) => r.id);
       }
       // Then out of the inbox in one call: Trash when any rule asks (it leaves the inbox too), else archive;

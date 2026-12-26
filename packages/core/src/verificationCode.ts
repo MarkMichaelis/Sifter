@@ -8,7 +8,7 @@ import { allHeaders, domainOf, firstHeader, parseAddress, type HeaderMap } from 
 
 /** Words that say a message carries a sign-in or verification code. */
 const KEYWORD =
-  /\b(?:(?:verification|security|one[- ]?time|single[- ]use|sign[- ]?in|log[- ]?in|login|confirmation|authentication|authorization|access|temporary|2fa|two[- ]factor|otp)\s+(?:code|pin|passcode)|one[- ]?time\s+password|passcode|otp|your code is|code to (?:log|sign)[- ]?in)\b/gi;
+  /\b(?:(?:verification|security|one[- ]?time|single[- ]use|sign[- ]?in|log[- ]?in|login|confirmation|authentication|authorization|access|temporary|2fa|two[- ]factor|otp)\s+(?:code|pin|passcode)|one[- ]?time\s+password|passcode|otp|your code is|(?:use|enter)\s+(?:this|the\s+following)\s+code\s+to\s+(?:verify|confirm|authenticate|log[- ]?in|sign[- ]?in)|code to (?:log|sign)[- ]?in)\b/gi;
 
 /**
  * A code: 4 to 8 digits (one space or hyphen allowed between two groups of 3
@@ -48,10 +48,11 @@ export function findVerificationCode(subject: string, text: string): string | un
   const found = new Set<string>();
   if (looksLikeCodeEmail(subject) && !PROMO.test(subject)) codesIn(allCodes(subject), 0, subject.length).forEach((c) => found.add(c));
   const cut = text.length > MAX_TEXT;
-  text = text.slice(0, MAX_TEXT);
+  // Layout (blank lines, indents) between a code and its words doesn't count toward the distance. A line break stays one, so it can't join two numbers.
+  text = text.slice(0, MAX_TEXT).replace(/\s{2,}/g, "\n");
   // Every code in the text is found once, in one pass; each keyword then picks from them by position.
   // A code near the cap may be cut short, or misread for want of what follows it (CODE looks up to 9 characters on), so it does not count.
-  const codes = allCodes(text).filter((c) => !cut || c.end <= MAX_TEXT - 10);
+  const codes = allCodes(text).filter((c) => !cut || c.end <= text.length - 10);
   let keywords = 0;
   for (const match of text.matchAll(KEYWORD)) {
     if (++keywords > MAX_KEYWORDS) break;

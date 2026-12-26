@@ -8,6 +8,16 @@ export interface RuleNote {
   message: string;
   url?: string;
   urlTitle?: string;
+  /** Seconds until Pushover deletes it from the owner's devices. */
+  ttl?: number;
+}
+
+/** Verification codes in the mail a notifying rule matches, so one push carries the code (decision 85). */
+export interface RuleCodes {
+  /** The push for the message's code, when it has one that may be pushed (decision 67). Never throws. */
+  find(messageId: string): Promise<Pick<RuleNote, "title" | "message" | "ttl"> | undefined>;
+  /** Told once Pushover took the code, so it isn't pushed again on its own. */
+  sent(messageId: string): void;
 }
 
 /** Sends a rule's notification; true when Pushover took it. Never throws. */

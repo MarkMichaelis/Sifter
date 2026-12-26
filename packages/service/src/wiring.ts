@@ -1,5 +1,5 @@
 import { createVertexAiClient, type AiClient } from "@sifter/ai";
-import { createApp, type BackupStore, type CallerContext, type ChangeStore, type ImportPlanStore, type RuleStore } from "@sifter/app";
+import { createApp, type BackupStore, type CallerContext, type ChangeStore, type ImportPlanStore, type RuleCodes, type RuleStore } from "@sifter/app";
 import { DelegatedTokenSource, GmailProvider, RuntimeTokenSource, type MailProvider } from "@sifter/gmail";
 import { createRuleSpreadsheet, DriveBackupStore, SheetsRuleStore } from "@sifter/sheets";
 import { cleanUpArchivedThread } from "./cleanup.js";
@@ -11,7 +11,7 @@ import { FirestoreAccountSettingsStore, FirestoreChangeStore, FirestoreImportPla
 import { offerFirstImport, type ImportOffers } from "./firstRun.js";
 import { createMessageHandler } from "./messageHandler.js";
 import { NotificationProcessor, type ProcessingStateStore } from "./notifications.js";
-import { pushVerificationCode } from "./verificationCodes.js";
+import { pushVerificationCode, verificationCodeNote } from "./verificationCodes.js";
 import { createPushoverNotifier, pushForReply, type Notifier, type ReplyKind } from "./pushover.js";
 import { log, RetryLaterError, type ServiceHandlers } from "./server.js";
 
@@ -85,9 +85,17 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     let app = apps.get(key);
     if (!app) {
       const notifier = notifierOf(key, "rules");
-      apps.set(key, (app = createApp({ mail: mailFor(key), changes: deps.changes, rules: deps.rules, ...(deps.backups ? { backups: deps.backups } : {}), ...(deps.importPlans ? { importPlans: deps.importPlans } : {}), ...(notifier ? { notifier } : {}), now })));
+      apps.set(key, (app = createApp({ mail: mailFor(key), changes: deps.changes, rules: deps.rules, ...(deps.backups ? { backups: deps.backups } : {}), ...(deps.importPlans ? { importPlans: deps.importPlans } : {}), ...(notifier ? { notifier } : {}), ...(notifierOf(key, "codes") ? { codes: codesFor(key) } : {}), now })));
     }
     return app;
+  }
+  /** Messages whose code a rule's notification already carried, until the code check that follows the rules. */
+  const codesSent = new Set<string>();
+  function codesFor(key: string): RuleCodes {
+    return {
+      find: (messageId) => verificationCodeNote({ mail: mailFor(key), owner: owner(key), now }, messageId),
+      sent: (messageId) => void codesSent.add(`${key} ${messageId}`),
+    };
   }
   const notifiers = new Map<string, Notifier>();
   /**
@@ -128,6 +136,7 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     handleCommand,
     (account, messageId) => appFor(account).enforceRules(ctxFor(account), messageId),
     async (account, messageId) => {
+      if (codesSent.delete(`${account.toLowerCase()} ${messageId}`)) return;
       const notifier = notifierOf(account, "codes");
       if (notifier) await pushVerificationCode({ mail: mailFor(account), owner: owner(account), notifier, now }, messageId);
     },
