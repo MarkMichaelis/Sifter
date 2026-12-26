@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { FakeMailProvider } from "@sifter/gmail";
 import type { AiClient, Interpretation } from "@sifter/ai";
 import { InMemoryChangeStore, InMemoryImportPlanStore, InMemoryRuleStore, type StoredRule } from "@sifter/app";
@@ -502,7 +502,12 @@ describe("Pushover notifications", () => {
       await handlers.onDailyJob();
       return notes;
     };
-    const [note, ...more] = await run(true, "pass");
+    const lines: string[] = [];
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation((line) => (lines.push(String(line)), true));
+    const [note, ...more] = await run(true, "pass").finally(() => stdout.mockRestore());
+    // The rule's push leaves the same trace in the log as a code pushed on its own (#197).
+    expect(lines.join("")).toMatch(/A verification code was found[\s\S]*Pushover took a verification code\./);
+    expect(lines.join("")).not.toContain("679817");
     expect(more).toEqual([]);
     expect(note).toMatchObject({ title: "Code from acme.example", message: "679817", ttl: 900 });
     expect(note!.url).toContain("rfc822msgid");
