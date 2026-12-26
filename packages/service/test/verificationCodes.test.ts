@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FakeMailProvider, GmailApiError } from "@sifter/gmail";
-import type { StatusRow } from "@sifter/app";
+import type { StatusLog, StatusRow } from "@sifter/app";
 import type { Notifier, PushNote } from "../src/pushover.js";
 import { CODE_MAX_AGE_MS, pushVerificationCode } from "../src/verificationCodes.js";
 
@@ -110,10 +110,10 @@ describe("pushing verification codes", () => {
   it("records what became of each code email, without the code or the subject", async () => {
     const t = setup();
     const rows: StatusRow[] = [];
-    const record = async (row: StatusRow) => void rows.push(row);
+    const status: StatusLog = (work) => work(async (row) => void rows.push(row));
     const run = async (extra: Parameters<typeof t.add>[0] = {}, notify: Notifier["notify"] = async () => true) => {
       rows.length = 0;
-      await pushVerificationCode({ ...t.deps, record, notifier: { notify } }, t.add(extra));
+      await pushVerificationCode({ ...t.deps, status, notifier: { notify } }, t.add(extra));
       expect(JSON.stringify(rows)).not.toMatch(/482913|sign-in code/);
       return rows.map((r) => r.status);
     };

@@ -59,12 +59,14 @@ export interface StatusRow {
   link?: string;
 }
 
-/** Where the application API records status rows. Recording is best effort: neither call ever throws. */
-export interface StatusLog {
-  record(row: StatusRow): Promise<void>;
-  /** Told when Sifter couldn't find out what to record. */
-  problem(error: unknown): void;
-}
+/** The status of a notification Pushover took. A later try of the same email never replaces it: the first one went out. */
+export const NOTIFICATION_TAKEN = "Pushover took the notification.";
+
+/**
+ * Runs work that finds out and records status rows. Best effort: it never
+ * throws, logs a failure, and stops waiting for work that takes too long.
+ */
+export type StatusLog = (work: (put: (row: StatusRow) => Promise<void>) => Promise<void>) => Promise<void>;
 
 /** Rules, groups and the log, per account. A Google Sheet per account in production (`@sifter/sheets`). */
 export interface RuleStore {
@@ -94,7 +96,7 @@ export interface RuleStore {
   putUnmanaged(account: string, entry: UnmanagedFilter): Promise<void>;
   /** Every filter Sifter leaves alone. */
   listUnmanaged(account: string): Promise<UnmanagedFilter[]>;
-  /** Records what happened to an email; recording the same ID again replaces its row. Sifter never reads it back. */
+  /** Records what happened to an email; recording the same ID again replaces its row, unless that says NOTIFICATION_TAKEN. */
   putStatus(account: string, row: StatusRow): Promise<void>;
 }
 
@@ -120,6 +122,7 @@ export class InMemoryRuleStore implements RuleStore {
   }
 
   async putStatus(account: string, row: StatusRow): Promise<void> {
+    if (this.statuses.get(key(account, row.id))?.status === NOTIFICATION_TAKEN) return;
     this.statuses.set(key(account, row.id), structuredClone(row));
   }
 

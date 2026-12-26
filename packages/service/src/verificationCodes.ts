@@ -1,5 +1,5 @@
 import { findVerificationCode, firstHeader, headersFromList, looksLikeCodeEmail, parseAddress, verifiedSenderDomain } from "@sifter/core";
-import { emailOf, notificationStatus, type StatusRow } from "@sifter/app";
+import { emailOf, notificationStatus, type StatusLog, type StatusRow } from "@sifter/app";
 import { GmailApiError, type MailProvider } from "@sifter/gmail";
 import type { OwnerConfig } from "./commandIntake.js";
 import type { Notifier, PushNote } from "./pushover.js";
@@ -15,8 +15,8 @@ export interface CodePushDependencies {
   owner: OwnerConfig;
   notifier: Notifier;
   now: () => number;
-  /** Records what became of a code email, for the Status tab; never throws. */
-  record?: (row: StatusRow) => Promise<void>;
+  /** Records what became of a code email. */
+  status?: StatusLog;
   log?: typeof serviceLog;
 }
 
@@ -28,7 +28,7 @@ export interface CodePushDependencies {
  * domain. Never throws and never changes the mailbox: a failure is logged,
  * and so is why a code email gives no push, without its content (#197).
  */
-export async function verificationCodeNote(deps: Omit<CodePushDependencies, "notifier" | "record">, messageId: string): Promise<PushNote | undefined> {
+export async function verificationCodeNote(deps: Omit<CodePushDependencies, "notifier" | "status">, messageId: string): Promise<PushNote | undefined> {
   return (await findCode(deps, messageId))?.note;
 }
 
@@ -40,7 +40,7 @@ interface CodeEmail {
 }
 
 /** What verificationCodeNote found; undefined for mail that isn't a code email, or that couldn't be read. */
-async function findCode(deps: Omit<CodePushDependencies, "notifier" | "record">, messageId: string): Promise<CodeEmail | undefined> {
+async function findCode(deps: Omit<CodePushDependencies, "notifier" | "status">, messageId: string): Promise<CodeEmail | undefined> {
   const log = deps.log ?? serviceLog;
   try {
     const message = await deps.mail.getMessage(messageId, { headers: ["From", "Subject", "Authentication-Results", "Message-ID"] });
@@ -94,18 +94,18 @@ export async function pushVerificationCode(deps: CodePushDependencies, messageId
   const email = await findCode(deps, messageId);
   if (!email) return "skipped";
   if (!email.note) {
-    await deps.record?.(email.row(email.missing!));
+    await deps.status?.((put) => put(email.row(email.missing!)));
     return "skipped";
   }
   let reason: string | undefined;
   try {
     const taken = await deps.notifier.notify(email.note, (why) => void (reason = why));
     log(taken ? "INFO" : "WARNING", taken ? "Pushover took a verification code." : "Pushover didn't take a verification code.", { messageId });
-    await deps.record?.(email.row(notificationStatus(taken, reason)));
+    await deps.status?.((put) => put(email.row(notificationStatus(taken, reason))));
     return taken ? "pushed" : "skipped";
   } catch (error) {
     log("WARNING", "Couldn't push a verification code; skipped.", { messageId, error: error instanceof Error ? error.name : "error" });
-    await deps.record?.(email.row(notificationStatus(false)));
+    await deps.status?.((put) => put(email.row(notificationStatus(false))));
     return "skipped";
   }
 }
