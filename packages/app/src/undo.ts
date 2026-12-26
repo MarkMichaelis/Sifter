@@ -70,6 +70,7 @@ export async function undoChange(deps: ApplyDependencies, ctx: CallerContext, ch
 
   try {
     let afterCommit: (() => Promise<void>) | undefined;
+    let result = change.result;
     if (change.kind === "remove_member") {
       await restoreMember(deps, ctx, change.rule.group!, change.member!, change.result?.affectedRules ?? [], createFilter);
       await deps.rules.logChange(ctx.account, { ...removalEntry(change, change.id, deps.now(), []), action: "created" });
@@ -85,9 +86,11 @@ export async function undoChange(deps: ApplyDependencies, ctx: CallerContext, ch
     } else {
       const removed = await removeRule(deps, ctx, change.id, change.rule, change.result, createFilter);
       await deps.rules.logChange(ctx.account, removalEntry(change, change.id, deps.now(), removed.filterIds));
+      // What went, not what the apply made: a filter handed over to this rule since then was removed too.
+      if (result && !result.group) result = { ...result, filterIds: removed.filterIds, adoptedFilterIds: [] };
     }
     const { progress: _done, ...rest } = change;
-    const undone: Change = { ...rest, status: "undone" };
+    const undone: Change = { ...rest, status: "undone", ...(result ? { result } : {}) };
     await deps.changes.replace(undone, change.version, mine);
     await afterCommit?.().catch(() => undefined);
     return undone;

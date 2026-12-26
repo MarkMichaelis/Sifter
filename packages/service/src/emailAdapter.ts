@@ -25,6 +25,7 @@ import {
   type App,
   type CallerContext,
   type Change,
+  type ForwardingFilter,
   type ImportPlan,
   type StoredGroup,
   type StoredRule,
@@ -276,7 +277,7 @@ async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comma
     }
     throw error;
   }
-  const summary = renderApplied(applied);
+  const summary = renderApplied(applied, applied.kind === "delete" ? await forwardingLeft(deps, ctx, applied) : undefined);
   // Applied without a preview: the confirmation goes straight to Trash (spec step 6, decision 5).
   const outcome = await reply(deps, command, "applied", summary, change.id, undefined, { silent: isSilent(command) });
   // Step 8: the change's commands and Sifter's earlier replies go to Trash.
@@ -379,7 +380,7 @@ async function undoAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comman
     }
     throw error;
   }
-  return reply(deps, command, "undone", renderUndone(undone), undone.id);
+  return reply(deps, command, "undone", renderUndone(undone, await forwardingLeft(deps, ctx, undone)), undone.id);
 }
 
 /** Step 6: the command's thread already holds Sifter's reply to it. Only one you sent counts, since anyone can add the header. */
@@ -1043,14 +1044,51 @@ function describeRule(rule: StoredRule): string {
 
 const withoutForward = ({ forwardTo: _forward, ...rest }: Actions): Actions => rest;
 
-/** Sifter never deletes a filter it didn't make, so an identical forwarding filter made by hand would go on forwarding. */
-function keptForwarding(change: Change): string {
+/** At most this many filters are named in a reply. */
+const MAX_FORWARDING_NAMED = 5;
+
+/**
+ * What still forwards to the address of a rule just undone or deleted
+ * (decision 86): Sifter never deletes a filter it didn't make, and other rules
+ * may forward there too. With no list, the check failed, so nothing is claimed.
+ */
+function stillForwarding(change: Change, left: readonly ForwardingFilter[] | undefined): string {
   const to = change.rule.actions.forwardTo;
-  return to ? ` If you had made the same filter yourself in Gmail, it still forwards to ${to}; delete it in Gmail's settings to stop that.` : "";
+  if (!to) return "";
+  if (!left) return ` Sifter couldn't check whether another Gmail filter still forwards to ${to}; to see, look in Gmail's Settings, Filters and Blocked Addresses.`;
+  if (!left.length) return ` No Gmail filter forwards to ${to} any more.`;
+  const named = left.slice(0, MAX_FORWARDING_NAMED).map((f) => (f.rule !== undefined ? `your rule "${clean(f.rule)}"` : `a filter not made by a Sifter rule, \`${clean(gmailCriteriaText(f.criteria), 300)}\``));
+  const more = left.length > named.length ? `; and ${left.length - named.length} more` : "";
+  const own = left.some((f) => f.rule === undefined) ? " Delete a filter that isn't a Sifter rule in Gmail's Settings, Filters and Blocked Addresses, if you don't want it." : "";
+  return ` Still forwarding to ${to}: ${named.join("; ")}${more}.${own}`;
 }
 
-/** The reply to an undo. */
-export function renderUndone(change: Change): string {
+/** What a filter matches, as Gmail holds it, written like a Gmail search. */
+function gmailCriteriaText(c: ForwardingFilter["criteria"]): string {
+  const parts = [
+    c.from && `from:(${c.from})`,
+    c.to && `to:(${c.to})`,
+    c.subject && `subject:(${c.subject})`,
+    c.query,
+    c.negatedQuery && `-{${c.negatedQuery}}`,
+    c.hasAttachment && "has:attachment",
+    c.size && `${c.sizeComparison === "smaller" ? "smaller" : "larger"}:${c.size}`,
+  ].filter(Boolean);
+  return parts.join(" ") || "all mail";
+}
+
+/** The filters that still forward, or undefined when Gmail or the rules Sheet can't say: the change is done, so that never fails its reply. */
+async function forwardingLeft(deps: EmailAdapterDeps, ctx: CallerContext, change: Change): Promise<ForwardingFilter[] | undefined> {
+  try {
+    return await deps.app.filtersStillForwarding(ctx, change);
+  } catch (error) {
+    log("WARNING", "Couldn't check which filters still forward.", { account: ctx.account, changeId: change.id, error: error instanceof Error ? error.name : "error" });
+    return undefined;
+  }
+}
+
+/** The reply to an undo; `left` holds the filters that still forward where the rule did, when that is known. */
+export function renderUndone(change: Change, left?: readonly ForwardingFilter[]): string {
   const result = change.result;
   if (change.kind === "remove_member") {
     return `Put ${clean(change.member!.value, 200)} back in "${clean(change.rule.group!, 80)}", and the rules that named it back as they were.`;
@@ -1064,11 +1102,11 @@ export function renderUndone(change: Change): string {
     return `${name}: its senders are out of the group ${clean(result.group, 80)}, except any another rule still names, and the group's filters were rebuilt.\n${sorted}`;
   }
   const made = (result?.filterIds ?? []).filter((id) => !result?.adoptedFilterIds.includes(id)).length;
-  return `${name}: the rule and the ${made} Gmail filter${made === 1 ? "" : "s"} Sifter made for it are removed. Filters that existed before Sifter, or that another rule also uses, stay.${keptForwarding(change)}\n${sorted}`;
+  return `${name}: the rule and the ${made} Gmail filter${made === 1 ? "" : "s"} Sifter made for it are removed. Filters that existed before Sifter, or that another rule also uses, stay.${stillForwarding(change, left)}\n${sorted}`;
 }
 
-/** The confirmation email. */
-export function renderApplied(change: Change): string {
+/** The confirmation email; `left` as for renderUndone, for a delete. */
+export function renderApplied(change: Change, left?: readonly ForwardingFilter[]): string {
   const result = change.result;
   const filters = result?.filterIds.length ?? 0;
   if (change.kind === "remove_member") {
@@ -1081,7 +1119,7 @@ export function renderApplied(change: Change): string {
   if (change.kind === "delete") {
     const what = result?.group
       ? `its senders are out of the group "${clean(result.group, 80)}", except any another rule still names.`
-      : `${filters} Gmail filter${filters === 1 ? "" : "s"} removed. Filters that existed before Sifter, or that another rule also uses, stay.${keptForwarding(change)}`;
+      : `${filters} Gmail filter${filters === 1 ? "" : "s"} removed. Filters that existed before Sifter, or that another rule also uses, stay.${stillForwarding(change, left)}`;
     return [`Deleted "${clean(change.rule.name)}": ${what}`, "Messages it already sorted stay where they are.", 'Reply "undo" to bring it back.'].join("\n");
   }
   const lines = [

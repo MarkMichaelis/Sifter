@@ -1,6 +1,7 @@
-import { canonicalAddress, type Actions, type Criteria } from "@sifter/core";
+import { canonicalAddress, type Actions, type Criteria, type ExistingFilter } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
 import type { ChangeStore } from "./changeStore.js";
+import type { RuleStore } from "./ruleStore.js";
 import { ForwardingWaitError, PlanError, type CallerContext, type Change, type RuleInput } from "./types.js";
 
 /**
@@ -116,4 +117,28 @@ function narrowed(criteria: Criteria, ctx: CallerContext): boolean {
       return !own.has(entry) && (/^[^@]+@/.test(entry) || !ownDomains.has(entry.replace(/^@/, "")));
     });
   return others(criteria.to) || others(criteria.cc) || others(criteria.deliveredTo);
+}
+
+/** A Gmail filter that forwards: the Sifter rule it belongs to, or else what it matches, as Gmail holds it. */
+export interface ForwardingFilter {
+  rule?: string;
+  criteria: ExistingFilter["criteria"];
+}
+
+/**
+ * The mailbox's filters that still forward to a change's address once the
+ * change is undone, or its delete applied (decision 86). Gmail may still list
+ * a filter just deleted, so the ones the change removed don't count, unless
+ * another rule took one over.
+ */
+export async function filtersStillForwarding(deps: { mail: MailProvider; rules: RuleStore }, ctx: CallerContext, change: Change): Promise<ForwardingFilter[]> {
+  const address = change.rule.actions.forwardTo;
+  if (!address) return [];
+  const [filters, rules] = await Promise.all([deps.mail.listFilters(), deps.rules.listRules(ctx.account)]);
+  const removed = new Set((change.result?.filterIds ?? []).filter((id) => !change.result?.adoptedFilterIds.includes(id)));
+  return filters
+    .filter((f) => f.forward && canonicalAddress(f.forward) === canonicalAddress(address))
+    .map((f) => ({ id: f.id, rule: rules.find((r) => r.filterIds.includes(f.id))?.name, criteria: f.criteria }))
+    .filter((f) => f.rule !== undefined || !removed.has(f.id))
+    .map(({ rule, criteria }) => ({ ...(rule !== undefined ? { rule } : {}), criteria }));
 }
