@@ -1,11 +1,11 @@
 import { type Actions, type AnalysisFinding, analyzeRules, buildConsolidationPlan, criteriaLength, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, verifiedSenderDomain, type Enforcement, type GroupMember, type SenderIdentity } from "@sifter/core";
-import { notificationFor, type RuleCodes, type RuleNotifier } from "./notify.js";
+import { emailOf, notificationFor, notificationStatus, STATUS_HEADERS, type RuleCodes, type RuleNotifier } from "./notify.js";
 import type { MailProvider } from "@sifter/gmail";
 import { applyChange, checkGroupFits, groupMembers, mergeMembers, ruleFilters, sameMember } from "./apply.js";
 import { memberCriteria, normalMember } from "./members.js";
 import { undoChange } from "./undo.js";
 import type { ChangeStore } from "./changeStore.js";
-import type { RuleStore, StoredGroup, StoredRule } from "./ruleStore.js";
+import type { RuleStore, StatusLog, StoredGroup, StoredRule } from "./ruleStore.js";
 import type { ImportPlan, ImportPlanStore } from "./importPlanStore.js";
 import { buildPreview, getIfExists } from "./preview.js";
 import { ChangeNotPendingError, PlanError, type CallerContext, type Change, type RuleInput } from "./types.js";
@@ -52,6 +52,8 @@ export interface AppDependencies {
   notifier?: RuleNotifier;
   /** Finds verification codes for those notifications; without it, they show the subject. */
   codes?: RuleCodes;
+  /** Records what happened to each email a rule notifies about or forwards; without it, nothing is recorded. */
+  status?: StatusLog;
   now?: () => number;
 }
 
@@ -102,6 +104,40 @@ export function createApp(deps: AppDependencies) {
     const enforcement = enforcementFor(rule.criteria, rule.actions);
     const preview = await buildPreview(deps.mail, ctx, rule.criteria, previewedBy(rule, enforcement));
     return { rule, enforcement, filters: ruleFilters(rule.criteria, rule.actions, enforcement), preview, ...(forwarding ? { forwarding } : {}) };
+  }
+
+  /**
+   * Records each rule whose Gmail filter should have forwarded a new message
+   * (spec: The Status tab). Gmail forwards by itself and says nothing about
+   * it, so the row only says that the message matched. The rule's own search
+   * decides, as Gmail reads it; its headers count too, since a message can
+   * take a moment to become searchable. Never throws.
+   */
+  async function recordForwards(ctx: CallerContext, rules: readonly StoredRule[], messageId: string): Promise<void> {
+    const forwarding = rules.filter((r) => r.actions.forwardTo);
+    if (!deps.status || !forwarding.length) return;
+    try {
+      const message = await getIfExists(deps.mail, messageId, [...new Set([...SIFTER_HEADERS, ...STATUS_HEADERS])]);
+      // Filters see only mail that arrives, and Gmail forwards no spam.
+      if (!message || message.labelIds.some((l) => l === "SENT" || l === "DRAFT" || l === "SPAM")) return;
+      const headers = headersFromList(message.headers);
+      for (const rule of forwarding) {
+        const matched =
+          matchesHeaders(rule.criteria, headers) ||
+          // Gmail searches by the second, so start just before the message.
+          (await deps.mail.search(rule.criteria, { receivedSince: message.internalDate - 1000, includeSpamTrash: true })).ids.includes(messageId);
+        if (!matched) continue;
+        await deps.status.record({
+          id: `${messageId} forward ${rule.id}`,
+          ...emailOf(ctx.account, message, headers),
+          what: `Forward to ${rule.actions.forwardTo}`,
+          rule: rule.name,
+          status: "Matched the rule. Gmail does the forwarding and doesn't tell Sifter whether it was sent.",
+        });
+      }
+    } catch (error) {
+      deps.status.problem(error);
+    }
   }
 
   return {
@@ -164,7 +200,17 @@ export function createApp(deps: AppDependencies) {
      * out of the inbox is left alone, and the other actions repeat harmlessly.
      */
     async enforceRules(ctx: CallerContext, messageId: string): Promise<string[]> {
-      const rules = (await deps.rules.listRules(ctx.account)).filter((r) => r.enforcement === "sifter");
+      const all = await deps.rules.listRules(ctx.account);
+      try {
+        return await this.enforceSifterRules(ctx, all, messageId);
+      } finally {
+        await recordForwards(ctx, all, messageId);
+      }
+    },
+
+    /** The part of enforceRules that acts. */
+    async enforceSifterRules(ctx: CallerContext, all: readonly StoredRule[], messageId: string): Promise<string[]> {
+      const rules = all.filter((r) => r.enforcement === "sifter");
       if (!rules.length) return [];
       const names = rules.flatMap((r) => (r.criteria.header ? [r.criteria.header.name] : []));
       const message = await getIfExists(deps.mail, messageId, [...new Set([...SIFTER_HEADERS, ...names])]);
@@ -200,7 +246,15 @@ export function createApp(deps: AppDependencies) {
         // A code email's push shows the code alone, which copies in one step, in place of the subject (decision 85).
         const code = await deps.codes?.find(messageId);
         const note = { ...notificationFor(ctx.account, headers, matching.some((r) => r.actions.trash), words.length ? { words, links } : undefined, ctx.ownerAddresses), ...code };
-        const sent = deps.notifier ? await deps.notifier.notify(note).catch(() => false) : false;
+        let reason: string | undefined;
+        const sent = deps.notifier ? await deps.notifier.notify(note, (why) => void (reason = why)).catch(() => false) : false;
+        await deps.status?.record({
+          id: `${messageId} notification`,
+          ...emailOf(ctx.account, message, headers),
+          what: "Phone notification",
+          rule: matching.filter((r) => r.actions.notify).map((r) => r.name).join(", "),
+          status: notificationStatus(sent, reason),
+        });
         if (sent && code) deps.codes?.sent(messageId);
         if (!sent) return matching.map((r) => r.id);
       }

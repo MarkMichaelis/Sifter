@@ -1,6 +1,7 @@
 import { getDomain } from "tldts";
 import { canonicalAddress, domainOf, firstHeader, gmailPhoneSearchUrl, gmailSearchUrl, parseAddress, parseAddressList, verifiedSenderDomain, type HeaderMap } from "@sifter/core";
 import type { MailLink } from "@sifter/gmail";
+import type { StatusRow } from "./ruleStore.js";
 
 /** One Pushover notification. */
 export interface RuleNote {
@@ -20,9 +21,30 @@ export interface RuleCodes {
   sent(messageId: string): void;
 }
 
-/** Sends a rule's notification; true when Pushover took it. Never throws. */
+/** Sends a rule's notification; true when Pushover took it, else `failed` is told why. Never throws. */
 export interface RuleNotifier {
-  notify(note: RuleNote): Promise<boolean>;
+  notify(note: RuleNote, failed?: (reason: string) => void): Promise<boolean>;
+}
+
+/** The Status tab's words for a phone notification (spec: The Status tab). Taking it isn't showing it on a phone. */
+export function notificationStatus(taken: boolean, reason?: string): string {
+  return taken ? "Pushover took the notification." : `Failed: ${reason ? `Pushover said "${reason}"` : "Pushover didn't take the notification"}.`;
+}
+
+/** The headers `emailOf` reads. */
+export const STATUS_HEADERS = ["From", "Message-ID"] as const;
+
+/** Which email a status row is about: when it came, its sender's address, and a link that opens it in Gmail. */
+export function emailOf(account: string, message: { internalDate: number }, headers: HeaderMap): Pick<StatusRow, "received" | "from" | "link"> {
+  const id = messageIdOf(headers);
+  const link = id ? gmailSearchUrl(account, `rfc822msgid:${id} in:anywhere`) : undefined;
+  return { received: message.internalDate, from: parseAddress(firstHeader(headers, "From"))?.address ?? "(unknown)", ...(link ? { link } : {}) };
+}
+
+/** The Message-ID, when it is safe to search for. */
+function messageIdOf(headers: HeaderMap): string | undefined {
+  const id = firstHeader(headers, "Message-ID")?.trim().replace(/^<(.*)>$/, "$1");
+  return id && MESSAGE_ID.test(id) ? id : undefined;
 }
 
 /** Pushover's longest message (subject and recipient line together), and its longest link. */
@@ -72,8 +94,8 @@ export function notificationFor(
   const title = verified ? `Mail from ${verified}` : from ? `Mail from ${domainOf(from)} (not verified)` : "Mail from an unknown sender";
 
   // The message itself, by its Message-ID, anywhere in the mailbox; or else where it went.
-  const id = firstHeader(headers, "Message-ID")?.trim().replace(/^<(.*)>$/, "$1");
-  const byId = id && MESSAGE_ID.test(id) ? gmailPhoneSearchUrl(account, `rfc822msgid:${id} in:anywhere`) : undefined;
+  const id = messageIdOf(headers);
+  const byId = id ? gmailPhoneSearchUrl(account, `rfc822msgid:${id} in:anywhere`) : undefined;
   // The inbox needs no search, and the Gmail app opens it, so it keeps the web link; the rest need the phone link (#148).
   const url = byId && byId.length <= MAX_URL ? byId : trashed ? gmailPhoneSearchUrl(account, "in:trash") : gmailSearchUrl(account, "in:inbox");
   // The rule's named link, only from a verified sender and only to its own domain (decision 69).

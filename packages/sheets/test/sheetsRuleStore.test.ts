@@ -192,6 +192,21 @@ describe("SheetsRuleStore", () => {
     expect(await racing.listUnmanaged(ACCOUNT)).toEqual([]);
   });
 
+  it("keeps one Status row per email and kind, as plain text, adding the tab to an older spreadsheet", async () => {
+    const { sheets, id, store } = await sheetsStore();
+    sheets.spreadsheets.get(id)!.delete("Status");
+    const row = { id: "m1 code", received: Date.UTC(2026, 11, 26, 17, 34, 49), from: "a@b.example", what: "Phone notification", rule: "=1+1", status: "Failed.", link: "https://mail.example/#m1" };
+    await store.putStatus(ACCOUNT, row);
+    await store.putStatus(ACCOUNT, { ...row, status: "Pushover took the notification." });
+    const { link: _link, ...other } = row;
+    await store.putStatus(ACCOUNT, { ...other, id: "m2 code" });
+    expect(sheets.tab(id, "Status")).toEqual([
+      ["ID", "Received (UTC)", "From", "What", "Rule", "Status", "Email"],
+      ["m1 code", "2026-12-26 17:34:49", "a@b.example", "Phone notification", "=1+1", "Pushover took the notification.", "https://mail.example/#m1"],
+      ["m2 code", "2026-12-26 17:34:49", "a@b.example", "Phone notification", "=1+1", "Failed.", ""],
+    ]);
+  });
+
   it("refuses a hand-edited Unmanaged row that isn't a filter", async () => {
     const { sheets, id, store } = await sheetsStore();
     await store.putUnmanaged(ACCOUNT, { filterId: "f7", reason: "It forwards mail.", filter: { id: "f7", criteria: {}, addLabels: [], removeLabels: [] } });

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { Actions, GroupActions, Criteria, Enforcement, GroupMember } from "@sifter/core";
-import type { LogEntry, RuleStore, StoredGroup, StoredRule, UnmanagedFilter } from "@sifter/app";
+import type { LogEntry, RuleStore, StatusRow, StoredGroup, StoredRule, UnmanagedFilter } from "@sifter/app";
 import type { TokenSource } from "@sifter/gmail";
 
 const BASE = "https://sheets.googleapis.com/v4/spreadsheets";
@@ -24,6 +24,7 @@ export const SHEET_TABS = {
   Groups: ["Name", "Actions", "Members", "Filter IDs", "Adopted filter IDs", "Stale filter IDs"],
   Log: ["Change ID", "Action", "Time", "Rule ID", "Name", "Group", "Criteria", "Actions", "Filter IDs"],
   Unmanaged: ["Filter ID", "Reason", "Filter"],
+  Status: ["ID", "Received (UTC)", "From", "What", "Rule", "Status", "Email"],
 } as const;
 type Tab = keyof typeof SHEET_TABS;
 /**
@@ -31,7 +32,7 @@ type Tab = keyof typeof SHEET_TABS;
  * spreadsheet is added, with its header row, when first used. The first tabs
  * are never re-added: a missing Rules tab is an error, not an empty list.
  */
-const ADDED_LATER: ReadonlySet<Tab> = new Set<Tab>(["Unmanaged"]);
+const ADDED_LATER: ReadonlySet<Tab> = new Set<Tab>(["Unmanaged", "Status"]);
 
 /** A Sheets API call failed. */
 export class SheetsApiError extends Error {
@@ -200,6 +201,11 @@ export class SheetsRuleStore implements RuleStore {
 
   async listUnmanaged(account: string): Promise<UnmanagedFilter[]> {
     return this.parseAll(account, "Unmanaged", unmanagedFromRow);
+  }
+
+  async putStatus(account: string, row: StatusRow): Promise<void> {
+    const received = new Date(row.received).toISOString().slice(0, 19).replace("T", " ");
+    await this.upsert(account, "Status", (key) => key === row.id, [row.id, received, row.from, row.what, row.rule, row.status, row.link ?? ""]);
   }
 
   private spreadsheet(account: string): string {

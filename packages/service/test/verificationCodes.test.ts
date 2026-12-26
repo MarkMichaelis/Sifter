@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FakeMailProvider, GmailApiError } from "@sifter/gmail";
-import type { PushNote } from "../src/pushover.js";
+import type { StatusRow } from "@sifter/app";
+import type { Notifier, PushNote } from "../src/pushover.js";
 import { CODE_MAX_AGE_MS, pushVerificationCode } from "../src/verificationCodes.js";
 
 const ACCOUNT = "user@example.com";
@@ -104,5 +105,26 @@ describe("pushing verification codes", () => {
     };
     expect(await pushVerificationCode(t.deps, "m1")).toBe("skipped");
     expect(t.logs).toEqual(['Couldn\'t check a message for a verification code; skipped. {"messageId":"m1","error":"GmailApiError","status":403}']);
+  });
+
+  it("records what became of each code email, without the code or the subject", async () => {
+    const t = setup();
+    const rows: StatusRow[] = [];
+    const record = async (row: StatusRow) => void rows.push(row);
+    const run = async (extra: Parameters<typeof t.add>[0] = {}, notify: Notifier["notify"] = async () => true) => {
+      rows.length = 0;
+      await pushVerificationCode({ ...t.deps, record, notifier: { notify } }, t.add(extra));
+      expect(JSON.stringify(rows)).not.toMatch(/482913|sign-in code/);
+      return rows.map((r) => r.status);
+    };
+    expect(await run()).toEqual(["Pushover took the notification."]);
+    expect(rows[0]).toMatchObject({ id: expect.stringMatching(/ code$/), from: "no-reply@acme.example", what: "Phone notification", rule: "Verification code", received: NOW - 60_000 });
+    expect(await run({}, async (_note, failed) => (failed?.("user key is invalid"), false))).toEqual(['Failed: Pushover said "user key is invalid".']);
+    expect(await run({}, async () => { throw new Error("boom"); })).toEqual(["Failed: Pushover didn't take the notification."]);
+    expect(await run({ internalDate: NOW - CODE_MAX_AGE_MS - 1 })).toEqual(["Not sent: the email reached Sifter more than 10 minutes after it arrived."]);
+    expect(await run({ headers: { "Authentication-Results": "" } })).toEqual(["Not sent: the email isn't signed by its sender's domain, so it could be forged."]);
+    expect(await run({ text: "Your sign-in code is in the app." })).toEqual(["Not sent: Sifter found no single code in the email."]);
+    // Ordinary mail gets no row.
+    expect(await run({ headers: { Subject: "Hello" }, text: "Lunch?" })).toEqual([]);
   });
 });

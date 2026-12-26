@@ -9,7 +9,7 @@ import { FIRST_IMPORT_ID } from "../src/firstRun.js";
 import { InMemoryProcessingStateStore } from "../src/notifications.js";
 import type { PushNote } from "../src/pushover.js";
 import { RetryLaterError } from "../src/server.js";
-import { createHandlers, productionDependencies } from "../src/wiring.js";
+import { createHandlers, productionDependencies, STATUS_WAIT_MS } from "../src/wiring.js";
 
 const ACCOUNT = "user@example.com";
 const NOW = Date.UTC(2026, 11, 7);
@@ -456,6 +456,46 @@ describe("Pushover notifications", () => {
     });
     await t.handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: t.mail.historyId });
     expect(t.notes.map((n) => n.note)).toEqual([{ title: "Code from acme.example", message: "482913", ttl: 900 }]);
+  });
+
+  it("put what became of a code email in the account's Status tab, and never fail or wait long for it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const mail = new FakeMailProvider(ACCOUNT);
+      const rules = new InMemoryRuleStore();
+      const handlers = createHandlers(withPushover, {
+        mailFor: () => mail,
+        ai: { interpret: async () => createRule },
+        changes: new InMemoryChangeStore(),
+        rules,
+        processing: new InMemoryProcessingStateStore(),
+        notifierFor: () => ({ notify: async (_note, failed) => (failed?.("user key is invalid"), false) }),
+        now: () => NOW,
+      });
+      await handlers.onDailyJob();
+      const receive = () => {
+        mail.addMessage({
+          labelIds: ["INBOX", "UNREAD"],
+          headers: { From: "no-reply@acme.example", To: ACCOUNT, Subject: "Your verification code", "Authentication-Results": "mx.google.com; dkim=pass header.i=@acme.example" },
+          text: "Your verification code is 482913.",
+          snippet: "Your verification code is 482913.",
+          internalDate: NOW,
+        });
+        return handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: mail.historyId });
+      };
+      await receive();
+      expect(rules.listStatus(ACCOUNT).map((r) => r.status)).toEqual(['Failed: Pushover said "user key is invalid".']);
+      rules.putStatus = async () => {
+        throw new Error("Sheets is down");
+      };
+      await expect(receive()).resolves.toBeUndefined();
+      rules.putStatus = () => new Promise<void>(() => undefined);
+      const slow = receive();
+      await vi.advanceTimersByTimeAsync(STATUS_WAIT_MS);
+      await expect(slow).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("let a rule send a notification whenever the account has keys, even with codes and reply notes off", async () => {

@@ -118,6 +118,22 @@ describe("Pushover notifier", () => {
   });
 });
 
+describe("why Pushover didn't take a notification", () => {
+  const reasons = async (answer: () => Response) => {
+    const told: string[] = [];
+    const notifier = createPushoverNotifier({ ...KEYS, fetch: (async () => answer()) as unknown as typeof fetch, sleep: async () => undefined, log: () => undefined });
+    await notifier.notify({ title: "Code from acme.example", message: "482913" }, (reason) => void told.push(reason));
+    return told;
+  };
+
+  it("is told to the caller once, and not when Pushover took it", async () => {
+    expect(await reasons(() => new Response("{}"))).toEqual([]);
+    expect(await reasons(() => new Response(JSON.stringify({ errors: ["user key is invalid", "bad 482913"] }), { status: 400 }))).toEqual(["user key is invalid; bad [hidden]"]);
+    expect(await reasons(() => new Response("", { status: 429 }))).toEqual(["status 429"]);
+    expect(await reasons(() => new Response("", { status: 503 }))).toEqual(["status 503"]);
+  });
+});
+
 describe("checking the keys at start", () => {
   const check = async (answer: () => Response) => {
     const logs: unknown[] = [];

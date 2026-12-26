@@ -1,5 +1,5 @@
 import { createVertexAiClient, type AiClient } from "@sifter/ai";
-import { createApp, type BackupStore, type CallerContext, type ChangeStore, type ImportPlanStore, type RuleCodes, type RuleStore } from "@sifter/app";
+import { createApp, type BackupStore, type CallerContext, type ChangeStore, type ImportPlanStore, type RuleCodes, type RuleStore, type StatusLog } from "@sifter/app";
 import { DelegatedTokenSource, GmailProvider, RuntimeTokenSource, type MailProvider } from "@sifter/gmail";
 import { createRuleSpreadsheet, DriveBackupStore, SheetsRuleStore } from "@sifter/sheets";
 import { cleanUpArchivedThread } from "./cleanup.js";
@@ -17,6 +17,8 @@ import { log, RetryLaterError, type ServiceHandlers } from "./server.js";
 
 /** The title of the rules Sheet Sifter makes in each account's Drive. */
 export const RULE_SHEET_TITLE = "Sifter rules";
+/** How long recording a status row may hold up the account's mail; a slower write still finishes. */
+export const STATUS_WAIT_MS = 15_000;
 /** How long one call to the AI may take, so a hung call can't outlast the message's time budget. */
 export const AI_TIMEOUT_MS = 60_000;
 
@@ -85,9 +87,23 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     let app = apps.get(key);
     if (!app) {
       const notifier = notifierOf(key, "rules");
-      apps.set(key, (app = createApp({ mail: mailFor(key), changes: deps.changes, rules: deps.rules, ...(deps.backups ? { backups: deps.backups } : {}), ...(deps.importPlans ? { importPlans: deps.importPlans } : {}), ...(notifier ? { notifier } : {}), ...(notifierOf(key, "codes") ? { codes: codesFor(key) } : {}), now })));
+      apps.set(key, (app = createApp({ mail: mailFor(key), changes: deps.changes, rules: deps.rules, ...(deps.backups ? { backups: deps.backups } : {}), ...(deps.importPlans ? { importPlans: deps.importPlans } : {}), ...(notifier ? { notifier } : {}), ...(notifierOf(key, "codes") ? { codes: codesFor(key) } : {}), status: statusFor(key), now })));
     }
     return app;
+  }
+  /** The account's Status tab (decision 87). Best effort: a failure is logged, and a slow write isn't waited for. */
+  function statusFor(key: string): StatusLog {
+    const problem = (error: unknown) => log("WARNING", "Couldn't record an email's status.", { account: key, error: error instanceof Error ? error.name : "error" });
+    return {
+      problem,
+      async record(row) {
+        let timer: NodeJS.Timeout | undefined;
+        const enough = new Promise<void>((resolve) => (timer = setTimeout(resolve, STATUS_WAIT_MS)));
+        const write = (async () => deps.rules.putStatus(key, row))().catch(problem);
+        await Promise.race([write, enough]);
+        clearTimeout(timer);
+      },
+    };
   }
   /** Messages whose code a rule's notification already carried, until the code check that follows the rules. */
   const codesSent = new Set<string>();
@@ -141,7 +157,7 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     async (account, messageId) => {
       if (codesSent.delete(`${account.toLowerCase()} ${messageId}`)) return;
       const notifier = notifierOf(account, "codes");
-      if (notifier) await pushVerificationCode({ mail: mailFor(account), owner: owner(account), notifier, now }, messageId);
+      if (notifier) await pushVerificationCode({ mail: mailFor(account), owner: owner(account), notifier, now, record: statusFor(account.toLowerCase()).record }, messageId);
     },
   );
   // Every message, from a notification or the daily catch-up, waits for its account to be ready:
