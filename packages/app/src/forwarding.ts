@@ -73,7 +73,7 @@ export function checkForwardingRule(ctx: CallerContext, rule: RuleInput): void {
   }
   if (rule.group) throw new PlanError("A rule that forwards can't join a group, since every sender added to the group later would be forwarded too. Send it as a rule of its own.");
   if (rule.criteria.header) {
-    throw new PlanError("Gmail does the forwarding, and Sifter can't yet rely on a Gmail filter to check a header, so a rule that forwards can't match one. Match the sender, the mailing list, a recipient or words instead.");
+    throw new PlanError("Gmail does the forwarding, and Sifter can't yet rely on a Gmail filter to check a header, so a rule that forwards can't match one. Match the sender, the mailing list, a recipient or words in the subject instead.");
   }
   if (!narrowed(rule.criteria, ctx)) {
     throw new PlanError("That would forward nearly all your mail. Name a sender, a mailing list, words in the email, or a recipient other than you.");
