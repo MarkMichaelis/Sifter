@@ -13,9 +13,10 @@ function setup() {
   const clock = { now: Date.UTC(2026, 11, 23) };
   const notes: RuleNote[] = [];
   const push = { works: true };
-  const app = createApp({ mail, changes: new InMemoryChangeStore(), rules: new InMemoryRuleStore(), notifier: { notify: async (note) => (notes.push(note), push.works) }, now: () => clock.now });
+  const rules = new InMemoryRuleStore();
+  const app = createApp({ mail, changes: new InMemoryChangeStore(), rules, notifier: { notify: async (note) => (notes.push(note), push.works) }, now: () => clock.now });
   const plan = (input: object, ownWords: string[] | undefined = SAID, changeId = "c1") => app.planRule(ctx, input, { changeId, processInbox: true, ...(ownWords ? { ownWords } : {}) });
-  return { mail, app, plan, clock, notes, push };
+  return { mail, app, rules, plan, clock, notes, push };
 }
 
 describe("a rule that forwards", () => {
@@ -187,6 +188,32 @@ describe("a rule that forwards and notifies (decision 84)", () => {
     await expect(t.app.apply(ctx, "c1", 1)).rejects.toBeInstanceOf(ForwardingWaitError);
     expect(await t.app.enforceRules(ctx, t.mail.addMessage(message))).toEqual([]);
     expect(t.notes).toEqual([]);
+    expect(t.mail.filters.size).toBe(0);
+  });
+
+  it("shares its filter with a rule that only forwards the same mail, and the last one removed takes it", async () => {
+    const t = setup();
+    await t.plan(rule);
+    await t.app.apply(ctx, "c1", 1);
+    await t.plan(both, SAID, "c2");
+    await t.app.apply(ctx, "c2", 1);
+    expect(t.mail.filters.size).toBe(1);
+    await t.app.undo(ctx, "c1");
+    expect(t.mail.filters.size).toBe(1);
+    await t.app.undo(ctx, "c2");
+    expect(t.mail.filters.size).toBe(0);
+  });
+
+  it("never starts forwarding that was only written into the rules Sheet, when a delete is undone", async () => {
+    const t = setup();
+    await t.plan({ ...rule, actions: { notify: true } });
+    await t.app.apply(ctx, "c1", 1);
+    const stored = (await t.rules.listRules(ctx.account))[0]!;
+    await t.rules.putRule(ctx.account, { ...stored, actions: { ...stored.actions, forwardTo: BOOKS } });
+    await t.app.planDelete(ctx, "c1", { changeId: "d1" });
+    await t.app.apply(ctx, "d1", 1);
+    await t.app.undo(ctx, "d1");
+    expect(t.mail.filters.size).toBe(0);
   });
 });
 

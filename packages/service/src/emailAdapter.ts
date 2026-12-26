@@ -580,7 +580,7 @@ function previewIntro(change: Change): string[] {
   ] : [
     preview.checkedNewest ? `This matches at least ${count} among the newest ${preview.checkedNewest} Sifter checked${samples}.` : `This matches ${count}${samples}.`,
     change.enforcement === "sifter" && change.rule.actions.forwardTo
-      ? `Filter: \`${clean(preview.query, 1300)}\` → forward to ${change.rule.actions.forwardTo}. Sifter does the rest itself (${describeActions(withoutForward(change.rule.actions))}), on new inbox mail within about a minute, and only while Sifter is running.`
+      ? `Filter: \`${clean(preview.query, 1300)}\` → forward to ${change.rule.actions.forwardTo}. Sifter does the rest itself (${describeActions(withoutForward(change.rule.actions))}), on new inbox mail within about a minute, and only while Sifter is running. Gmail forwards every match, even mail another filter keeps out of your inbox.`
       : change.enforcement === "sifter"
       ? `Sifter checks this rule itself, with no Gmail filter, since Gmail filters can't ${change.rule.criteria.header ? "match the header" : "send a notification"}: \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}. It acts on new inbox mail within about a minute, and only while Sifter is running.`
       : `Filter: \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}.`,
@@ -1038,7 +1038,7 @@ function describeRule(rule: StoredRule): string {
   const query = clean(toGmailSearchQuery(rule.criteria), 300);
   const group = rule.group ? `the group "${clean(rule.group, 80)}"` : "";
   const does = rule.group && rule.filterIds.length === 0 ? `in ${group}` : `${describeActions(rule.actions)}${group ? ` (in ${group})` : ""}`;
-  return `"${clean(rule.name)}": \`${query}\` → ${does}${rule.enforcement === "sifter" ? (rule.actions.forwardTo ? " (Gmail forwards, Sifter does the rest)" : " (checked by Sifter)") : ""}`;
+  return `"${clean(rule.name)}": \`${query}\` → ${does}${rule.enforcement === "sifter" ? (rule.actions.forwardTo && rule.filterIds.length ? " (Gmail forwards, Sifter does the rest)" : " (checked by Sifter)") : ""}`;
 }
 
 const withoutForward = ({ forwardTo: _forward, ...rest }: Actions): Actions => rest;

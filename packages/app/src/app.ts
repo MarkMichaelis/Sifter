@@ -413,8 +413,9 @@ export function createApp(deps: AppDependencies) {
         version: 1,
         rule,
         enforcement: record.enforcement,
-        // What undoing the delete would create again.
-        filters: ruleFilters(rule.criteria, rule.actions, record.enforcement),
+        // What undoing the delete would create again: for a rule Sifter enforces, its forwarding filter only if it has one,
+        // so forwarding written into the rules Sheet by hand never starts.
+        filters: record.enforcement === "sifter" && !record.filterIds.length ? [] : ruleFilters(rule.criteria, rule.actions, record.enforcement),
         processInbox: false,
         preview: await buildPreview(deps.mail, ctx, rule.criteria, previewedBy(rule, record.enforcement)),
         channel: ctx.channel,
