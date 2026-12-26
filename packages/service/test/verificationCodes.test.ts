@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FakeMailProvider } from "@sifter/gmail";
+import { FakeMailProvider, GmailApiError } from "@sifter/gmail";
 import type { PushNote } from "../src/pushover.js";
 import { CODE_MAX_AGE_MS, pushVerificationCode } from "../src/verificationCodes.js";
 
@@ -93,5 +93,16 @@ describe("pushing verification codes", () => {
     await pushVerificationCode(t.deps, t.add({ labelIds: ["SPAM"] }));
     await pushVerificationCode(t.deps, t.add({ labelIds: ["TRASH"] }));
     expect(t.logs).toEqual([]);
+  });
+
+  it("logs Gmail's status when a message can't be read, and nothing when it is gone", async () => {
+    const t = setup();
+    expect(await pushVerificationCode(t.deps, "no-such-message")).toBe("skipped");
+    expect(t.logs).toEqual([]);
+    t.mail.getMessage = async () => {
+      throw new GmailApiError(403, "messages.get", "private detail");
+    };
+    expect(await pushVerificationCode(t.deps, "m1")).toBe("skipped");
+    expect(t.logs).toEqual(['Couldn\'t check a message for a verification code; skipped. {"messageId":"m1","error":"GmailApiError","status":403}']);
   });
 });
