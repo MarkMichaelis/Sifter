@@ -69,4 +69,29 @@ describe("pushing verification codes", () => {
     expect(await pushVerificationCode(t.deps, "m1")).toBe("skipped");
     expect(t.logs).toHaveLength(1);
   });
+
+  it("logs what became of each code email, with its age and never its content", async () => {
+    const t = setup();
+    const outcome = async (extra: Parameters<typeof t.add>[0], notifier = t.deps.notifier) => {
+      t.logs.length = 0;
+      const result = await pushVerificationCode({ ...t.deps, notifier }, t.add(extra));
+      expect(t.logs.join("\n")).not.toMatch(/482913|sign-in|no-reply|example/);
+      return [result, ...t.logs.map((line) => line.replace(/"messageId":"[^"]+",?/, ""))];
+    };
+    const found = 'A verification code was found; pushing it. {"ageSeconds":60}';
+    expect(await outcome({})).toEqual(["pushed", found, "Pushover took a verification code. {}"]);
+    expect(await outcome({}, { notify: async () => false })).toEqual(["skipped", found, "Pushover didn't take a verification code. {}"]);
+    expect(await outcome({ internalDate: NOW - CODE_MAX_AGE_MS - 1000 })).toEqual(["skipped", 'A code email wasn\'t pushed: it reached Sifter too late. {"ageSeconds":601}']);
+    expect(await outcome({ text: "Your sign-in code is in the app." })).toEqual(["skipped", 'A code email wasn\'t pushed: no single code was found in it. {"ageSeconds":60}']);
+    expect(await outcome({ headers: { "Authentication-Results": "" } })).toEqual(["skipped", 'A code email wasn\'t pushed: it isn\'t DKIM-signed by its From domain. {"ageSeconds":60}']);
+  });
+
+  it("logs nothing for mail that isn't a code email, is the owner's own, or is in Spam or Trash", async () => {
+    const t = setup();
+    await pushVerificationCode(t.deps, t.add({ headers: { Subject: "Invoice" }, text: "Invoice 482913 is attached.", internalDate: NOW - CODE_MAX_AGE_MS - 1 }));
+    await pushVerificationCode(t.deps, t.add({ headers: { From: ACCOUNT } }));
+    await pushVerificationCode(t.deps, t.add({ labelIds: ["SPAM"] }));
+    await pushVerificationCode(t.deps, t.add({ labelIds: ["TRASH"] }));
+    expect(t.logs).toEqual([]);
+  });
 });
