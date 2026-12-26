@@ -81,8 +81,11 @@ describe("findVerificationCode", () => {
     expect(findVerificationCode("Hello", "SAVE20\nUse this code to verify your 20% discount")).toBeUndefined();
     expect(findVerificationCode("Hello", "Use this code to verify your account: 679817")).toBe("679817");
     expect(findVerificationCode("Hello", "679817\nUse this code to verify your account ending in 4821.")).toBe("679817");
+    expect(findVerificationCode("Hello", "Use this code to verify your account ending in\n  4821:\n\n679817")).toBe("679817");
     // A wrong code is worse than none: a number in running text isn't the code.
-    for (const other of ["Customer ID 884422\n\nUse this code to verify your account.\n\n123456", "Hi USER1234,\nUse this code to verify your account.", "Use this code to verify your account ending in 4821."]) {
+    for (const other of ["Customer ID 884422\n\nUse this code to verify your account.\n\n123456", "Hi USER1234,\nUse this code to verify your account.", "Use this code to verify your account ending in 4821.",
+      "Customer ID\n884422\n\nUse this code to verify your account:\n123456", "884422\nHello,\nUse this code to verify your account: 123456", "Use this code to verify the account ending in\n4821",
+      "Use this code to verify your account for customer number\n884422 today", "Use this code to verify your account for order: 5551234 now, code below"]) {
       expect(findVerificationCode("Hello", other)).toBeUndefined();
     }
     // Numbers on two lines aren't one code.
