@@ -94,13 +94,15 @@ describe("Pushover notifier", () => {
         fetch: (async () => new Response(body, { status: 400 })) as unknown as typeof fetch,
         log: (_severity, _message, fields = {}) => void logs.push(fields),
       });
-      expect(await notifier.notify({ title: "Code from acme.example", message: "482913" })).toBe(false);
+      expect(await notifier.notify({ title: "Code from acme.example", message: "482913", url: "https://mail.example/#m1", urlTitle: "Open it" })).toBe(false);
       return logs;
     };
     expect(await refuse(JSON.stringify({ user: "invalid", errors: ["user identifier is not a valid user"], status: 0 }))).toEqual([{ status: 400, errors: ["user identifier is not a valid user"] }]);
-    const echoed = await refuse(JSON.stringify({ errors: [`bad ${KEYS.appToken} ${KEYS.userKey} 482913 Code from acme.example ${"x".repeat(1000)}`, 7, ...Array(20).fill("more")] }));
-    expect(JSON.stringify(echoed)).not.toMatch(new RegExp(`${KEYS.appToken}|${KEYS.userKey}|482913|acme`));
-    expect(JSON.stringify(echoed).length).toBeLessThan(1500);
+    const echoed = await refuse(JSON.stringify({ errors: [`bad ${KEYS.appToken} ${KEYS.userKey} 482913 Code from acme.example https://mail.example/#m1 Open it ${"x".repeat(1000)}`, 7, ...Array(20).fill("more")] }));
+    expect(JSON.stringify(echoed)).not.toMatch(new RegExp(`${KEYS.appToken}|${KEYS.userKey}|482913|acme|mail\\.example|Open it`));
+    const errors = echoed[0]!.errors as string[];
+    expect(errors).toHaveLength(5);
+    expect(Math.max(...errors.map((e) => e.length))).toBe(200);
     // An answer that isn't Pushover's JSON still logs the status.
     for (const body of ["<html>", "null", "[]", '{"errors":"text"}']) expect(await refuse(body)).toEqual([{ status: 400, errors: [] }]);
   });
@@ -136,7 +138,7 @@ describe("checking the keys at start", () => {
 
   it("logs an error with Pushover's reasons when it refuses the keys", async () => {
     const t = await check(() => new Response(JSON.stringify({ status: 0, errors: ["application token is invalid"] }), { status: 400 }));
-    expect(t.logs).toEqual([["ERROR", "Pushover refuses the account's keys, so no notification can be sent.", { account: "user@example.com", status: 400, errors: ["application token is invalid"] }]]);
+    expect(t.logs).toEqual([["ERROR", "Pushover refused the check of the account's keys; notifications may not arrive.", { account: "user@example.com", status: 400, errors: ["application token is invalid"] }]]);
   });
 
   it("never throws, and doesn't blame the keys, when Pushover fails or doesn't answer", async () => {

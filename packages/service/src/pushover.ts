@@ -73,7 +73,7 @@ export function createPushoverNotifier(options: PushoverOptions): Notifier {
           if (response.status >= 400 && response.status < 500) {
             log("WARNING", "Pushover refused a notification; not retried.", {
               status: response.status,
-              errors: await refusalReasons(response, [options.appToken, options.userKey, note.message, note.title]),
+              errors: await refusalReasons(response, [options.appToken, options.userKey, ...[...body].flatMap(([field, value]) => (field === "ttl" ? [] : [value]))]),
             });
             return false;
           }
@@ -111,7 +111,7 @@ export async function checkPushoverKeys(account: string, options: Omit<PushoverO
       signal: AbortSignal.timeout(PUSHOVER_TIMEOUT_MS),
     });
     if (response.status >= 400 && response.status < 500) {
-      log("ERROR", "Pushover refuses the account's keys, so no notification can be sent.", {
+      log("ERROR", "Pushover refused the check of the account's keys; notifications may not arrive.", {
         account,
         status: response.status,
         errors: await refusalReasons(response, [options.appToken, options.userKey]),
