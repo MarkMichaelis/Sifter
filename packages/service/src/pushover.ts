@@ -27,7 +27,8 @@ export interface PushNote {
  * notifies reads the answer, so mail it would trash stays put when no push went out.
  */
 export interface Notifier {
-  notify(note: PushNote): Promise<boolean>;
+  /** `failed` is told why Pushover didn't take it, in words that are safe to show: never the keys or the text. */
+  notify(note: PushNote, failed?: (reason: string) => void): Promise<boolean>;
 }
 
 export interface PushoverOptions {
@@ -49,7 +50,7 @@ export function createPushoverNotifier(options: PushoverOptions): Notifier {
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const log = options.log ?? serviceLog;
   return {
-    async notify(note) {
+    async notify(note, failed) {
       const body = new URLSearchParams({
         token: options.appToken,
         user: options.userKey,
@@ -71,10 +72,9 @@ export function createPushoverNotifier(options: PushoverOptions): Notifier {
             signal: AbortSignal.timeout(PUSHOVER_TIMEOUT_MS),
           });
           if (response.status >= 400 && response.status < 500) {
-            log("WARNING", "Pushover refused a notification; not retried.", {
-              status: response.status,
-              errors: await refusalReasons(response, [options.appToken, options.userKey, ...[...body].flatMap(([field, value]) => (field === "ttl" ? [] : [value]))]),
-            });
+            const errors = await refusalReasons(response, [options.appToken, options.userKey, ...[...body].flatMap(([field, value]) => (field === "ttl" ? [] : [value]))]);
+            log("WARNING", "Pushover refused a notification; not retried.", { status: response.status, errors });
+            failed?.(errors.join("; ") || `status ${response.status}`);
             return false;
           }
           // The answer isn't needed; dropping it frees the connection.
@@ -86,6 +86,7 @@ export function createPushoverNotifier(options: PushoverOptions): Notifier {
         }
         if (attempt >= 2) {
           log("WARNING", "Pushover didn't take a notification; dropped.", { outcome });
+          failed?.(outcome);
           return false;
         }
         await sleep(PUSHOVER_RETRY_MS);
