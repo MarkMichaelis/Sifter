@@ -41,6 +41,8 @@ export function looksLikeCodeEmail(text: string): boolean {
  * The code in a code email: in a subject that has a keyword, or, for each
  * keyword in the body, the first code after it in the same sentence (within
  * 120 characters), else the last one shortly before it in the same sentence.
+ * After "use this code to verify" and the like, only a code shown apart counts
+ * (see below).
  * Other numbers further on (a phone number, an address) don't count.
  * Undefined when there is none, or when these disagree, rather than guess.
  */
@@ -67,13 +69,17 @@ export function findVerificationCode(subject: string, text: string): string | un
     // "Your code is" alone also starts promo codes, so after it only digits count.
     const digitsOnly = /^your code is$/i.test(match[0]);
     const pick = (codes: string[]) => (digitsOnly ? codes.filter((c) => /^\d+$/.test(c)) : codes);
-    // "Use this code to verify your account" points at a code shown apart: alone on the line above, or after a colon or
-    // line break. A number in running text there is something else ("account ending in 4821", "Customer ID 884422").
+    // "Use this code to verify your account" points at a code shown apart: alone on its line above, or last after a colon.
+    // A number in running text there is something else ("account ending in 4821", "Customer ID 884422"). Every such
+    // code counts, so two that differ give none rather than a guess.
     if (/^(?:use|enter)\b/i.test(match[0])) {
-      const near = codes.filter((c) => c.index >= beforeStart && c.end <= afterEnd);
-      const code = near.findLast((c) => c.end <= match.index && /(?:^|\n) ?$/.test(text.slice(Math.max(0, c.index - 2), c.index)) && /^ ?(?:\n|$)/.test(text.slice(c.end, c.end + 2)))
-        ?? near.find((c) => c.index >= start && /[:\n] ?$/.test(text.slice(c.index - 2, c.index)));
-      if (code) found.add(code.code);
+      for (const c of codes) {
+        if (c.index < beforeStart || c.end > afterEnd) continue;
+        const before = text.slice(Math.max(0, c.index - 3), c.index);
+        const after = text.slice(c.end, c.end + 2);
+        const shown = c.end <= match.index ? /(?:^|\n) ?$/.test(before) && /^ ?(?:\n|$)/.test(after) : c.index >= start && /:\s?$/.test(before) && /^(?:$|\s?\n|[.!?])/.test(after);
+        if (shown) found.add(c.code);
+      }
       continue;
     }
     const code = pick(codesIn(codes, start, afterEnd))[0] ?? pick(codesIn(codes, beforeStart, match.index)).at(-1);
