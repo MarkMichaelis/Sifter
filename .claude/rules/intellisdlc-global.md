@@ -217,10 +217,27 @@ deployments are easier to check and to undo.
   the release." Without such a statement, deployment is continuous. If the user
   asks for timed deployment in one project: add that section there, so that
   later sessions follow it.
-- **Continuous: deploy after each merge.** If the merge deploys by itself:
-  merge, and follow the deployment to its end. If the repository documents a
-  separate deployment step: run it after the merge. If it documents no
-  deployment: stop after the merge, and do not invent a step.
+- **Continuous: let green CI on the default branch start the deployment, with no
+  agent in the step**, because a deployment that needs an agent waits for a
+  session and for permission prompts.
+  - If the deployment starts by itself: merge, and follow it to its end.
+  - If someone must run a documented step: run it after the merge, and request
+    the automated step.
+  - If the project runs a service or publishes something that users install, but
+    documents no deployment: stop after the merge, do not invent a step, and
+    request the automated step.
+  - If it does neither, such as a documentation repository: stop after the merge.
+  - If you cannot tell: stop after the merge, and say so in the report.
+  - To request the automated step: file an issue in the project, unless one is
+    open. Link it in the project's `## Deployment` section and in the report. Ask
+    for a step that does all of this:
+    - starts only when CI passed on the commit;
+    - checks the result;
+    - restores the earlier version when that check fails.
+  - If the project runs on a Linux server with systemd: name the shared job in
+    the issue. It starts the deployment, and the project adds only a script that
+    deploys, checks and restores:
+    <https://github.com/IntelliTect-Samples/IntelliSDLC.ai/tree/deployed/.github/actions/auto-deploy>.
 - **Timed: wait for the time, event or person it names.** If the merge itself
   deploys: hold the merge until then. Otherwise: merge, and hold only the
   deployment. If it waits for a person: list it under **Needs you**. Otherwise:
