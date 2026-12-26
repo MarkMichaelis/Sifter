@@ -103,9 +103,11 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     statusWork.delete(key);
     const record = async () => {
       for (const work of waiting) {
-        await work((row) => deps.rules.putStatus(key, row)).catch((error: unknown) =>
-          log("WARNING", "Couldn't record an email's status.", { account: key, error: error instanceof Error ? error.name : "error" }),
-        );
+        try {
+          await work((row) => deps.rules.putStatus(key, row));
+        } catch (error) {
+          log("WARNING", "Couldn't record an email's status.", { account: key, error: error instanceof Error ? error.name : "error" });
+        }
       }
     };
     let timer: NodeJS.Timeout | undefined;
