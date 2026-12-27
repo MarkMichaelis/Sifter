@@ -293,6 +293,13 @@ describe("GmailProvider.search", () => {
     expect(requests[0]?.url.searchParams.get("includeSpamTrash")).toBe("true");
   });
 
+  it("searches mail received in one second, when asked", async () => {
+    const { provider, requests } = harness([at("GET", "/messages", () => json({ messages: [], resultSizeEstimate: 0 }))]);
+    // Received half a second into second 1000: Gmail's before: leaves out the second it names.
+    await provider.search({ listId: ["news.example.com"] }, { receivedSince: 999_500, receivedBefore: 1_001_500 });
+    expect(requests[0]?.url.searchParams.get("q")).toBe("(list:news.example.com) after:999 before:1002");
+  });
+
   it("searches Trash too, without Spam or Sifter's own trashed mail, when asked", async () => {
     const { provider, requests } = harness([at("GET", "/messages", () => json({ messages: [], resultSizeEstimate: 0 }))]);
     await provider.search({ listId: ["news.example.com"] }, { includeTrash: true });

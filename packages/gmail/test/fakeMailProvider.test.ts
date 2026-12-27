@@ -74,6 +74,14 @@ describe("FakeMailProvider", () => {
     expect((await mail.search({ from: ["a@b.example"] }, { receivedSince: Date.UTC(2025, 0, 1), includeSpamTrash: true })).ids).toEqual([trashed, recent]);
   });
 
+  it("searches mail received before a time, and one quoted phrase", async () => {
+    const mail = new FakeMailProvider("user@example.com");
+    const first = mail.addMessage({ headers: { From: "a@b.example" }, text: "one two three", internalDate: 1000 });
+    mail.addMessage({ headers: { From: "a@b.example" }, text: "two one", internalDate: 2000 });
+    expect((await mail.search({ from: ["a@b.example"] }, { receivedBefore: 2000 })).ids).toEqual([first]);
+    expect((await mail.search({ hasWords: '"one two"' })).ids).toEqual([first]);
+  });
+
   it("searches Trash too, without Spam or Sifter's own trashed mail, when asked", async () => {
     const mail = new FakeMailProvider("user@example.com");
     const headers = { From: "a@b.example" };

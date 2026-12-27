@@ -10,6 +10,7 @@ import type { ImportPlan, ImportPlanStore } from "./importPlanStore.js";
 import { buildPreview, getIfExists } from "./preview.js";
 import { ChangeNotPendingError, PlanError, type CallerContext, type Change, type RuleInput } from "./types.js";
 import { checkForwarding, filtersStillForwarding, type ForwardingFilter } from "./forwarding.js";
+import { asBodyWords, missedConditions } from "./repliedTo.js";
 import { validateRuleInput } from "./validate.js";
 import { applyImportPlan } from "./importApply.js";
 import { undoImportPlan } from "./importUndo.js";
@@ -71,6 +72,11 @@ export interface PlanOptions {
   processInbox: boolean;
   /** The owner's own words asking for the rule: a rule may forward only to an address written in them (decision 81). */
   ownWords?: readonly string[];
+  /**
+   * The owner didn't say the subject words are in the subject, so when the
+   * replied-to email has them only elsewhere, the rule looks there (#204).
+   */
+  subjectIsGuess?: boolean;
 }
 
 /** Whether a message's headers alone decide if it meets the criteria. */
@@ -90,8 +96,8 @@ export function createApp(deps: AppDependencies) {
     return identifySender(headersFromList(message.headers), { addresses: ctx.ownerAddresses });
   }
 
-  async function plan(ctx: CallerContext, input: unknown, evidence: SenderIdentity | undefined, ownWords: readonly string[]) {
-    let rule = validateRuleInput(input, ctx, evidence);
+  async function plan(ctx: CallerContext, input: unknown, messageId: string | undefined, ownWords: readonly string[]) {
+    let rule = validateRuleInput(input, ctx, await evidenceFor(ctx, messageId));
     const forwarding = await checkForwarding(deps.mail, ctx, rule, ownWords);
     // A rule joining an existing group takes the group's actions, so the preview shows what will happen.
     const group = rule.group ? await deps.rules.getGroup(ctx.account, rule.group) : undefined;
@@ -105,8 +111,38 @@ export function createApp(deps: AppDependencies) {
       throw new PlanError('Pushover isn\'t set up for this mailbox, so Sifter can\'t send notifications. Add "pushover": { "userKey", "appToken" } to its settings, then send the command again.');
     }
     const enforcement = enforcementFor(rule.criteria, rule.actions);
-    const preview = await buildPreview(deps.mail, ctx, rule.criteria, previewedBy(rule, enforcement));
-    return { rule, enforcement, filters: ruleFilters(rule.criteria, rule.actions, enforcement), preview, ...(forwarding ? { forwarding } : {}) };
+    const matchedBy = previewedBy(rule, enforcement);
+    const preview = await buildPreview(deps.mail, ctx, rule.criteria, matchedBy);
+    const missesRepliedTo = messageId ? await missedConditions(deps.mail, messageId, rule.criteria, matchedBy) : undefined;
+    return {
+      rule,
+      enforcement,
+      filters: ruleFilters(rule.criteria, rule.actions, enforcement),
+      preview,
+      ...(forwarding ? { forwarding } : {}),
+      ...(missesRepliedTo ? { missesRepliedTo } : {}),
+    };
+  }
+
+  /**
+   * The plan with its subject words looked for in the whole email instead,
+   * when they are the only condition the replied-to email misses and the
+   * result is valid and matches it; otherwise undefined (#204).
+   */
+  async function movedFromSubject(ctx: CallerContext, planned: Awaited<ReturnType<typeof plan>>, messageId: string | undefined, ownWords: readonly string[]) {
+    const { subjectWords, ...rest } = planned.rule.criteria;
+    const [missed, ...others] = planned.missesRepliedTo ?? [];
+    // Sifter checks its own rules by headers alone, so those can't look in the body.
+    if (missed !== "subjectWords" || others.length || !subjectWords || rest.hasWords || planned.enforcement === "sifter") return undefined;
+    const hasWords = asBodyWords(subjectWords);
+    if (!hasWords) return undefined;
+    try {
+      const moved = await plan(ctx, { ...planned.rule, criteria: { ...rest, hasWords } }, messageId, ownWords);
+      return moved.missesRepliedTo ? undefined : { ...moved, movedFromSubject: subjectWords };
+    } catch (error) {
+      if (error instanceof PlanError) return undefined;
+      throw error;
+    }
   }
 
   /**
@@ -145,7 +181,9 @@ export function createApp(deps: AppDependencies) {
     async planRule(ctx: CallerContext, input: unknown, options: PlanOptions): Promise<Change> {
       const existing = await deps.changes.get(ctx.account, options.changeId);
       if (existing) return existing;
-      const planned = await plan(ctx, input, await evidenceFor(ctx, options.messageId), options.ownWords ?? []);
+      const ownWords = options.ownWords ?? [];
+      const asGiven = await plan(ctx, input, options.messageId, ownWords);
+      const planned = (options.subjectIsGuess ? await movedFromSubject(ctx, asGiven, options.messageId, ownWords) : undefined) ?? asGiven;
       const created = now();
       return deps.changes.createIfAbsent({
         ...(options.messageId ? { evidenceMessageId: options.messageId } : {}),
@@ -167,13 +205,13 @@ export function createApp(deps: AppDependencies) {
       const change = await this.getPending(ctx, changeId);
       if (change.kind !== "rule") throw new PlanError("Only a new rule can be changed this way. Send a new command instead.");
       const evidenceMessageId = options.messageId ?? change.evidenceMessageId;
-      const planned = await plan(ctx, input, await evidenceFor(ctx, evidenceMessageId), [
+      const planned = await plan(ctx, input, evidenceMessageId, [
         ...(options.ownWords ?? []),
         // The address the pending rule already forwards to came from the owner's words when it was planned.
         ...(change.rule.actions.forwardTo ? [change.rule.actions.forwardTo] : []),
       ]);
-      // A revised rule needs a new yes, so it no longer waits on the old one.
-      const { forwarding: _forwarding, waitingSince: _waiting, ...rest } = change;
+      // A revised rule needs a new yes, so it no longer waits on the old one; what the old rule missed is checked afresh.
+      const { forwarding: _forwarding, waitingSince: _waiting, missesRepliedTo: _misses, movedFromSubject: _moved, ...rest } = change;
       const revised: Change = {
         ...rest,
         ...(evidenceMessageId ? { evidenceMessageId } : {}),

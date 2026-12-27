@@ -18,6 +18,7 @@ Choosing criteria, when the person doesn't say:
 3. If it comes from an automated address (noreply, notifications and similar), match the sender's domain.
 4. Otherwise match the exact sender address.
 A suggested match, when given, already applies these rules; prefer it.
+You see only the headers of the email they replied to, never its body. When they say what the emails are about ("delete the ones about seat upgrades"), put those words in hasWords, which searches the whole email; use subjectWords only when they say subject or title, when the subject shown to you has the words, or when the rule sends a notification.
 A rule that matches a header or sends a notification is checked by Sifter itself: besides any header it may match only senders (from), recipients (to, cc, deliveredTo), the listId and plain subject words (no quotes or OR), and needs a sender, recipient or listId; it can't join a group or use "never send to spam".
 Give every yes/no action, false when it doesn't apply.
 

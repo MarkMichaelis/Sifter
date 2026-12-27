@@ -143,6 +143,7 @@ export class GmailProvider implements MailProvider {
     const scopes = [
       ...(options.inboxOnly ? ["in:inbox"] : []),
       ...(options.receivedSince !== undefined ? [`after:${Math.floor(options.receivedSince / 1000)}`] : []),
+      ...(options.receivedBefore !== undefined ? [`before:${Math.ceil(options.receivedBefore / 1000)}`] : []),
     ];
     const q = scopes.length ? `(${query}) ${scopes.join(" ")}` : query;
     const max = options.max ?? 100;

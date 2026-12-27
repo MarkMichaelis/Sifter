@@ -99,6 +99,9 @@ function setup(answers: Array<Interpretation | Error>) {
   return { mail, newsletter, requests, applied, store, rules, app, command, run, messageIdOf, notes, clock, finish: () => finishWaiting(deps, ctx) };
 }
 
+/** A command in a new email, not a reply, so the rule needn't match the newsletter (#204). */
+const FRESH = { headers: { "In-Reply-To": "", Subject: "Sifter" } };
+
 describe("respondToCommand", () => {
   it("previews a new rule in the command's thread, keyed to the command, with the replied-to message as untrusted data", async () => {
     const t = setup([createRule]);
@@ -616,7 +619,7 @@ describe("respondToCommand", () => {
     const other: Interpretation = { intent: "create", rule: { name: "Acme deals", criteria: { from: ["deals@acme.example"] }, actions: { skipInbox: true } } };
     const t = setup([createRule, other, { intent: "delete", target: "acme" }, { intent: "delete", target: "zebra" }]);
     await t.run(t.command("Label these Receipts. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n"));
-    await t.run(t.command("Archive Acme deals. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n"));
+    await t.run(t.command("Archive Acme deals. Confirm.", FRESH));
     expect((await t.run(t.command("Delete the acme rule."))).kind).toBe("asked");
     expect(t.mail.sent.at(-1)?.text).toMatch(/2 rules match "acme": "Acme billing" \(.*\), "Acme deals" \(/);
     expect((await t.run(t.command("Delete the zebra rule."))).kind).toBe("refused");
@@ -637,9 +640,9 @@ describe("respondToCommand", () => {
     const acme: Interpretation = { intent: "create", rule: { name: "Acme", criteria: { from: ["acme@shop.example"] }, actions: { skipInbox: true } } };
     const t = setup([art, acme, createRule, { intent: "delete", target: "Art" }, { intent: "delete", target: "Acme" }]);
     for (const what of ["Archive art.", "Archive acme.", "Label these Receipts."]) {
-      await t.run(t.command(`${what} Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n`));
+      await t.run(t.command(`${what} Confirm.`, FRESH));
     }
-    const fresh = (text: string) => t.command(text, { headers: { "In-Reply-To": "", Subject: "Sifter" } });
+    const fresh = (text: string) => t.command(text, FRESH);
     expect((await t.run(fresh("Delete the smart rule. Confirm."))).kind).toBe("previewed");
     expect(t.mail.sent.at(-1)?.text).toMatch(/didn't name the rule exactly/);
     expect((await t.run(fresh("Delete the Acme billing rule. Confirm."))).kind).toBe("previewed");
@@ -650,7 +653,7 @@ describe("respondToCommand", () => {
     const twin: Interpretation = { intent: "create", rule: { name: "Acme billing", criteria: { from: ["deals@acme.example"] }, actions: { skipInbox: true } } };
     const t = setup([createRule, twin, { intent: "delete", target: "Acme billing" }, createRule, { intent: "delete", target: "Acme billing" }]);
     await t.run(t.command("Label these Receipts. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n"));
-    await t.run(t.command("Archive Acme deals. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n"));
+    await t.run(t.command("Archive Acme deals. Confirm.", FRESH));
     expect((await t.run(t.command("Delete the Acme billing rule."))).kind).toBe("asked");
     const asked = t.mail.sent.at(-1)!.text;
     expect(asked).toMatch(/`from:\(deals@acme\.example\)`/);
@@ -1769,4 +1772,71 @@ describe("a rule that forwards", () => {
       expect(t.mail.filters.size).toBe(0);
     });
   });
+});
+
+describe("a rule that misses the email you replied to (#204)", () => {
+  const upgrade = (criteria: object, actions: object = { trash: true }) => ({ intent: "create", rule: { name: "Billing", criteria, actions } }) as Interpretation;
+  // In the replied-to email, "attached" is only in the body.
+  const inSubject = upgrade({ from: ["billing@acme.example"], subjectWords: "is attached" });
+  const quoted = "\n\nOn Mon, Acme Billing <billing@acme.example> wrote:\n> Your invoice is attached.\n";
+
+  it("looks for the words in the whole email instead, and says so in both parts", async () => {
+    const t = setup([inSubject]);
+    expect((await t.run(t.command(`Delete their emails about what is attached.${quoted}`))).kind).toBe("previewed");
+    const sent = t.mail.sent.at(-1)!;
+    expect(sent.text).toContain('The email you replied to doesn\'t have "is attached" in its subject, so this rule looks for those words in the whole email instead.');
+    expect(sent.html).toContain("looks for those words in the whole email instead");
+    expect(sent.text).toContain('Filter: `from:(billing@acme.example) ("is attached")` → move to Trash.');
+    expect(sent.text).toContain("This matches 1 message");
+    expect(sent.text).not.toContain("Warning");
+  });
+
+  it("keeps a subject you asked for, and warns", async () => {
+    const t = setup([inSubject]);
+    await t.run(t.command(`Delete their emails with "is attached" in the subject.${quoted}`));
+    const sent = t.mail.sent.at(-1)!;
+    const warning = 'Warning: this rule doesn\'t match the email you replied to: its subject doesn\'t have "is attached".';
+    expect(sent.text).toContain(warning);
+    expect(sent.html).toContain("Warning: this rule doesn&#39;t match the email you replied to");
+    expect(sent.text.indexOf(warning)).toBeLessThan(sent.text.indexOf("This matches 0 messages"));
+    expect(sent.text).toContain("subject:(is attached)");
+  });
+
+  it("names a sender or recipient the email doesn't have", async () => {
+    const t = setup([upgrade({ from: ["other@acme.example"], to: ["billing@acme.example"] })]);
+    await t.run(t.command(`Delete these.${quoted}`));
+    expect(t.mail.sent.at(-1)!.text).toContain("doesn't match the email you replied to: it isn't from other@acme.example; it isn't addressed to billing@acme.example.");
+  });
+
+  it("never lets a confirm skip the preview of such a rule, warned about or corrected", async () => {
+    for (const words of ["Delete those about what is attached.", 'Delete those with the subject "is attached".']) {
+      const t = setup([inSubject]);
+      const outcome = await t.run(t.command(`${words} Confirm.${quoted}`));
+      expect(outcome.kind).toBe("previewed");
+      expect(t.applied).toEqual([]);
+      expect(t.mail.sent.at(-1)!.text).toContain("nothing was applied yet");
+    }
+  });
+
+  it("applies the corrected rule on yes", async () => {
+    const t = setup([inSubject]);
+    const previewed = await t.run(t.command(`Delete their emails about what is attached.${quoted}`));
+    const yes = t.command("Yes\n\nOn Mon, Sifter wrote:\n> This matches 1 message\n", { inReplyTo: await t.messageIdOf(sentIdOf(previewed)) });
+    expect((await t.run(yes)).kind).toBe("applied");
+    expect([...t.mail.filters.values()].map((f) => f.criteria)).toEqual([{ from: ["billing@acme.example"], hasWords: '"is attached"' }]);
+    expect((await t.mail.getMessage(t.newsletter)).labelIds).toContain("TRASH");
+  });
+
+  it("warns, and doesn't apply on confirm, when a sender added to a group isn't the email's", async () => {
+    const t = setup([createRuleInGroup(), { intent: "add_to_group", group: "Bills", member: { kind: "address", value: "other@acme.example" } }]);
+    const first = await t.run(t.command(`Archive these, in a group called Bills. Confirm.${quoted}`));
+    expect(first.kind).toBe("applied");
+    const second = await t.run(t.command(`Add other@acme.example to Bills. Confirm.${quoted}`));
+    expect(second.kind).toBe("previewed");
+    expect(t.mail.sent.at(-1)!.text).toContain("it isn't from other@acme.example");
+  });
+
+  function createRuleInGroup(): Interpretation {
+    return { intent: "create", rule: { name: "Bills", criteria: { from: ["billing@acme.example"] }, actions: { skipInbox: true }, group: "Bills" } };
+  }
 });
