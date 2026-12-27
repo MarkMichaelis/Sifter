@@ -8,8 +8,9 @@ import type { ChangeStore } from "./changeStore.js";
 import type { RuleStore, StatusLog, StoredGroup, StoredRule } from "./ruleStore.js";
 import type { ImportPlan, ImportPlanStore } from "./importPlanStore.js";
 import { buildPreview, getIfExists } from "./preview.js";
-import { ChangeNotPendingError, PlanError, type CallerContext, type Change, type RuleInput } from "./types.js";
+import { ChangeNotPendingError, PlanError, RuleInput, type CallerContext, type Change } from "./types.js";
 import { checkForwarding, filtersStillForwarding, type ForwardingFilter } from "./forwarding.js";
+import { echoedRecipients, unusedQuotes } from "./commandCheck.js";
 import { asBodyWords, missedConditions } from "./repliedTo.js";
 import { validateRuleInput } from "./validate.js";
 import { applyImportPlan } from "./importApply.js";
@@ -77,6 +78,8 @@ export interface PlanOptions {
    * replied-to email has them only elsewhere, the rule looks there (#204).
    */
   subjectIsGuess?: boolean;
+  /** The owner's own words for the whole request, which the rule is checked against (#205); without them it isn't. */
+  commandWords?: readonly string[];
 }
 
 /** Whether a message's headers alone decide if it meets the criteria. */
@@ -84,6 +87,21 @@ const checkableByHeaders = (criteria: Criteria) => Object.entries(criteria).ever
 
 /** Whose matching the preview shows: Gmail's for a rule that forwards, since its filter decides what is sent on. */
 const previewedBy = (rule: RuleInput, enforcement: Enforcement): Enforcement => (rule.actions.forwardTo ? "gmail" : enforcement);
+
+/**
+ * The rule without the recipients the AI made up from its sender (#205). Only
+ * for a command that isn't a reply: a reply's rule is checked against the
+ * replied-to email itself. Anything else is left for validation to refuse.
+ */
+function withoutEchoedRecipients(input: unknown, options: PlanOptions): { input: unknown; droppedTo?: string[] } {
+  const parsed = RuleInput.safeParse(input);
+  if (!parsed.success || !options.commandWords || options.messageId) return { input };
+  const droppedTo = echoedRecipients(parsed.data, options.commandWords);
+  if (!droppedTo.length) return { input };
+  const { to, ...rest } = parsed.data.criteria;
+  const kept = to?.filter((t) => !droppedTo.includes(t));
+  return { input: { ...parsed.data, criteria: { ...rest, ...(kept?.length ? { to: kept } : {}) } }, droppedTo };
+}
 
 /** The application API: every use case, shared by the email and MCP adapters. */
 export function createApp(deps: AppDependencies) {
@@ -182,8 +200,10 @@ export function createApp(deps: AppDependencies) {
       const existing = await deps.changes.get(ctx.account, options.changeId);
       if (existing) return existing;
       const ownWords = options.ownWords ?? [];
-      const asGiven = await plan(ctx, input, options.messageId, ownWords);
+      const { input: asked, droppedTo } = withoutEchoedRecipients(input, options);
+      const asGiven = await plan(ctx, asked, options.messageId, ownWords);
       const planned = (options.subjectIsGuess ? await movedFromSubject(ctx, asGiven, options.messageId, ownWords) : undefined) ?? asGiven;
+      const unusedWords = options.commandWords ? unusedQuotes(planned.rule, options.commandWords) : [];
       const created = now();
       return deps.changes.createIfAbsent({
         ...(options.messageId ? { evidenceMessageId: options.messageId } : {}),
@@ -193,6 +213,8 @@ export function createApp(deps: AppDependencies) {
         status: "pending",
         version: 1,
         ...planned,
+        ...(droppedTo ? { droppedTo } : {}),
+        ...(unusedWords.length ? { unusedWords } : {}),
         processInbox: options.processInbox,
         channel: ctx.channel,
         createdAt: created,
@@ -210,8 +232,8 @@ export function createApp(deps: AppDependencies) {
         // The address the pending rule already forwards to came from the owner's words when it was planned.
         ...(change.rule.actions.forwardTo ? [change.rule.actions.forwardTo] : []),
       ]);
-      // A revised rule needs a new yes, so it no longer waits on the old one; what the old rule missed is checked afresh.
-      const { forwarding: _forwarding, waitingSince: _waiting, missesRepliedTo: _misses, movedFromSubject: _moved, ...rest } = change;
+      // A revised rule needs a new yes, so it no longer waits on the old one; what was found wrong with the old rule goes with it.
+      const { forwarding: _forwarding, waitingSince: _waiting, missesRepliedTo: _misses, movedFromSubject: _moved, droppedTo: _dropped, unusedWords: _unused, ...rest } = change;
       const revised: Change = {
         ...rest,
         ...(evidenceMessageId ? { evidenceMessageId } : {}),
