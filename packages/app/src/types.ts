@@ -40,7 +40,8 @@ export interface PreviewRow {
   to: string;
   subject: string;
   listId?: string;
-  location: "inbox" | "archived";
+  /** "trash" is a deleted message, still in Trash (#202). */
+  location: "inbox" | "archived" | "trash";
   unread: boolean;
   /** A few words around the matched words, which are wrapped in **. */
   snippet?: string;
@@ -51,7 +52,7 @@ export interface PreviewRow {
 }
 
 export interface Preview {
-  /** Gmail's estimate of how many messages match now. */
+  /** Gmail's estimate of how many messages match now, those in Trash included. */
   total: number;
   /** Up to three subjects of matching messages. */
   samples: string[];

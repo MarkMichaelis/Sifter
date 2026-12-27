@@ -1,4 +1,4 @@
-import { toGmailSearchQuery } from "./gmailQuery.js";
+import { toGmailSearchQuery, withTrash } from "./gmailQuery.js";
 import type { Criteria } from "./rules.js";
 
 /**
@@ -55,7 +55,8 @@ export function gmailPhoneSearchUrl(account: string, query: string): string | un
 const encodeSearch = (query: string) => encodeURIComponent(query).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 
 /**
- * A Gmail web link that searches for the mail the criteria match:
+ * A Gmail web link that searches for the mail the criteria match, deleted
+ * mail still in Trash included (#202):
  * https://mail.google.com/mail/?authuser=<account, percent-encoded>#search/<query>. The account
  * address, not an index, picks the mailbox when several are signed in.
  * The search is fully percent-encoded, ( ) ! ' * included, so a mail app
@@ -65,8 +66,9 @@ export function gmailSearchLink(account: string, criteria: Criteria): GmailSearc
   if (!ACCOUNT.test(account)) return { missing: "account" };
   const { header, ...rest } = criteria;
   // A lone surrogate can't be encoded; replacing it keeps one odd rule from failing a whole list.
-  const query = toGmailSearchQuery(rest as Criteria).replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
-  if (!query.trim()) return { missing: "header-only" };
+  const search = toGmailSearchQuery(rest as Criteria).replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
+  if (!search.trim()) return { missing: "header-only" };
+  const query = withTrash(search);
   const url = gmailSearchUrl(account, query);
   const phoneUrl = gmailPhoneSearchUrl(account, query);
   if (!url || !phoneUrl) return { missing: "account" };

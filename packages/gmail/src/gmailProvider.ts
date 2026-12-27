@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { Actions, Criteria, toGmailFilterAction, toGmailFilterCriteria, toGmailSearchQuery, type ExistingFilter, type GmailFilterCriteria } from "@sifter/core";
+import { Actions, Criteria, toGmailFilterAction, toGmailFilterCriteria, toGmailSearchQuery, withTrash, type ExistingFilter, type GmailFilterCriteria } from "@sifter/core";
 import { DelegationRefusedError, type TokenSource } from "./delegatedTokens.js";
 import {
   HistoryExpiredError,
@@ -138,7 +138,8 @@ export class GmailProvider implements MailProvider {
   }
 
   async search(criteria: Criteria, options: SearchOptions = {}): Promise<{ ids: string[]; estimatedTotal: number }> {
-    const query = toGmailSearchQuery(Criteria.parse(criteria));
+    const search = toGmailSearchQuery(Criteria.parse(criteria));
+    const query = options.includeTrash ? withTrash(search) : search;
     const scopes = [
       ...(options.inboxOnly ? ["in:inbox"] : []),
       ...(options.receivedSince !== undefined ? [`after:${Math.floor(options.receivedSince / 1000)}`] : []),
@@ -152,7 +153,7 @@ export class GmailProvider implements MailProvider {
     do {
       const page = await this.call<{ messages?: { id: string }[]; nextPageToken?: string; resultSizeEstimate?: number }>(
         "messages.list",
-        { path: "/messages", query: { q, maxResults: Math.min(max - ids.length, LIST_PAGE_LIMIT), pageToken, ...(options.includeSpamTrash ? { includeSpamTrash: "true" } : {}) } },
+        { path: "/messages", query: { q, maxResults: Math.min(max - ids.length, LIST_PAGE_LIMIT), pageToken, ...(options.includeSpamTrash || options.includeTrash ? { includeSpamTrash: "true" } : {}) } },
       );
       if (!ids.length) estimatedTotal = page.resultSizeEstimate ?? 0;
       ids.push(...(page.messages ?? []).map((m) => m.id));

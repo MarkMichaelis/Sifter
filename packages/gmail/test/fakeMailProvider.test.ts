@@ -74,6 +74,17 @@ describe("FakeMailProvider", () => {
     expect((await mail.search({ from: ["a@b.example"] }, { receivedSince: Date.UTC(2025, 0, 1), includeSpamTrash: true })).ids).toEqual([trashed, recent]);
   });
 
+  it("searches Trash too, without Spam or Sifter's own trashed mail, when asked", async () => {
+    const mail = new FakeMailProvider("user@example.com");
+    const headers = { From: "a@b.example" };
+    const sifters = mail.labelId("_sift/commands");
+    const live = mail.addMessage({ headers, labelIds: [sifters], internalDate: 1 });
+    const trashed = mail.addMessage({ headers, labelIds: ["TRASH"], internalDate: 2 });
+    mail.addMessage({ headers, labelIds: ["TRASH", sifters], internalDate: 3 });
+    mail.addMessage({ headers, labelIds: ["SPAM"], internalDate: 4 });
+    expect((await mail.search({ from: ["a@b.example"] }, { includeTrash: true })).ids).toEqual([trashed, live]);
+  });
+
   it("puts messages in the inbox as unread", async () => {
     const mail = new FakeMailProvider("user@example.com");
     const id = mail.addMessage({ headers: { From: "a@b.example" }, labelIds: ["SENT"] });

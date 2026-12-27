@@ -1,4 +1,4 @@
-import { Actions, Criteria, firstHeader, headersFromList, parseAddress, parseListId, toGmailFilterAction, toGmailFilterCriteria, type ExistingFilter } from "@sifter/core";
+import { Actions, COMMAND_LABEL, Criteria, firstHeader, headersFromList, parseAddress, parseListId, toGmailFilterAction, toGmailFilterCriteria, type ExistingFilter } from "@sifter/core";
 import { assertFilterLabels, buildMime, GmailApiError, htmlToText, linksIn } from "./gmailProvider.js";
 import {
   HistoryExpiredError,
@@ -142,8 +142,13 @@ export class FakeMailProvider implements MailProvider {
         throw new Error(`FakeMailProvider can't evaluate search operators in ${JSON.stringify(text)}.`);
       }
     }
+    const sifters = this.labelIds.get(COMMAND_LABEL);
+    const searched = ({ labelIds }: { labelIds: readonly string[] }) => {
+      if (options.includeTrash) return !labelIds.includes("SPAM") && !(labelIds.includes("TRASH") && sifters !== undefined && labelIds.includes(sifters));
+      return options.includeSpamTrash || (!labelIds.includes("TRASH") && !labelIds.includes("SPAM"));
+    };
     const found = [...this.messages.values()]
-      .filter((m) => (options.includeSpamTrash || (!m.labelIds.includes("TRASH") && !m.labelIds.includes("SPAM"))) && matches(m, parsed))
+      .filter((m) => searched(m) && matches(m, parsed))
       .filter((m) => !options.inboxOnly || m.labelIds.includes("INBOX"))
       .filter((m) => options.receivedSince === undefined || m.internalDate >= options.receivedSince)
       // Newest received first, as Gmail lists them.

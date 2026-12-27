@@ -563,6 +563,13 @@ function notAvailable(intent: string): string {
   return `Sifter can't ${intent.replace(/_/g, " ")} by email yet. Nothing was changed.`;
 }
 
+/** How many of the listed messages are deleted, when any are (#202). */
+function deletedLine(change: Change): string[] {
+  const deleted = change.preview.rows.filter((r) => r.location === "trash").length;
+  if (!deleted) return [];
+  return [`${deleted} of the messages listed below ${deleted === 1 ? "is" : "are"} deleted (in Trash). Sifter leaves ${deleted === 1 ? "it" : "them"} there.`];
+}
+
 /** The preview's explanation, one paragraph per line, without the link or the table. */
 function previewIntro(change: Change): string[] {
   const { preview } = change;
@@ -571,15 +578,18 @@ function previewIntro(change: Change): string[] {
   return change.kind === "remove_member" ? [
     `This takes ${clean(change.member!.value, 200)} out of the group "${clean(change.rule.group!, 80)}" (${describeActions(change.rule.actions)}), and out of the rules that named it; a rule that named only it is deleted.`,
     `It matches ${count} now${samples}. Messages already sorted stay where they are.`,
+    ...deletedLine(change),
     "",
     'Reply "yes" to take it out.',
   ] : change.kind === "delete" ? [
     `This deletes the rule "${clean(change.rule.name)}": \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}${change.rule.group ? ` (in the group "${clean(change.rule.group, 80)}")` : ""}.`,
     `It matches ${count} now${samples}. Messages it already sorted stay where they are.`,
+    ...deletedLine(change),
     "",
     'Reply "yes" to delete it.',
   ] : [
     preview.checkedNewest ? `This matches at least ${count} among the newest ${preview.checkedNewest} Sifter checked${samples}.` : `This matches ${count}${samples}.`,
+    ...deletedLine(change),
     change.enforcement === "sifter" && change.rule.actions.forwardTo
       ? `Filter: \`${clean(preview.query, 1300)}\` → forward to ${change.rule.actions.forwardTo}. Sifter does the rest itself (${describeActions(withoutForward(change.rule.actions))}), on new inbox mail within about a minute, and only while Sifter is running. Gmail forwards every match, even mail another filter keeps out of your inbox.`
       : change.enforcement === "sifter"
@@ -633,7 +643,7 @@ function previewTable(change: Change): { caption: string; columns: string[]; row
       row.to,
       row.subject,
       row.listId ?? "",
-      `${row.location}, ${row.unread ? "unread" : "read"}`,
+      `${row.location === "trash" ? "deleted (in Trash)" : row.location}, ${row.unread ? "unread" : "read"}`,
       ...preview.columns.map((c) => row.values[c] ?? ""),
       ...(withSnippet ? [row.snippet ?? ""] : []),
     ].map((c) => clean(c)),
