@@ -605,8 +605,8 @@ function missedCondition(criteria: Criteria, key: keyof Criteria): string {
   return "it doesn't have the attachment or linked file the rule asks for";
 }
 
-/** A rule's words in one pair of quotes, whether or not they are a quoted phrase themselves. */
-const quoted = (words: string) => (/^"[^"]*"$/.test(words) ? clean(words, 80) : `"${clean(words, 80)}"`);
+/** A rule's words in quotes, unless they have quotes of their own. */
+const quoted = (words: string) => (words.includes('"') ? clean(words, 80) : `"${clean(words, 80)}"`);
 
 /** What Sifter found when it checked the rule against the email the owner replied to (#204); nothing when it matches as first read. */
 function repliedToLines(change: Change): string[] {

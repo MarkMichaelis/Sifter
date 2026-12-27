@@ -1802,6 +1802,18 @@ describe("a rule that misses the email you replied to (#204)", () => {
     expect(sent.text).toContain("subject:(is attached)");
   });
 
+  it("doesn't put quotes around words that have their own", async () => {
+    const change: Change = { ...(await sample()), missesRepliedTo: ["subjectWords"] };
+    change.rule.criteria = { from: ["billing@acme.example"], subjectWords: '"is attached" OR "was sent"' };
+    expect(renderPreview(change)).toContain('its subject doesn\'t have "is attached" OR "was sent".');
+  });
+
+  /** A planned change, to render with other values. */
+  async function sample(): Promise<Change> {
+    const t = setup([]);
+    return t.app.planRule(ctx, { name: "Billing", criteria: { from: ["billing@acme.example"] }, actions: { trash: true } }, { changeId: "c", processInbox: true });
+  }
+
   it("names a sender or recipient the email doesn't have", async () => {
     const t = setup([upgrade({ from: ["other@acme.example"], to: ["billing@acme.example"] })]);
     await t.run(t.command(`Delete these.${quoted}`));
