@@ -93,10 +93,10 @@ const previewedBy = (rule: RuleInput, enforcement: Enforcement): Enforcement => 
  * for a command that isn't a reply: a reply's rule is checked against the
  * replied-to email itself. Anything else is left for validation to refuse.
  */
-function withoutEchoedRecipients(input: unknown, options: PlanOptions): { input: unknown; droppedTo?: string[] } {
+function withoutEchoedRecipients(ctx: CallerContext, input: unknown, options: PlanOptions): { input: unknown; droppedTo?: string[] } {
   const parsed = RuleInput.safeParse(input);
   if (!parsed.success || !options.commandWords || options.messageId) return { input };
-  const droppedTo = echoedRecipients(parsed.data, options.commandWords);
+  const droppedTo = echoedRecipients(parsed.data, options.commandWords, ctx.ownerAddresses);
   if (!droppedTo.length) return { input };
   const { to, ...rest } = parsed.data.criteria;
   const kept = to?.filter((t) => !droppedTo.includes(t));
@@ -200,7 +200,7 @@ export function createApp(deps: AppDependencies) {
       const existing = await deps.changes.get(ctx.account, options.changeId);
       if (existing) return existing;
       const ownWords = options.ownWords ?? [];
-      const { input: asked, droppedTo } = withoutEchoedRecipients(input, options);
+      const { input: asked, droppedTo } = withoutEchoedRecipients(ctx, input, options);
       const asGiven = await plan(ctx, asked, options.messageId, ownWords);
       const planned = (options.subjectIsGuess ? await movedFromSubject(ctx, asGiven, options.messageId, ownWords) : undefined) ?? asGiven;
       const unusedWords = options.commandWords ? unusedQuotes(planned.rule, options.commandWords) : [];

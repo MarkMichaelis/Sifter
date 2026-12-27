@@ -1872,11 +1872,27 @@ describe("a new command read wrongly (#205)", () => {
     expect(sent.text).not.toContain("to:(");
   });
 
-  it("never lets a confirm skip that preview", async () => {
-    const t = setup([misread]);
-    expect((await t.run(t.command(`${command} Confirm.`, FRESH))).kind).toBe("previewed");
-    expect(t.applied).toEqual([]);
-    expect(t.mail.sent.at(-1)!.text).toContain("nothing was applied yet");
+  it("never lets a confirm skip that preview, whichever of the two is wrong", async () => {
+    const from = ["billing@acme.example"];
+    for (const criteria of [{ from, subjectWords: "invoice" }, { from, to: from, subjectWords: "invoice", hasWords: "is attached" }]) {
+      const t = setup([{ intent: "create", rule: { name: "Billing", criteria, actions: { skipInbox: true } } }]);
+      expect((await t.run(t.command(`${command} Confirm.`, FRESH))).kind).toBe("previewed");
+      expect(t.applied).toEqual([]);
+      expect(t.mail.sent.at(-1)!.text).toContain("nothing was applied yet");
+    }
+  });
+
+  it("checks an answer's rule against the command Sifter asked about, too", async () => {
+    const t = setup([{ intent: "unclear", question: "Archive or delete?" }, { ...misread, rule: { ...misread.rule, criteria: { from: ["billing@acme.example"] } } } as Interpretation]);
+    const asked = await t.run(t.command('Handle emails from billing@acme.example that have "is attached".', FRESH));
+    await t.run(t.command("Archive.\n\nOn Mon, Sifter wrote:\n> Archive or delete?\n", { inReplyTo: await t.messageIdOf(sentIdOf(asked)) }));
+    expect(t.mail.sent.at(-1)!.text).toContain('your command has "is attached" in quotes');
+  });
+
+  it("says how far Sifter looked when it checked only the newest mail", async () => {
+    const t = setup([]);
+    const change = await t.app.planRule(ctx, { name: "New", criteria: { from: ["new@shop.example"] }, actions: { skipInbox: true } }, { changeId: "c", processInbox: true });
+    expect(renderPreview({ ...change, preview: { ...change.preview, checkedNewest: 200 } })).toContain("Warning: Sifter found no email that matches this rule among the newest 200 it checked.");
   });
 
   it("warns when a new rule matches no email, once, but not when a warning already says why", async () => {
