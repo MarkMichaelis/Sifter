@@ -144,6 +144,7 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
       ...(aboutEmail ? { messageId: aboutEmail.messageId } : {}),
       processInbox: !planned.options.newMailOnly,
       ownWords: await forwardingWords(deps.mail, interpretation.rule.actions, [command, ...earlier.map((e) => e.command)]),
+      commandWords: [command.text, ...earlier.map((e) => e.command.text)],
       subjectIsGuess: ![command.text, ...earlier.flatMap((e) => [e.command.text, e.question ?? ""])].some((words) => NAMES_SUBJECT.test(words)),
     });
   } catch (error) {
@@ -157,11 +158,14 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
   return confirmOrPreview(deps, ctx, planned.options.applyWithoutPreview, command, change);
 }
 
-/** Applies a new rule at once on a standalone confirm, unless it isn't what the owner can have expected (#204); otherwise previews it. */
+/** Applies a new rule at once on a standalone confirm, unless it isn't what the owner can have expected (#204, #205); otherwise previews it. */
 function confirmOrPreview(deps: EmailAdapterDeps, ctx: CallerContext, confirmed: boolean, command: Command, change: Change): Promise<CommandOutcome> {
   if (!confirmed) return preview(deps, command, change);
   if (change.missesRepliedTo || change.movedFromSubject !== undefined) {
     return preview(deps, command, change, "The rule didn't match the email you replied to as Sifter first read it, so nothing was applied yet.");
+  }
+  if (change.droppedTo || change.unusedWords) {
+    return preview(deps, command, change, "Sifter may have misread your command, so nothing was applied yet.");
   }
   return applyAndConfirm(deps, ctx, command, change);
 }
@@ -618,6 +622,21 @@ function repliedToLines(change: Change): string[] {
   return [`Warning: this rule doesn't match the email you replied to${why ? `: ${why}` : ""}. To fix it, reply with what to change.`];
 }
 
+/** Where the rule may not be what the owner's command said (#205), and, when nothing else says why, that it matches no email. */
+function commandLines(change: Change): string[] {
+  const { droppedTo, unusedWords } = change;
+  const lines: string[] = [];
+  if (unusedWords) {
+    const them = unusedWords.length > 1 ? "them" : "it";
+    lines.push(`Warning: your command has ${unusedWords.slice(0, 5).map((w) => `"${clean(w, 80)}"`).join(" and ")} in quotes, but this rule doesn't use ${them}. To add ${them}, reply with where ${them === "it" ? "it" : "they"} should be.`);
+  }
+  if (droppedTo) lines.push(`Sifter left out a condition that the mail is addressed to ${someOf(droppedTo)}, the rule's own sender, since your command doesn't ask for it.`);
+  if (!change.preview.total && !change.missesRepliedTo) {
+    lines.push("Warning: Sifter found no email that matches this rule. That's fine if you expect such mail later; otherwise, reply with what to change.");
+  }
+  return lines;
+}
+
 /** The preview's explanation, one paragraph per line, without the link or the table. */
 function previewIntro(change: Change): string[] {
   const { preview } = change;
@@ -637,6 +656,7 @@ function previewIntro(change: Change): string[] {
     'Reply "yes" to delete it.',
   ] : [
     ...repliedToLines(change),
+    ...commandLines(change),
     preview.checkedNewest ? `This matches at least ${count} among the newest ${preview.checkedNewest} Sifter checked${samples}.` : `This matches ${count}${samples}.`,
     ...deletedLine(change),
     change.enforcement === "sifter" && change.rule.actions.forwardTo

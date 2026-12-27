@@ -1852,3 +1852,43 @@ describe("a rule that misses the email you replied to (#204)", () => {
     return { intent: "create", rule: { name: "Bills", criteria: { from: ["billing@acme.example"] }, actions: { skipInbox: true }, group: "Bills" } };
   }
 });
+
+describe("a new command read wrongly (#205)", () => {
+  const command = 'Archive emails from billing@acme.example when the subject contains "invoice" and the body has "is attached".';
+  const misread: Interpretation = {
+    intent: "create",
+    rule: { name: "Billing", criteria: { from: ["billing@acme.example"], to: ["billing@acme.example"], subjectWords: "invoice" }, actions: { skipInbox: true } },
+  };
+
+  it("says which words the rule leaves out and which recipient it dropped, first in the preview", async () => {
+    const t = setup([misread]);
+    expect((await t.run(t.command(command, FRESH))).kind).toBe("previewed");
+    const sent = t.mail.sent.at(-1)!;
+    const warning = 'Warning: your command has "is attached" in quotes, but this rule doesn\'t use it. To add it, reply with where it should be.';
+    expect(sent.text).toContain(warning);
+    expect(sent.text.indexOf(warning)).toBeLessThan(sent.text.indexOf("This matches 1 message"));
+    expect(sent.text).toContain("Sifter left out a condition that the mail is addressed to billing@acme.example, the rule's own sender, since your command doesn't ask for it.");
+    expect(sent.html).toContain("Warning: your command has &quot;is attached&quot; in quotes");
+    expect(sent.text).not.toContain("to:(");
+  });
+
+  it("never lets a confirm skip that preview", async () => {
+    const t = setup([misread]);
+    expect((await t.run(t.command(`${command} Confirm.`, FRESH))).kind).toBe("previewed");
+    expect(t.applied).toEqual([]);
+    expect(t.mail.sent.at(-1)!.text).toContain("nothing was applied yet");
+  });
+
+  it("warns when a new rule matches no email, once, but not when a warning already says why", async () => {
+    const nothing = "Warning: Sifter found no email that matches this rule.";
+    const unknown: Interpretation = { intent: "create", rule: { name: "New", criteria: { from: ["new@shop.example"] }, actions: { skipInbox: true } } };
+    const t = setup([unknown, unknown, createRule]);
+    await t.run(t.command("Archive mail from new@shop.example.", FRESH));
+    expect(t.mail.sent.at(-1)!.text).toContain(nothing);
+    await t.run(t.command("Archive these.\n\nOn Mon, Acme wrote:\n> x\n"));
+    expect(t.mail.sent.at(-1)!.text).toContain("doesn't match the email you replied to");
+    expect(t.mail.sent.at(-1)!.text).not.toContain(nothing);
+    await t.run(t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n"));
+    expect(t.mail.sent.at(-1)!.text).not.toContain("Warning");
+  });
+});

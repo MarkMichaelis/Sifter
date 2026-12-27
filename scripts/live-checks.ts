@@ -70,6 +70,12 @@ export const AI_CASES: AiCase[] = [
   { id: "by-domain", request: { command: "Archive anything from shop.example", repliedTo: shop }, intent: "create", check: (i) => need(JSON.stringify(rule(i)?.criteria.from ?? []).includes("shop.example"), "from shop.example") },
   { id: "fresh-sender", request: { command: "Label all mail from billing@utility.example as Bills" }, intent: "create", check: (i) => need(JSON.stringify(rule(i)?.criteria.from ?? []).includes("billing@utility.example") && rule(i)?.actions.addLabels?.some((l) => /bills/i.test(l)) === true, "from billing@utility.example + label Bills") },
   { id: "subject-words", request: { command: "Archive mail with \"weekly digest\" in the subject" }, intent: "create", check: (i) => need(/weekly digest/i.test(rule(i)?.criteria.subjectWords ?? ""), "subjectWords weekly digest") },
+  {
+    id: "subject-and-body",
+    request: { command: 'Move emails from news@air.example to Trash when the subject contains "Your New Seat" and the email has the words "Extra Comfort" in the body (not in the subject).' },
+    intent: "create",
+    check: (i) => need(/your new seat/i.test(rule(i)?.criteria.subjectWords ?? "") && /extra comfort/i.test(rule(i)?.criteria.hasWords ?? "") && !rule(i)?.criteria.to, "subjectWords Your New Seat + hasWords Extra Comfort, no to"),
+  },
   { id: "attachments", request: { command: "Label anything from scanner@office.example with an attachment as Scans" }, intent: "create", check: (i) => need(rule(i)?.criteria.hasAttachment === true, "hasAttachment") },
   { id: "notify", request: { command: "Send me a notification for these", repliedTo: bank }, intent: "create", check: (i) => need(rule(i)?.actions.notify === true, "notify") },
   { id: "group-join", request: { command: "Add this sender to my Auto-archive group", repliedTo: shop }, intent: "add_to_group", check: (i) => need(i.intent === "add_to_group" && /auto-archive/i.test(i.group), "group Auto-archive") },

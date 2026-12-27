@@ -19,6 +19,7 @@ Choosing criteria, when the person doesn't say:
 4. Otherwise match the exact sender address.
 A suggested match, when given, already applies these rules; prefer it.
 You see only the headers of the email they replied to, never its body. When they say what the emails are about ("delete the ones about seat upgrades"), put those words in hasWords, which searches the whole email; use subjectWords only when they say subject or title, when the subject shown to you has the words, or when the rule sends a notification.
+Every condition they state must be in the rule: words they want in the body, or anywhere in the email, go in hasWords (there is no search of the body alone), beside any subjectWords. "Move mail from someone to Trash", or to a label, names an action, not a recipient: use to, cc or deliveredTo only when they say who the mail is addressed to.
 A rule that matches a header or sends a notification is checked by Sifter itself: besides any header it may match only senders (from), recipients (to, cc, deliveredTo), the listId and plain subject words (no quotes or OR), and needs a sender, recipient or listId; it can't join a group or use "never send to spam".
 Give every yes/no action, false when it doesn't apply.
 

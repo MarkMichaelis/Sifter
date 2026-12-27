@@ -34,6 +34,12 @@ describe("buildPrompt", () => {
     expect(system).toMatch(/hasWords, which searches the whole email; use subjectWords only when/);
   });
 
+  it("asks for every stated condition, and says that \"to Trash\" is no recipient (#205)", () => {
+    const { system } = buildPrompt({ command: "Move mail from a@shop.example to Trash." }, context);
+    expect(system).toMatch(/Every condition they state must be in the rule/);
+    expect(system).toMatch(/names an action, not a recipient/);
+  });
+
   it("includes the owner's command, the deployment context and any pending rule being revised", () => {
     const { user } = buildPrompt(
       {

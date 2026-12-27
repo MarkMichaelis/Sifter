@@ -93,6 +93,10 @@ export interface Change {
   missesRepliedTo?: Array<keyof Criteria>;
   /** The subject words Sifter looks for in the whole email instead, because the replied-to email's subject doesn't have them (#204). */
   movedFromSubject?: string;
+  /** Recipients Sifter left out of the rule because they only repeated its sender (#205). */
+  droppedTo?: string[];
+  /** Words the owner's command has in quotes that the rule uses nowhere (#205). */
+  unusedWords?: string[];
   channel: CallerContext["channel"];
   createdAt: number;
   expiresAt: number;
