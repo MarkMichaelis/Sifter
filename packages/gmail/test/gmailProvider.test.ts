@@ -293,6 +293,13 @@ describe("GmailProvider.search", () => {
     expect(requests[0]?.url.searchParams.get("includeSpamTrash")).toBe("true");
   });
 
+  it("searches Trash too, without Spam or Sifter's own trashed mail, when asked", async () => {
+    const { provider, requests } = harness([at("GET", "/messages", () => json({ messages: [], resultSizeEstimate: 0 }))]);
+    await provider.search({ listId: ["news.example.com"] }, { includeTrash: true });
+    expect(requests[0]?.url.searchParams.get("q")).toBe("(list:news.example.com) in:anywhere -in:spam {-in:trash -label:_sift-commands}");
+    expect(requests[0]?.url.searchParams.get("includeSpamTrash")).toBe("true");
+  });
+
   it("pages until it has enough results", async () => {
     const { provider } = harness([
       at("GET", "/messages", (req) =>

@@ -894,11 +894,11 @@ describe("respondToCommand", () => {
 
   it("opens the preview with the Gmail link, the phone link and the mailbox", async () => {
     const t = setup([]);
-    const link = "https://mail.google.com/mail/?authuser=user%40example.com#search/list%3Abilling.acme.example";
+    const link = "https://mail.google.com/mail/?authuser=user%40example.com#search/%28list%3Abilling.acme.example%29%20in%3Aanywhere%20-in%3Aspam%20%7B-in%3Atrash%20-label%3A_sift-commands%7D";
     const change = await t.app.planRule(ctx, createRule.intent === "create" ? createRule.rule : never(), { changeId: "o1", processInbox: false });
     const lines = renderPreview(change).split("\n");
     expect(lines[0]).toBe(`Open these messages in Gmail: ${link}`);
-    expect(lines[1]).toBe("On your phone: https://mail.google.com/mail/mu/mp/?authuser=user%40example.com#tl/search/list%3Abilling.acme.example");
+    expect(lines[1]).toBe("On your phone: https://mail.google.com/mail/mu/mp/?authuser=user%40example.com#tl/search/%28list%3Abilling.acme.example%29%20in%3Aanywhere%20-in%3Aspam%20%7B-in%3Atrash%20-label%3A_sift-commands%7D");
     expect(lines[2]).toBe("Mailbox: user@example.com");
     expect(lines.findIndex((l) => l.startsWith("This matches"))).toBeGreaterThan(2);
   });
@@ -911,13 +911,13 @@ describe("respondToCommand", () => {
     await t.run(t.command("Label these Receipts and skip the inbox."));
     const html = t.mail.sent.at(-1)!.html!;
     expect(html).toBeDefined();
-    const link = "https://mail.google.com/mail/?authuser=user%40example.com#search/list%3Abilling.acme.example";
+    const link = "https://mail.google.com/mail/?authuser=user%40example.com#search/%28list%3Abilling.acme.example%29%20in%3Aanywhere%20-in%3Aspam%20%7B-in%3Atrash%20-label%3A_sift-commands%7D";
     const anchor = html.indexOf(`<a href="${link}">Open the 2 messages from the list billing.acme.example in Gmail</a>`);
     expect(anchor).toBeGreaterThan(-1);
     expect(anchor).toBeLessThan(html.indexOf("This matches"));
     expect(html).toContain("Mailbox: user@example.com");
     // The phone link comes right after, in the format the Gmail app leaves to the browser (#148).
-    expect(html.indexOf('<a href="https://mail.google.com/mail/mu/mp/?authuser=user%40example.com#tl/search/list%3Abilling.acme.example">On your phone, open them here</a>')).toBeGreaterThan(anchor);
+    expect(html.indexOf('<a href="https://mail.google.com/mail/mu/mp/?authuser=user%40example.com#tl/search/%28list%3Abilling.acme.example%29%20in%3Aanywhere%20-in%3Aspam%20%7B-in%3Atrash%20-label%3A_sift-commands%7D">On your phone, open them here</a>')).toBeGreaterThan(anchor);
     // One card per message, which fits a phone's width: the Gmail app neither scrolls a wide table nor shrinks it (#156).
     expect(html).not.toMatch(/<table/);
     const cards = html.match(/<div data-sifter="message"[^>]*>[\s\S]*?<\/div><\/div>/g)!;
@@ -975,22 +975,46 @@ describe("respondToCommand", () => {
 
   it("links to the matching mail in Gmail from the preview, the confirmation and the list", async () => {
     const t = setup([]);
-    const link = "https://mail.google.com/mail/?authuser=user%40example.com#search/list%3Abilling.acme.example";
+    const link = "https://mail.google.com/mail/?authuser=user%40example.com#search/%28list%3Abilling.acme.example%29%20in%3Aanywhere%20-in%3Aspam%20%7B-in%3Atrash%20-label%3A_sift-commands%7D";
     const change = await t.app.planRule(ctx, createRule.intent === "create" ? createRule.rule : never(), { changeId: "l1", processInbox: false });
     expect(renderPreview(change)).toContain(`Open these messages in Gmail: ${link}`);
     expect(renderApplied(await t.app.apply(ctx, "l1", 1))).toContain(`Open the mail it matches in Gmail: ${link}`);
     const group = { name: "News", actions: { skipInbox: true }, members: [{ kind: "address" as const, value: "news@shop.example" }], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] };
     const list = renderRules(ctx.account, await t.app.listRules(ctx), [group]);
     expect(list).toContain(`\n  Gmail: ${link}`);
-    expect(list).toContain("\n  Gmail: https://mail.google.com/mail/?authuser=user%40example.com#search/from%3A%28news%40shop.example%29");
-    expect(list).toContain("\n  Phone: https://mail.google.com/mail/mu/mp/?authuser=user%40example.com#tl/search/from%3A%28news%40shop.example%29");
+    expect(list).toContain("\n  Gmail: https://mail.google.com/mail/?authuser=user%40example.com#search/%28from%3A%28news%40shop.example%29%29%20in%3Aanywhere%20-in%3Aspam%20%7B-in%3Atrash%20-label%3A_sift-commands%7D");
+    expect(list).toContain("\n  Phone: https://mail.google.com/mail/mu/mp/?authuser=user%40example.com#tl/search/%28from%3A%28news%40shop.example%29%29%20in%3Aanywhere%20-in%3Aspam%20%7B-in%3Atrash%20-label%3A_sift-commands%7D");
+  });
+
+  it("says which matching messages are deleted, and that Sifter leaves them there (#202)", async () => {
+    const t = setup([]);
+    const add = (subject: string, labelIds: string[]) => t.mail.addMessage({ headers: { From: "Shop <news@shop.example>", To: "user@example.com", Subject: subject }, labelIds });
+    const rule = { name: "Shop", criteria: { from: ["news@shop.example"] }, actions: { skipInbox: true } };
+    add("Kept", ["INBOX"]);
+    const none = await t.app.planRule(ctx, rule, { changeId: "tr0", processInbox: false });
+    expect(renderPreview(none)).not.toMatch(/deleted|Trash/);
+    add("Gone 1", ["TRASH"]);
+    const one = await t.app.planRule(ctx, rule, { changeId: "tr1", processInbox: false });
+    expect(renderPreview(one)).toContain("1 of the messages listed below is deleted (in Trash). Sifter leaves it there.");
+    add("Gone 2", ["TRASH", "UNREAD"]);
+    const two = await t.app.planRule(ctx, rule, { changeId: "tr2", processInbox: true });
+    for (const text of [renderPreview(two), renderPreviewHtml(two)]) {
+      expect(text).toContain("This matches 3 messages");
+      expect(text).toContain("2 of the messages listed below are deleted (in Trash). Sifter leaves them there.");
+      expect(text).toContain("deleted (in Trash), unread");
+      expect(text).toContain("inbox, read");
+    }
+    await t.app.apply(ctx, "tr2", 1);
+    const [stored] = await t.app.listRules(ctx);
+    const removal = renderPreview(await t.app.planDelete(ctx, stored!.id, { changeId: "tr3" }));
+    expect(removal).toContain("2 of the messages listed below are deleted (in Trash). Sifter leaves them there.");
   });
 
   it("says a header rule's link leaves the header out, and that it can show more mail", async () => {
     const t = setup([]);
     const rule = { name: "Shop news", criteria: { from: ["family@example.org"], header: { name: "X-Original-From", value: "news@shop.example" } }, actions: { skipInbox: true } };
     const preview = renderPreview(await t.app.planRule(ctx, rule, { changeId: "h1", processInbox: false }));
-    expect(preview).toContain("#search/from%3A%28family%40example.org%29");
+    expect(preview).toContain("#search/%28from%3A%28family%40example.org%29%29");
     expect(preview).toMatch(/Gmail can't search the header, so the link shows the mail the rest of the rule matches/);
     expect(preview).not.toMatch(/#search\/[^\s]*header/i);
   });
@@ -1023,17 +1047,17 @@ describe("respondToCommand", () => {
   it("links a delete preview, a group-removal preview and a group's list to their mail", async () => {
     const member = { kind: "address" as const, value: "news@shop.example" };
     const t = setup([]);
-    const memberLink = "https://mail.google.com/mail/?authuser=user%40example.com#search/from%3A%28news%40shop.example%29";
+    const memberLink = "https://mail.google.com/mail/?authuser=user%40example.com#search/%28from%3A%28news%40shop.example%29%29%20in%3Aanywhere%20-in%3Aspam%20%7B-in%3Atrash%20-label%3A_sift-commands%7D";
     await t.rules.putGroup(ctx.account, { name: "News", actions: { skipInbox: true }, members: [member], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] });
     expect(renderPreview(await t.app.planRemoveMember(ctx, "News", member, { changeId: "r1" }))).toContain(`Open these messages in Gmail: ${memberLink}`);
     await t.app.apply(ctx, (await t.app.planRule(ctx, createRule.intent === "create" ? createRule.rule : never(), { changeId: "d0", processInbox: false })).id, 1);
     const [rule] = await t.app.listRules(ctx);
-    expect(renderPreview(await t.app.planDelete(ctx, rule!.id, { changeId: "d1" }))).toContain("Open these messages in Gmail: https://mail.google.com/mail/?authuser=user%40example.com#search/list%3Abilling.acme.example");
+    expect(renderPreview(await t.app.planDelete(ctx, rule!.id, { changeId: "d1" }))).toContain("Open these messages in Gmail: https://mail.google.com/mail/?authuser=user%40example.com#search/%28list%3Abilling.acme.example%29%20in%3Aanywhere%20-in%3Aspam%20%7B-in%3Atrash%20-label%3A_sift-commands%7D");
     const group = (await t.app.getGroup(ctx, "News"))!;
     const entry = { ...rule!, group: "News", criteria: { from: ["news@shop.example"], subjectWords: "sale" } };
     const text = renderGroup(ctx.account, group, [entry]);
     expect(text.split("\n")[1]).toBe(`  Gmail: ${memberLink}`);
-    expect(text).toContain("#search/from%3A%28news%40shop.example%29%20subject%3A%28sale%29");
+    expect(text).toContain("#search/%28from%3A%28news%40shop.example%29%20subject%3A%28sale%29%29");
   });
 
   it("answers anything but yes to a removal preview without asking the AI", async () => {

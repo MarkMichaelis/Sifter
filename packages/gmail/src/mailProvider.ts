@@ -15,6 +15,8 @@ export interface SearchOptions {
   receivedSince?: number;
   /** Search Spam and Trash too, which Gmail leaves out by default. */
   includeSpamTrash?: boolean;
+  /** Search Trash too, but not Spam or Sifter's own commands and replies in Trash (#202). */
+  includeTrash?: boolean;
 }
 
 /** What changed in a mailbox since a history ID (see MailProvider.listAddedMessages). */

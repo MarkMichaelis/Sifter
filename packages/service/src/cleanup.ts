@@ -1,9 +1,9 @@
-import { firstHeader, headersFromList, type Actions, type Criteria } from "@sifter/core";
+import { COMMAND_LABEL, firstHeader, headersFromList, type Actions, type Criteria } from "@sifter/core";
 import { GmailApiError, type MailProvider } from "@sifter/gmail";
 import { COMMAND_TAGS, findRepliedTo, MAX_ANSWER_WALK, SIFTER_ASKED_HEADER, SIFTER_CHANGE_HEADER, SIFTER_COMMAND_HEADER, SIFTER_KIND_HEADER, sentByOwner, type OwnerConfig } from "./commandIntake.js";
 
 /** The label the command filter puts on command mail; the push watch must cover it, since commands skip the inbox (#32). */
-export const COMMAND_LABEL = "_sift/commands";
+export { COMMAND_LABEL };
 /** The label on a command that failed for good, left where it is with Sifter's reply giving the reason. */
 export const ERROR_LABEL = "_sift/error";
 
