@@ -54,9 +54,9 @@ Everything happens by email to the command address (`you+sift@yourdomain.com` or
 
 **Checked against your command** (decision 90): a new rule is also checked against your own words, a reply's rule too except where noted. These lines come first in the preview's explanation:
 
-- **Quoted words left out:** when your command has words in quotes that the rule uses nowhere (its conditions, labels, group, forwarding address or notification link, or a rule name that is exactly those words), the preview warns and names them. A quoted action, such as "read" or "archive", isn't counted.
-- **A recipient that repeats the sender:** when the rule wants mail both from and to one address, and your command doesn't write that address twice, Sifter leaves the recipient out and says so. In a reply it doesn't, since the check against the replied-to email covers it.
-- **No matches:** when no email matches a new or revised rule, and no warning about the replied-to email says why, the preview says: "Warning: Sifter found no email that matches this rule."
+- **Quoted words left out:** when your command has words in quotes that the rule uses nowhere (its conditions, labels, group, forwarding address or notification link, or a rule name that is exactly those words), the preview warns and names them. A quoted phrase may run over a line wrap, and may be split over the rule's subject and whole-email words. Only double quotes count, straight or curly. A quoted action, such as "read" or "archive", isn't counted.
+- **A recipient that repeats the sender:** when the rule wants mail both from and to one address, and your command doesn't write that address twice, Sifter leaves the recipient out and says so. It never does so for one of your own addresses, since mail to yourself is ordinary. In a reply it doesn't, since the check against the replied-to email covers it.
+- **No matches:** when no email matches a new or revised rule, and no warning about the replied-to email says why, the preview says: "Warning: Sifter found no email that matches this rule." For a rule Sifter enforces itself, it adds how many of the newest emails it checked when it stopped at its limit.
 
 "Confirm" doesn't skip the preview in the first two cases. It still applies a rule that only matches nothing yet, since a rule for mail to come is fine. A revision isn't checked against your words, because "change X to Y" names words the rule should no longer have.
 

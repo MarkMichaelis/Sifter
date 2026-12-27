@@ -40,6 +40,13 @@ describe("a rule checked against the command's own words (#205)", () => {
     expect(twice).not.toHaveProperty("droppedTo");
   });
 
+  it("keeps your own address as both, since mail to yourself is ordinary", async () => {
+    const self = { from: ["user@example.com"], to: ["user@example.com"], subjectWords: "note" };
+    const change = await setup().plan(self, { commandWords: ["Trash mail from user@example.com to myself about a note."] });
+    expect(change.rule.criteria).toEqual(self);
+    expect(change).not.toHaveProperty("droppedTo");
+  });
+
   it("changes nothing in a reply, where the email itself is checked, or without the command's words", async () => {
     const t = setup();
     const reply = await t.plan({ from: [AIR], to: [AIR] }, { messageId: t.id });
@@ -67,6 +74,15 @@ describe("unusedQuotes", () => {
   });
   it("doesn't count the AI's own name for the rule as using the words, and names each once", () => {
     expect(unusedQuotes({ ...rule, name: "Overdue bills" }, ['With "overdue".', "Yes, “Overdue”."])).toEqual(["overdue"]);
+  });
+  it("reads a quoted phrase across a line wrap, but not across a blank line", () => {
+    const wrapped = 'When the subject has "Your New\nSeat" and the email has the words "Extra Comfort".';
+    expect(unusedQuotes({ ...rule, criteria: { subjectWords: "Your New Seat" } }, [wrapped])).toEqual(["Extra Comfort"]);
+    expect(unusedQuotes(rule, ['A stray " mark\n\nand " another'])).toEqual([]);
+  });
+  it("isn't thrown off by an inch mark, or by a phrase split over the subject and the email", () => {
+    expect(unusedQuotes(rule, ['The 15" laptop with "Extra Comfort".'])).toEqual(["Extra Comfort"]);
+    expect(unusedQuotes({ ...rule, criteria: { subjectWords: "seat", hasWords: "upgrade" } }, ['About a "seat upgrade".'])).toEqual([]);
   });
   it("ignores a quoted action, and quotes without words", () => {
     expect(unusedQuotes(rule, ['Mark them as "read" and "archive" them. Confirm. "..."'])).toEqual([]);

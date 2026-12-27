@@ -632,7 +632,8 @@ function commandLines(change: Change): string[] {
   }
   if (droppedTo) lines.push(`Sifter left out a condition that the mail is addressed to ${someOf(droppedTo)}, the rule's own sender, since your command doesn't ask for it.`);
   if (!change.preview.total && !change.missesRepliedTo) {
-    lines.push("Warning: Sifter found no email that matches this rule. That's fine if you expect such mail later; otherwise, reply with what to change.");
+    const newest = change.preview.checkedNewest ? ` among the newest ${change.preview.checkedNewest} it checked` : "";
+    lines.push(`Warning: Sifter found no email that matches this rule${newest}. That's fine if you expect such mail later; otherwise, reply with what to change.`);
   }
   return lines;
 }
