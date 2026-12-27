@@ -1008,6 +1008,9 @@ describe("respondToCommand", () => {
     const [stored] = await t.app.listRules(ctx);
     const removal = renderPreview(await t.app.planDelete(ctx, stored!.id, { changeId: "tr3" }));
     expect(removal).toContain("2 of the messages listed below are deleted (in Trash). Sifter leaves them there.");
+    const member = { kind: "address" as const, value: "news@shop.example" };
+    await t.rules.putGroup(ctx.account, { name: "News", actions: { skipInbox: true }, members: [member], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] });
+    expect(renderPreview(await t.app.planRemoveMember(ctx, "News", member, { changeId: "tr4" }))).toContain("2 of the messages listed below are deleted (in Trash). Sifter leaves them there.");
   });
 
   it("says a header rule's link leaves the header out, and that it can show more mail", async () => {
