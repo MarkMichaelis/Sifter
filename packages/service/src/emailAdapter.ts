@@ -67,6 +67,9 @@ const YES = /^(yes|yep|yeah|ok|okay|sure|apply( it)?|confirm(ed)?|go ahead|do it
 /** A reply to one of Sifter's messages about a change that just says undo. */
 const UNDO = /^(please )?undo( it| that| this)?( please)?[.!]*$/i;
 
+/** Words that say where in an email to look: with one, the rule's subject words are the owner's own choice, not the AI's guess (#204). */
+const NAMES_SUBJECT = /\b(?:subject|title|heading|headline)s?\b/i;
+
 /** Undo is only by reply, so the change undone is the one the reply names, never one the AI picked. */
 const UNDO_HOW = 'To undo a rule, reply "undo" to Sifter\'s confirmation of it. Nothing was changed.';
 
@@ -141,6 +144,7 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
       ...(aboutEmail ? { messageId: aboutEmail.messageId } : {}),
       processInbox: !planned.options.newMailOnly,
       ownWords: await forwardingWords(deps.mail, interpretation.rule.actions, [command, ...earlier.map((e) => e.command)]),
+      subjectIsGuess: ![command.text, ...earlier.flatMap((e) => [e.command.text, e.question ?? ""])].some((words) => NAMES_SUBJECT.test(words)),
     });
   } catch (error) {
     if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS));
@@ -150,8 +154,16 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
     // Forwarded mail can't be called back, so a confirm never skips this preview (decision 81).
     return preview(deps, command, change, "A rule that forwards mail always waits for your yes, so nothing was applied yet.");
   }
-  if (planned.options.applyWithoutPreview) return applyAndConfirm(deps, ctx, command, change);
-  return preview(deps, command, change);
+  return confirmOrPreview(deps, ctx, planned.options.applyWithoutPreview, command, change);
+}
+
+/** Applies a new rule at once on a standalone confirm, unless it isn't what the owner can have expected (#204); otherwise previews it. */
+function confirmOrPreview(deps: EmailAdapterDeps, ctx: CallerContext, confirmed: boolean, command: Command, change: Change): Promise<CommandOutcome> {
+  if (!confirmed) return preview(deps, command, change);
+  if (change.missesRepliedTo || change.movedFromSubject !== undefined) {
+    return preview(deps, command, change, "The rule didn't match the email you replied to as Sifter first read it, so nothing was applied yet.");
+  }
+  return applyAndConfirm(deps, ctx, command, change);
 }
 
 /**
@@ -570,6 +582,42 @@ function deletedLine(change: Change): string[] {
   return [`${deleted} of the messages listed below ${deleted === 1 ? "is" : "are"} deleted (in Trash). Sifter leaves ${deleted === 1 ? "it" : "them"} there.`];
 }
 
+/** Up to three values, then how many more there are. */
+function someOf(values: readonly string[]): string {
+  const shown = values.slice(0, 3).map((v) => clean(v, 60));
+  return values.length > 3 ? `${shown.join(", ")} and ${values.length - 3} more` : shown.join(" or ");
+}
+
+/** What is wrong with the replied-to email for one condition, in words. */
+function missedCondition(criteria: Criteria, key: keyof Criteria): string {
+  const { from, to, cc, deliveredTo, listId, subjectWords, hasWords, doesNotHave, header } = criteria;
+  if (key === "from" && from) return `it isn't from ${someOf(from)}`;
+  if (key === "to" && to) return `it isn't addressed to ${someOf(to)}`;
+  if (key === "cc" && cc) return `it isn't copied to ${someOf(cc)}`;
+  if (key === "deliveredTo" && deliveredTo) return `it wasn't delivered to ${someOf(deliveredTo)}`;
+  if (key === "listId" && listId) return `it isn't from the mailing list ${someOf(listId)}`;
+  if (key === "subjectWords" && subjectWords) return `its subject doesn't have ${quoted(subjectWords)}`;
+  if (key === "hasWords" && hasWords) return `it doesn't have the words ${quoted(hasWords)}`;
+  if (key === "doesNotHave" && doesNotHave) return `it has the words to leave out, ${quoted(doesNotHave)}`;
+  if (key === "header" && header) return `its ${clean(header.name, 60)} header isn't ${clean(header.value, 80)}`;
+  if (key === "category") return `it isn't in the category ${criteria.category}`;
+  if (key === "largerThanBytes" || key === "smallerThanBytes") return "its size is outside the rule's limit";
+  return "it doesn't have the attachment or linked file the rule asks for";
+}
+
+/** A rule's words in one pair of quotes, whether or not they are a quoted phrase themselves. */
+const quoted = (words: string) => (/^"[^"]*"$/.test(words) ? clean(words, 80) : `"${clean(words, 80)}"`);
+
+/** What Sifter found when it checked the rule against the email the owner replied to (#204); nothing when it matches as first read. */
+function repliedToLines(change: Change): string[] {
+  if (change.movedFromSubject !== undefined) {
+    return [`The email you replied to doesn't have ${quoted(change.movedFromSubject)} in its subject, so this rule looks for those words in the whole email instead.`];
+  }
+  if (!change.missesRepliedTo) return [];
+  const why = change.missesRepliedTo.map((key) => missedCondition(change.rule.criteria, key)).join("; ");
+  return [`Warning: this rule doesn't match the email you replied to${why ? `: ${why}` : ""}. To fix it, reply with what to change.`];
+}
+
 /** The preview's explanation, one paragraph per line, without the link or the table. */
 function previewIntro(change: Change): string[] {
   const { preview } = change;
@@ -588,6 +636,7 @@ function previewIntro(change: Change): string[] {
     "",
     'Reply "yes" to delete it.',
   ] : [
+    ...repliedToLines(change),
     preview.checkedNewest ? `This matches at least ${count} among the newest ${preview.checkedNewest} Sifter checked${samples}.` : `This matches ${count}${samples}.`,
     ...deletedLine(change),
     change.enforcement === "sifter" && change.rule.actions.forwardTo
@@ -670,16 +719,12 @@ export function renderPreview(change: Change): string {
 
 /** What a search looks for, in words, for a link's text: "from acme.example with "invoice" in the subject". */
 function describeSearch(criteria: Criteria): string | undefined {
-  const list = (values: readonly string[]) => {
-    const shown = values.slice(0, 3).map((v) => clean(v, 60));
-    return values.length > 3 ? `${shown.join(", ")} and ${values.length - 3} more` : shown.join(" or ");
-  };
   const parts = [
-    criteria.from && `from ${list(criteria.from)}`,
-    criteria.listId && `from the list ${list(criteria.listId)}`,
-    criteria.to && `to ${list(criteria.to)}`,
-    criteria.cc && `copied to ${list(criteria.cc)}`,
-    criteria.deliveredTo && `delivered to ${list(criteria.deliveredTo)}`,
+    criteria.from && `from ${someOf(criteria.from)}`,
+    criteria.listId && `from the list ${someOf(criteria.listId)}`,
+    criteria.to && `to ${someOf(criteria.to)}`,
+    criteria.cc && `copied to ${someOf(criteria.cc)}`,
+    criteria.deliveredTo && `delivered to ${someOf(criteria.deliveredTo)}`,
     criteria.subjectWords && `with "${clean(criteria.subjectWords, 80)}" in the subject`,
     criteria.hasWords && `containing "${clean(criteria.hasWords, 80)}"`,
   ].filter((part): part is string => !!part);
@@ -861,8 +906,7 @@ async function planAndAnswer(deps: EmailAdapterDeps, ctx: CallerContext, command
     if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS));
     return failedToPlan(deps, command, error);
   }
-  if (command.options.applyWithoutPreview) return applyAndConfirm(deps, ctx, command, change);
-  return preview(deps, command, change);
+  return confirmOrPreview(deps, ctx, command.options.applyWithoutPreview, command, change);
 }
 
 /** Lower case, one kind of dash and apostrophe, single spaces, and a line wrapped after a hyphen joined up. */

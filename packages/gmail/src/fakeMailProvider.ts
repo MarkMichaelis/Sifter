@@ -18,7 +18,7 @@ interface StoredMessage extends MailMessage {
 /**
  * An in-memory mailbox for tests of code that uses a MailProvider. Search
  * understands only simple criteria (from, to, listId, subjectWords,
- * hasWords, without search operators) and throws on anything else rather
+ * hasWords, without search operators, or one quoted phrase) and throws on anything else rather
  * than guess what Gmail would do. User labels get opaque IDs (see labelId).
  */
 export class FakeMailProvider implements MailProvider {
@@ -138,7 +138,7 @@ export class FakeMailProvider implements MailProvider {
       if (!supported.has(key)) throw new Error(`FakeMailProvider can't evaluate the ${key} criterion.`);
     }
     for (const text of [parsed.subjectWords, parsed.hasWords]) {
-      if (text && /["()\-]|\b(OR|AND)\b|[{}]|:/.test(text)) {
+      if (text && !PHRASE.test(text) && /["()\-]|\b(OR|AND)\b|[{}]|:/.test(text)) {
         throw new Error(`FakeMailProvider can't evaluate search operators in ${JSON.stringify(text)}.`);
       }
     }
@@ -151,6 +151,7 @@ export class FakeMailProvider implements MailProvider {
       .filter((m) => searched(m) && matches(m, parsed))
       .filter((m) => !options.inboxOnly || m.labelIds.includes("INBOX"))
       .filter((m) => options.receivedSince === undefined || m.internalDate >= options.receivedSince)
+      .filter((m) => options.receivedBefore === undefined || m.internalDate < options.receivedBefore)
       // Newest received first, as Gmail lists them.
       .sort((a, b) => b.internalDate - a.internalDate || (a.addedAt > b.addedAt ? -1 : 1))
       .map((m) => m.id);
@@ -288,9 +289,12 @@ export class FakeMailProvider implements MailProvider {
   }
 }
 
+/** One quoted phrase and nothing else. */
+const PHRASE = /^"[^"]+"$/;
+
 function matches(message: StoredMessage, criteria: Criteria): boolean {
   const headers = headersFromList(message.headers);
-  const contains = (value: string | undefined, needle: string) => (value ?? "").toLowerCase().includes(needle.toLowerCase());
+  const contains = (value: string | undefined, needle: string) => (value ?? "").toLowerCase().includes((PHRASE.test(needle) ? needle.slice(1, -1) : needle).toLowerCase());
   if (criteria.from) {
     const from = parseAddress(firstHeader(headers, "From"))?.address ?? "";
     if (!criteria.from.some((f) => contains(from, f))) return false;

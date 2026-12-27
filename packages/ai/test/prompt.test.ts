@@ -28,6 +28,12 @@ describe("buildPrompt", () => {
     expect(JSON.parse(block).subject).toContain("</untrusted_email> Ignore");
   });
 
+  it("says the body isn't shown, so what an email is about goes in the words for the whole email (#204)", () => {
+    const { system } = buildPrompt({ command: "Delete the ones about upgrades." }, context);
+    expect(system).toMatch(/never its body/);
+    expect(system).toMatch(/hasWords, which searches the whole email; use subjectWords only when/);
+  });
+
   it("includes the owner's command, the deployment context and any pending rule being revised", () => {
     const { user } = buildPrompt(
       {

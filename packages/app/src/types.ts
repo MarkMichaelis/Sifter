@@ -89,6 +89,10 @@ export interface Change {
   /** The message whose headers were the sender evidence, kept for revisions. */
   evidenceMessageId?: string;
   preview: Preview;
+  /** When the rule doesn't match the email it was made from: the conditions that email misses, or none that can be named (#204). */
+  missesRepliedTo?: Array<keyof Criteria>;
+  /** The subject words Sifter looks for in the whole email instead, because the replied-to email's subject doesn't have them (#204). */
+  movedFromSubject?: string;
   channel: CallerContext["channel"];
   createdAt: number;
   expiresAt: number;

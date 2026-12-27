@@ -13,6 +13,8 @@ export interface SearchOptions {
   inboxOnly?: boolean;
   /** Only mail received at or after this time (milliseconds since the epoch). */
   receivedSince?: number;
+  /** Only mail received before this time (milliseconds since the epoch), to the second. */
+  receivedBefore?: number;
   /** Search Spam and Trash too, which Gmail leaves out by default. */
   includeSpamTrash?: boolean;
   /** Search Trash too, but not Spam or Sifter's own commands and replies in Trash (#202). */
