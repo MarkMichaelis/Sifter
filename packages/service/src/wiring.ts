@@ -159,8 +159,8 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     async onCommand(account, command) {
       await respondToCommand({ mail: mailFor(account), ai: deps.ai, app: appFor(account), owner: owner(account), ...notifyFor(account) }, ctxFor(account), command);
     },
-    async onUnlistedSender(account, from, answerTo) {
-      await refuseUnlistedSender({ mail: mailFor(account), ai: deps.ai, app: appFor(account), owner: owner(account), ...notifyFor(account) }, from, answerTo);
+    async onUnlistedSender(account, refused) {
+      await refuseUnlistedSender({ mail: mailFor(account), ai: deps.ai, app: appFor(account), owner: owner(account), ...notifyFor(account) }, refused);
     },
   });
   const handleMessage = createMessageHandler(

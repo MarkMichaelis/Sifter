@@ -45,11 +45,12 @@ import {
   SIFTER_IMPORT_HEADER,
   SIFTER_KIND_HEADER,
   SIFTER_PREVIEW_HEADER,
-  sentByOwner,
+  fromMailbox,
   wordsForAddress,
   type AnswerTarget,
   type Command,
   type OwnerConfig,
+  type UnlistedSender,
 } from "./commandIntake.js";
 
 export interface EmailAdapterDeps {
@@ -341,7 +342,7 @@ async function finishOne(deps: EmailAdapterDeps, ctx: CallerContext, { id, chang
   // An email's change has its command's message ID.
   const read = await readCommand(deps.mail, deps.owner, id);
   if (read.kind !== "command") {
-    log("WARNING", "A rule waiting for a forwarding address was dropped: its command is gone.", { account: ctx.account, changeId: id });
+    log("WARNING", "A rule waiting for a forwarding address was dropped: its command is gone, or no longer from an address of the owner's.", { account: ctx.account, changeId: id, reason: read.reason });
     return;
   }
   // Said now rather than in answer to a "confirm", so never silent.
@@ -364,7 +365,7 @@ async function wasConfirmed(deps: EmailAdapterDeps, change: Change): Promise<boo
   const thread = await deps.mail.getThread(command.threadId, ["From", SIFTER_CHANGE_HEADER, SIFTER_KIND_HEADER]);
   return thread.some((m) => {
     const headers = headersFromList(m.headers);
-    return sentByOwner(m, deps.owner) && firstHeader(headers, SIFTER_CHANGE_HEADER)?.trim() === change.id && firstHeader(headers, SIFTER_KIND_HEADER)?.trim() === "applied";
+    return fromMailbox(m, deps.owner) && firstHeader(headers, SIFTER_CHANGE_HEADER)?.trim() === change.id && firstHeader(headers, SIFTER_KIND_HEADER)?.trim() === "applied";
   });
 }
 
@@ -411,7 +412,7 @@ async function undoAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comman
  * Gmail lists as theirs, once: it isn't obeyed, and silence would look like
  * a failure (decision 92).
  */
-export async function refuseUnlistedSender(deps: EmailAdapterDeps, from: string, answerTo: AnswerTarget): Promise<CommandOutcome> {
+export async function refuseUnlistedSender(deps: EmailAdapterDeps, { from, listRead, answerTo }: UnlistedSender): Promise<CommandOutcome> {
   const answered = await alreadyAnswered(deps.mail, deps.owner, answerTo);
   if (answered) {
     await placeAnswer(deps.mail, answered);
@@ -423,7 +424,9 @@ export async function refuseUnlistedSender(deps: EmailAdapterDeps, from: string,
     "refused",
     [
       `Sifter didn't use this command, because you sent it from ${clean(from)}. Nothing was changed.`,
-      `Sifter takes commands from ${deps.mail.account} and from each address Gmail lists as confirmed under Settings, Accounts, "Send mail as". Send the command again from one of those.`,
+      listRead
+        ? `Sifter takes commands from ${deps.mail.account} and from each address Gmail lists as confirmed under Settings, Accounts, "Send mail as". Send the command again from one of those.`
+        : `Gmail didn't let Sifter read which other addresses are yours, so send the command again from ${deps.mail.account}.`,
     ].join("\n"),
   );
 }
@@ -436,7 +439,7 @@ async function placeAnswer(mail: MailProvider, answer: MailMessage): Promise<voi
 /** Step 6: the command's thread already holds Sifter's reply to it. Only one you sent counts, since anyone can add the header. */
 async function alreadyAnswered(mail: MailProvider, owner: OwnerConfig, command: AnswerTarget): Promise<MailMessage | undefined> {
   const thread = await mail.getThread(command.threadId, ["From", SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_KIND_HEADER]);
-  return thread.find((m) => sentByOwner(m, owner) && firstHeader(headersFromList(m.headers), SIFTER_COMMAND_HEADER)?.trim() === command.messageId);
+  return thread.find((m) => fromMailbox(m, owner) && firstHeader(headersFromList(m.headers), SIFTER_COMMAND_HEADER)?.trim() === command.messageId);
 }
 
 /**

@@ -142,7 +142,7 @@ describe("readCommand", () => {
       expect(result).toMatchObject({ kind: "command", command: { messageId: command, commandAddress: "user+sift@example.com" } });
     });
 
-    it.each(["Delivered-To", "Return-Path", "Authentication-Results", "List-ID", "X-Google-Group-Id"])(
+    it.each(["Delivered-To", "Authentication-Results", "List-ID", "X-Google-Group-Id"])(
       "ignores one that arrived through the group, though Gmail labels it Sent: %s",
       async (header) => {
         const mail = mailbox();
@@ -151,6 +151,25 @@ describe("readCommand", () => {
         expect(await readCommand(mail, OWNER, command)).toEqual({ kind: "ignored", reason: "not-sent-by-owner" });
       },
     );
+
+    it("accepts one sent from a mail program, whose copy in Sent can have Received and Return-Path", async () => {
+      const mail = mailbox();
+      const { command } = replyScenario(mail, { headers: { From: "alias@example.net", "Return-Path": "<alias@example.net>", Received: "from phone by smtp.gmail.com" } });
+      expect((await readCommand(mail, OWNER, command)).kind).toBe("command");
+    });
+
+    it("still accepts one from the mailbox's own address that has a delivery header", async () => {
+      const mail = mailbox();
+      const { command } = replyScenario(mail, { headers: { "Delivered-To": "user@example.com" } });
+      expect((await readCommand(mail, OWNER, command)).kind).toBe("command");
+    });
+
+    it("doesn't take mail from an alias for Sifter's own reply, since a group could pass on a forged header", async () => {
+      const mail = mailbox();
+      const { command } = replyScenario(mail, { originalHeaders: { From: "alias@example.net", "X-Sifter-Command": "cmd-0" }, originalLabelIds: ["SENT"] });
+      const result = await readCommand(mail, OWNER, command);
+      expect(result.kind === "command" && result.command.repliedTo?.isSifterReply).toBe(false);
+    });
 
     it("ignores a delivered one from an alias in the settings file too", async () => {
       const mail = mailbox();
@@ -180,7 +199,7 @@ describe("readCommand", () => {
       const mail = mailbox();
       const { command } = replyScenario(mail, { headers: fromHousehold });
       mail.listSendAsAddresses = async () => { throw new GmailApiError(403, "sendAs.list", "Insufficient Permission"); };
-      expect(await readCommand(mail, OWNER, command)).toMatchObject({ reason: "unlisted-sender" });
+      expect(await readCommand(mail, OWNER, command)).toMatchObject({ reason: "unlisted-sender", listRead: false });
       mail.listSendAsAddresses = async () => { throw new GmailApiError(503, "sendAs.list", "Unavailable"); };
       await expect(readCommand(mail, OWNER, command)).rejects.toThrow();
     });
