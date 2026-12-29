@@ -130,10 +130,73 @@ describe("readCommand", () => {
     expect(await readCommand(mail, OWNER, command)).toEqual({ kind: "ignored", reason: "not-sent-by-owner" });
   });
 
-  it("ignores a message in Sent whose From isn't one of the owner's addresses", async () => {
-    const mail = mailbox();
-    const { command } = replyScenario(mail, { headers: { From: "someone@example.org" } });
-    expect(await readCommand(mail, OWNER, command)).toEqual({ kind: "ignored", reason: "not-sent-by-owner" });
+  describe("sent from another address set up in Gmail (decision 92)", () => {
+    const HOUSEHOLD = "household@example.com";
+    const fromHousehold = { From: "The Users <Household@example.com>" };
+
+    it("accepts it, and keeps the command address the owner wrote to for the reply", async () => {
+      const mail = mailbox();
+      mail.sendAsAddresses.push(HOUSEHOLD);
+      const { command } = replyScenario(mail, { headers: fromHousehold });
+      const result = await readCommand(mail, OWNER, command);
+      expect(result).toMatchObject({ kind: "command", command: { messageId: command, commandAddress: "user+sift@example.com" } });
+    });
+
+    it.each(["Delivered-To", "Return-Path", "Authentication-Results", "List-ID", "X-Google-Group-Id"])(
+      "ignores one that arrived through the group, though Gmail labels it Sent: %s",
+      async (header) => {
+        const mail = mailbox();
+        mail.sendAsAddresses.push(HOUSEHOLD);
+        const { command } = replyScenario(mail, { headers: { From: "'Stranger' via household <household@example.com>", [header]: "x" } });
+        expect(await readCommand(mail, OWNER, command)).toEqual({ kind: "ignored", reason: "not-sent-by-owner" });
+      },
+    );
+
+    it("ignores a delivered one from an alias in the settings file too", async () => {
+      const mail = mailbox();
+      const { command } = replyScenario(mail, { headers: { From: "alias@example.net", "Delivered-To": "user@example.com" } });
+      expect(await readCommand(mail, OWNER, command)).toEqual({ kind: "ignored", reason: "not-sent-by-owner" });
+    });
+
+    it("ignores one that isn't in Sent", async () => {
+      const mail = mailbox();
+      mail.sendAsAddresses.push(HOUSEHOLD);
+      const { command } = replyScenario(mail, { headers: fromHousehold, labelIds: ["INBOX"] });
+      expect(await readCommand(mail, OWNER, command)).toEqual({ kind: "ignored", reason: "not-sent-by-owner" });
+    });
+
+    it("reports one composed in the mailbox from an address Gmail doesn't list, so it can be answered", async () => {
+      const mail = mailbox();
+      const { command } = replyScenario(mail, { headers: fromHousehold });
+      expect(await readCommand(mail, OWNER, command)).toMatchObject({
+        kind: "ignored",
+        reason: "unlisted-sender",
+        from: HOUSEHOLD,
+        answerTo: { messageId: command, threadId: "t1", commandAddress: "user+sift@example.com" },
+      });
+    });
+
+    it("treats a lasting refusal to read the list as an empty list, and throws a passing one for a retry", async () => {
+      const mail = mailbox();
+      const { command } = replyScenario(mail, { headers: fromHousehold });
+      mail.listSendAsAddresses = async () => { throw new GmailApiError(403, "sendAs.list", "Insufficient Permission"); };
+      expect(await readCommand(mail, OWNER, command)).toMatchObject({ reason: "unlisted-sender" });
+      mail.listSendAsAddresses = async () => { throw new GmailApiError(503, "sendAs.list", "Unavailable"); };
+      await expect(readCommand(mail, OWNER, command)).rejects.toThrow();
+    });
+
+    it("never answers a read receipt", async () => {
+      const mail = mailbox();
+      const { command } = replyScenario(mail, { headers: { ...fromHousehold, "Content-Type": "multipart/report; report-type=disposition-notification" } });
+      expect(await readCommand(mail, OWNER, command)).toEqual({ kind: "ignored", reason: "receipt" });
+    });
+
+    it("doesn't read the list for a command from the mailbox's own address", async () => {
+      const mail = mailbox();
+      mail.listSendAsAddresses = async () => { throw new Error("not needed"); };
+      const { command } = replyScenario(mail);
+      expect((await readCommand(mail, OWNER, command)).kind).toBe("command");
+    });
   });
 
   it("ignores Sifter's own replies", async () => {
@@ -712,6 +775,7 @@ describe("createCommandHandler", () => {
     const handler = createCommandHandler({
       providerFor: () => mail,
       ownerFor: () => OWNER,
+      onUnlistedSender: async () => {},
       onCommand: async (_account, cmd) => void received.push(cmd.messageId),
     });
     const lines: string[] = [];
@@ -732,7 +796,7 @@ describe("createCommandHandler", () => {
       mail.addMessage({ labelIds: ["SENT"], headers: { From: "other@example.org", To: "other+sift@example.org", Subject: "x" }, text: "Archive this." }),
     );
     const received: string[] = [];
-    const handler = createCommandHandler({ providerFor: () => mail, ownerFor: () => OWNER, onCommand: async (_a, cmd) => void received.push(cmd.messageId) });
+    const handler = createCommandHandler({ providerFor: () => mail, ownerFor: () => OWNER, onUnlistedSender: async () => {}, onCommand: async (_a, cmd) => void received.push(cmd.messageId) });
     const lines: string[] = [];
     const stdout = vi.spyOn(process.stdout, "write").mockImplementation((line) => (lines.push(String(line)), true));
     for (const id of ids) await handler("user@example.com", id, new AbortController().signal);

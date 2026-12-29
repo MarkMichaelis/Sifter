@@ -27,6 +27,8 @@ export class FakeMailProvider implements MailProvider {
   readonly existingFilters = new Map<string, ExistingFilter>();
   /** The mailbox's forwarding addresses, as the owner set them in Gmail. */
   readonly forwardingAddresses: ForwardingAddress[] = [];
+  /** The addresses the mailbox may send as, besides its own, as the owner set them up in Gmail. */
+  readonly sendAsAddresses: string[] = [];
   /** Whether the admin authorized Sifter to add forwarding addresses. */
   mayAddForwarding = false;
   /** Every address Gmail emailed a confirmation link, in order. */
@@ -230,6 +232,10 @@ export class FakeMailProvider implements MailProvider {
 
   async listForwardingAddresses(): Promise<ForwardingAddress[]> {
     return this.forwardingAddresses.map((f) => ({ ...f }));
+  }
+
+  async listSendAsAddresses(): Promise<string[]> {
+    return [this.account.toLowerCase(), ...this.sendAsAddresses.map((a) => a.toLowerCase())];
   }
 
   async deleteFilter(id: string): Promise<void> {

@@ -6,7 +6,7 @@ import { cleanUpArchivedThread } from "./cleanup.js";
 import { createCommandHandler } from "./commandIntake.js";
 import { ownerFor, type SifterConfig } from "./config.js";
 import { DAILY_JOB_BUDGET_MS, runDailyJob } from "./dailyJob.js";
-import { finishWaiting, respondToCommand } from "./emailAdapter.js";
+import { finishWaiting, refuseUnlistedSender, respondToCommand } from "./emailAdapter.js";
 import { FirestoreAccountSettingsStore, FirestoreChangeStore, FirestoreImportPlanStore, FirestoreProcessingStateStore } from "./firestoreStore.js";
 import { offerFirstImport, type ImportOffers } from "./firstRun.js";
 import { createMessageHandler } from "./messageHandler.js";
@@ -158,6 +158,9 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     ownerFor: owner,
     async onCommand(account, command) {
       await respondToCommand({ mail: mailFor(account), ai: deps.ai, app: appFor(account), owner: owner(account), ...notifyFor(account) }, ctxFor(account), command);
+    },
+    async onUnlistedSender(account, from, answerTo) {
+      await refuseUnlistedSender({ mail: mailFor(account), ai: deps.ai, app: appFor(account), owner: owner(account), ...notifyFor(account) }, from, answerTo);
     },
   });
   const handleMessage = createMessageHandler(

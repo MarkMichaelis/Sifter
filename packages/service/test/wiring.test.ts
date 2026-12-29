@@ -87,6 +87,92 @@ describe("the wired service", () => {
     expect(new Set(t.providers)).toEqual(new Set([ACCOUNT]));
   });
 
+  describe("a command from a group's address set up in Gmail (decision 92)", () => {
+    const GROUP = "household@example.com";
+    const send = (t: ReturnType<typeof setup>, extra: Record<string, string> = {}, text = "Skip the inbox for Acme billing.") =>
+      t.mail.addMessage({
+        threadId: "t1",
+        labelIds: ["SENT"],
+        headers: { From: `The Users <${GROUP}>`, To: "user+sifter@example.com", Subject: "Sifter", "Message-ID": "<cmd-9@mail.example.com>", ...extra },
+        text,
+        internalDate: NOW,
+      });
+    const notify = (t: ReturnType<typeof setup>) => t.handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: t.mail.historyId });
+
+    it("is previewed, applied and cleaned up, with every reply sent to the Sifter address and none to the group", async () => {
+      const t = setup();
+      await t.handlers.onDailyJob();
+      t.mail.sendAsAddresses.push(GROUP);
+      const id = send(t);
+      await notify(t);
+      expect((await t.changes.get(ACCOUNT, id))?.status).toBe("pending");
+      const preview = (await t.mail.getThread("t1", ["Message-ID"])).find((m) => m.id !== id)!;
+      const yes = send(t, { "Message-ID": "<cmd-10@mail.example.com>", "In-Reply-To": preview.headers.find((h) => h.name === "Message-ID")!.value }, "yes");
+      await notify(t);
+      expect((await t.changes.get(ACCOUNT, id))?.status).toBe("applied");
+      expect(t.mail.sent.length).toBe(2);
+      for (const sent of t.mail.sent) expect(sent.to).toEqual(["user+sifter@example.com"]);
+      const labels = new Map((await t.mail.getThread("t1", [])).map((m) => [m.id, m.labelIds]));
+      for (const command of [id, yes]) expect(labels.get(command)).toContain("TRASH");
+    });
+
+    it("goes to Trash with Sifter's reply once you archive the conversation", async () => {
+      const t = setup();
+      await t.handlers.onDailyJob();
+      t.mail.sendAsAddresses.push(GROUP);
+      const id = send(t);
+      await notify(t);
+      t.mail.archiveThread("t1");
+      await notify(t);
+      for (const m of await t.mail.getThread("t1", [])) expect([m.id, m.labelIds]).toEqual([m.id, expect.arrayContaining(["TRASH"])]);
+      expect(id).toBeTruthy();
+    });
+
+    it("gets one reply naming the address to use when Gmail doesn't list the sender, and changes nothing", async () => {
+      const t = setup();
+      await t.handlers.onDailyJob();
+      const id = send(t);
+      await notify(t);
+      await t.handlers.onDailyJob();
+      expect(await t.changes.get(ACCOUNT, id)).toBeUndefined();
+      expect(t.mail.sent).toHaveLength(1);
+      const [sent] = t.mail.sent;
+      expect(sent!.to).toEqual(["user+sifter@example.com"]);
+      expect(sent!.threadId).toBe("t1");
+      expect(sent!.text).toContain(GROUP);
+      expect(sent!.text).toContain(ACCOUNT);
+    });
+
+    it("isn't sent a second reply when the message is handled again", async () => {
+      const t = setup();
+      await t.handlers.onDailyJob();
+      const id = send(t);
+      const reply = t.mail.showInInbox.bind(t.mail);
+      let failed = false;
+      t.mail.showInInbox = async (ids) => {
+        if (!failed) {
+          failed = true;
+          throw new GmailApiError(503, "messages.batchModify", "Unavailable");
+        }
+        return reply(ids);
+      };
+      await expect(notify(t)).rejects.toThrow();
+      await notify(t);
+      expect(t.mail.sent).toHaveLength(1);
+      expect((await t.mail.getThread("t1", [])).find((m) => m.id !== id)!.labelIds).toContain("INBOX");
+    });
+
+    it("is neither obeyed nor answered when it arrived through the group", async () => {
+      const t = setup();
+      await t.handlers.onDailyJob();
+      t.mail.sendAsAddresses.push(GROUP);
+      const id = send(t, { "Delivered-To": ACCOUNT, "X-Original-From": "stranger@else.example" });
+      await notify(t);
+      expect(await t.changes.get(ACCOUNT, id)).toBeUndefined();
+      expect(t.mail.sent).toEqual([]);
+    });
+  });
+
   it("moves the command and Sifter's reply to Trash once you archive the conversation (decision 80)", async () => {
     const t = setup();
     await t.handlers.onDailyJob();
@@ -203,7 +289,7 @@ describe("two accounts", () => {
     });
     await handlers.onGmailNotification({ emailAddress: "b@example.com", historyId: mails["b@example.com"].historyId });
     expect(await changes.get("b@example.com", other)).toBeUndefined();
-    expect(mails["b@example.com"].sent).toHaveLength(0);
+    expect(mails["b@example.com"].sent.map((m) => m.text)).toEqual([expect.stringContaining("Sifter didn't use this command, because you sent it from a@example.com.")]);
   });
 
   it("still renew the watch of an account that can't be made ready, then report it so the job is retried", async () => {

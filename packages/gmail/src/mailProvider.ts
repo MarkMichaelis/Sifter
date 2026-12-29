@@ -86,6 +86,9 @@ export interface MailProvider {
    */
   listForwardingAddresses(): Promise<ForwardingAddress[]>;
 
+  /** The addresses the mailbox may send as, in lower case: its own, and each one the service has accepted. */
+  listSendAsAddresses(): Promise<string[]>;
+
   /** Whether Sifter may add forwarding addresses in this mailbox: the admin authorized the extra scope (decision 82). */
   canAddForwardingAddress(): Promise<boolean>;
 

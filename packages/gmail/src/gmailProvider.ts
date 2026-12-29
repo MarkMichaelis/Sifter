@@ -271,6 +271,12 @@ export class GmailProvider implements MailProvider {
     return (listed.forwardingAddresses ?? []).map((f) => ({ address: f.forwardingEmail.toLowerCase(), accepted: f.verificationStatus === "accepted" }));
   }
 
+  async listSendAsAddresses(): Promise<string[]> {
+    const listed = await this.call<{ sendAs?: { sendAsEmail: string; isPrimary?: boolean; verificationStatus?: string }[] }>("sendAs.list", { path: "/settings/sendAs" });
+    // Gmail gives the primary address no verification status.
+    return (listed.sendAs ?? []).filter((s) => s.isPrimary || s.verificationStatus === "accepted").map((s) => s.sendAsEmail.toLowerCase());
+  }
+
   async canAddForwardingAddress(): Promise<boolean> {
     if (!this.sharingTokens) return false;
     try {
