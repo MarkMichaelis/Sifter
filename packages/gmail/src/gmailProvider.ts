@@ -321,7 +321,8 @@ export class GmailProvider implements MailProvider {
   }
 
   async send(message: OutgoingMessage): Promise<{ id: string; threadId: string }> {
-    const raw = Buffer.from(buildMime(message), "utf8").toString("base64url");
+    // Named, because Gmail would otherwise send from the mailbox's default send-as address, which can be another one.
+    const raw = Buffer.from(`From: ${this.account}\r\n${buildMime(message)}`, "utf8").toString("base64url");
     return this.call<{ id: string; threadId: string }>("messages.send", {
       method: "POST",
       path: "/messages/send",

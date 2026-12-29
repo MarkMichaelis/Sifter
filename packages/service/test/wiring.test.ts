@@ -143,6 +143,16 @@ describe("the wired service", () => {
       expect(sent!.text).toContain(ACCOUNT);
     });
 
+    it("is told to use the mailbox's own address when Gmail won't list the others", async () => {
+      const t = setup();
+      await t.handlers.onDailyJob();
+      t.mail.listSendAsAddresses = async () => { throw new GmailApiError(403, "sendAs.list", "Insufficient Permission"); };
+      send(t);
+      await notify(t);
+      expect(t.mail.sent.map((m) => m.text)).toEqual([expect.stringContaining(`send the command again from ${ACCOUNT}.`)]);
+      expect(t.mail.sent[0]!.text).not.toContain("Send mail as");
+    });
+
     it("isn't sent a second reply when the message is handled again", async () => {
       const t = setup();
       await t.handlers.onDailyJob();

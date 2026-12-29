@@ -626,6 +626,7 @@ describe("GmailProvider.send", () => {
     const raw = Buffer.from(body.raw, "base64url").toString("utf8");
     const [head, encodedText] = raw.split("\r\n\r\n");
     expect(head?.split("\r\n")).toEqual([
+      `From: ${ACCOUNT}`,
       `To: ${ACCOUNT}`,
       `Subject: =?UTF-8?B?${Buffer.from("Re: Your café newsletter").toString("base64")}?=`,
       "In-Reply-To: <cmd@example.com>",

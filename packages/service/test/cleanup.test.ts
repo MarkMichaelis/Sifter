@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FakeMailProvider, GmailApiError } from "@sifter/gmail";
-import { cleanUpArchivedThread, COMMAND_LABEL, commandFilter, ensureCommandFilter } from "../src/cleanup.js";
+import { cleanUpAfterApply, cleanUpArchivedThread, COMMAND_LABEL, commandFilter, ensureCommandFilter } from "../src/cleanup.js";
 
 describe("the command filter", () => {
   it("labels mail to every +sift and +sifter address, marks it read and skips the inbox", () => {
@@ -25,6 +25,25 @@ describe("the command filter", () => {
   });
 });
 
+describe("clean-up after a change is applied (decision 92)", () => {
+  it("trashes the question and the command before it, both from another send-as address, and leaves mail that arrived through a group", async () => {
+    const mail = new FakeMailProvider("user@example.com");
+    const add = (from: string, id: string, extra: Record<string, string> = {}) =>
+      mail.addMessage({ threadId: "t1", labelIds: ["SENT"], headers: { From: from, To: "user+sift@example.com", "Message-ID": `<${id}@mail.example.com>`, ...extra } });
+    const group = "household@example.com";
+    const own = "user@example.com";
+    const first = add(group, "first");
+    const question = add(own, "question", { "X-Sifter-Command": first, "X-Sifter-Asked": first, "X-Sifter-Kind": "asked" });
+    const answer = add(group, "answer", { "In-Reply-To": "<question@mail.example.com>" });
+    const preview = add(own, "preview", { "X-Sifter-Command": answer, "X-Sifter-Change": answer, "X-Sifter-Kind": "previewed" });
+    const delivered = add(group, "delivered", { "Delivered-To": own });
+    const late = add(own, "late", { "X-Sifter-Command": delivered, "X-Sifter-Change": answer, "X-Sifter-Kind": "previewed" });
+    await cleanUpAfterApply(mail, { addresses: [own] }, "t1", answer, answer);
+    const trashed = new Map((await mail.getThread("t1", [])).map((m) => [m.id, m.labelIds.includes("TRASH")]));
+    expect([first, question, answer, preview, late, delivered].map((id) => trashed.get(id))).toEqual([true, true, true, true, true, false]);
+  });
+});
+
 describe("clean-up when you archive a conversation (decision 80)", () => {
   const owner = { addresses: ["user@example.com"] };
 
@@ -45,6 +64,20 @@ describe("clean-up when you archive a conversation (decision 80)", () => {
     await cleanUpArchivedThread(t.mail, owner, "t1");
     for (const id of [t.command, t.preview, t.yes, t.confirmation]) expect(await labels(t.mail, id)).toContain("TRASH");
     expect(await labels(t.mail, t.newsletter)).toEqual(["CATEGORY_UPDATES"]);
+  });
+
+  it("trashes a command sent from another send-as address, but never a message that arrived through a group, even one a reply names (decision 92)", async () => {
+    const t = conversation();
+    const add = (extra: Record<string, string>) => {
+      const id = t.mail.addMessage({ threadId: "t1", labelIds: ["SENT"], headers: { From: "household@example.com", To: "user+sift@example.com", ...extra } });
+      t.mail.addMessage({ threadId: "t1", labelIds: ["SENT"], headers: { From: "user@example.com", To: "user+sift@example.com", "X-Sifter-Command": id } });
+      return id;
+    };
+    const composed = add({});
+    const delivered = add({ "Delivered-To": "user@example.com" });
+    await cleanUpArchivedThread(t.mail, owner, "t1");
+    expect(await labels(t.mail, composed)).toContain("TRASH");
+    expect(await labels(t.mail, delivered)).toEqual(["SENT"]);
   });
 
   it("does nothing while any message of the conversation is still in the inbox", async () => {
