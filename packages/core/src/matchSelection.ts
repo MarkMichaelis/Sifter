@@ -45,20 +45,66 @@ export function isAutomatedAddress(address: string): boolean {
   return AUTOMATED_LOCAL_PART.test(address.slice(0, address.lastIndexOf("@")));
 }
 
+const THIS_SENDER = /\b(?:this|that|same)\s+sender\b/i;
+/** Words that make the request about more than one address. */
+const MORE_THAN_THIS_SENDER = /\b(?:domains?|compan(?:y|ies)|organi[sz]ations?|(?:any|every)(?:one|body)|(?:any|every)thing\s+else|(?:any|all|every|other)\s+(?:e-?mail\s+)?address(?:es)?|others|other\s+senders?)\b/i;
+/** Words that leave this sender out. */
+const NOT_THIS_SENDER = /\b(?:not|except|excluding|besides|other\s+than)\s+(?:just\s+|only\s+|for\s+)?(?:(?:e-?)?mails?\s+)?(?:from\s+)?(?:this|that|the\s+same)\s+sender\b/i;
+/** "Not the whole domain" only stresses this sender. */
+const NOT_THE_DOMAIN = /\bnot\s+(?:from\s+)?(?:(?:the|its|their|this|that)\s+)?(?:(?:whole|entire|full)\s+)?domain\b/gi;
+
+/**
+ * Whether the owner's words say "this sender", which means the exact address
+ * (#208). Words in quotes are something to match. A request that also speaks
+ * of the domain, by that word or by its name, or of more than this sender,
+ * doesn't count.
+ */
+export function namesThisSender(texts: readonly string[], identity: SenderIdentity): boolean {
+  const said = texts.join("\n").replace(/["\u201c\u201d][^"\u201c\u201d]*["\u201c\u201d]/g, " ").replace(NOT_THE_DOMAIN, " ").toLowerCase();
+  if (!THIS_SENDER.test(said) || MORE_THAN_THIS_SENDER.test(said) || NOT_THIS_SENDER.test(said)) return false;
+  // The domain on its own; inside the sender's address it is only that address.
+  const withoutAddresses = said.replace(/[^\s@<>()]+@[^\s@<>()]+/g, " ");
+  return !identity.domain || !withoutAddresses.includes(identity.domain.toLowerCase());
+}
+
+/**
+ * The criteria with the sender's exact address in place of its domain, or of
+ * its List-ID when that is all that names the sender (#208). Mail that came
+ * through one of your own addresses keeps its match: its original sender
+ * alone could be forged.
+ */
+export function exactSender(criteria: Criteria, identity: SenderIdentity): Criteria {
+  const { address, domain, listId, appearsFromOwner } = identity;
+  if (!address || !domain || appearsFromOwner) return criteria;
+  const { from, listId: lists, ...rest } = criteria;
+  if (from) {
+    const covers = (entry: string) => {
+      const value = entry.toLowerCase().replace(/^@/, "");
+      return value === address.toLowerCase() || signatureCovers(domain.toLowerCase(), [value]);
+    };
+    if (!from.some(covers)) return criteria;
+    return { ...criteria, from: [...new Set(from.map((entry) => (covers(entry) ? address : entry)))] };
+  }
+  if (listId && lists?.length === 1 && lists[0]!.toLowerCase() === listId.toLowerCase()) return { from: [address], ...rest };
+  return criteria;
+}
+
 /**
  * Chooses default criteria for "filter messages like this one", following the
  * plan's order: List-ID, then the sender's domain for automated senders, then
  * the exact sender address. A domain is only widened to when the message was
  * DKIM-signed by that organization and the domain isn't a shared mailbox or
  * newsletter-platform domain. Anything the user states explicitly is applied by
- * the caller on top of this suggestion and always wins.
+ * the caller on top of this suggestion and always wins; `thisSender` says the
+ * owner's words were "this sender", which is the exact address (#208).
  *
  * Never returns a plain "from: owner" filter: for mail that only appears to
  * come from the owner it adds the newsletter's name, or falls back to a rule
  * Sifter enforces itself using the real sender.
  */
-export function suggestMatch(identity: SenderIdentity): MatchSuggestion {
-  if (identity.listId) {
+export function suggestMatch(identity: SenderIdentity, options: { thisSender?: boolean } = {}): MatchSuggestion {
+  const exact = options.thisSender === true && identity.address !== undefined && !identity.appearsFromOwner;
+  if (identity.listId && !exact) {
     return {
       criteria: { listId: [identity.listId] },
       enforcement: "gmail",
@@ -90,6 +136,7 @@ export function suggestMatch(identity: SenderIdentity): MatchSuggestion {
   }
 
   if (
+    !exact &&
     identity.address &&
     identity.domain &&
     isAutomatedAddress(identity.address) &&

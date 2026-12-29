@@ -1,0 +1,73 @@
+import { describe, expect, it } from "vitest";
+import { exactSender, namesThisSender, suggestMatch } from "../src/matchSelection.js";
+import type { SenderIdentity } from "../src/senderIdentity.js";
+
+const automated: SenderIdentity = { address: "no-reply@shop.example", domain: "shop.example", appearsFromOwner: false, signingDomains: ["shop.example"] };
+const exact = { from: ["no-reply@shop.example"] };
+
+describe('a command that says "this sender" (#208)', () => {
+  it.each([
+    'Archive from this sender with "weekly report" in the subject',
+    "Delete this sender's emails",
+    "Archive mail from This\nSender.",
+    "Label the same sender Receipts",
+    "Archive this sender (no-reply@shop.example)",
+    "Archive anything from this sender",
+    "Archive everything from this sender except receipts",
+    "Only this sender, not the whole domain",
+  ])("is recognised in %j", (text) => {
+    expect(namesThisSender([text], automated)).toBe(true);
+  });
+
+  it.each([
+    "Archive these",
+    "Archive this domain",
+    "Archive this sender's whole domain",
+    "Archive this sender and anything else from shop.example",
+    "Archive this sender and everyone else there",
+    "Archive this sender and everything else they send from other addresses",
+    "Archive Shop's mail, not from this sender",
+    "Archive this company, not just this sender",
+    "Archive all their mail except from this sender",
+    'Archive mail with "this sender" in the subject',
+    "Archive these senders",
+  ])("leaves the choice alone in %j", (text) => {
+    expect(namesThisSender([text], automated)).toBe(false);
+  });
+
+  it("reads several commands as one request", () => {
+    expect(namesThisSender(["Receipts", "Label this sender."], automated)).toBe(true);
+    expect(namesThisSender(["The whole domain", "Label this sender."], automated)).toBe(false);
+  });
+
+  it("suggests the exact address for an automated sender and for a mailing list", () => {
+    expect(suggestMatch(automated).criteria).toEqual({ from: ["@shop.example"] });
+    expect(suggestMatch(automated, { thisSender: true })).toMatchObject({ criteria: exact, basis: "sender-address" });
+    expect(suggestMatch({ ...automated, listId: "news.shop.example" }, { thisSender: true }).criteria).toEqual(exact);
+  });
+
+  it("still never matches the original sender alone for mail through your own group", () => {
+    const grouped: SenderIdentity = { ...automated, appearsFromOwner: true, via: { address: "group@example.com" }, displayName: "Shop" };
+    expect(suggestMatch(grouped, { thisSender: true })).toEqual(suggestMatch(grouped));
+    expect(suggestMatch({ ...grouped, listId: "news.shop.example" }, { thisSender: true }).criteria).toEqual({ listId: ["news.shop.example"] });
+    expect(exactSender({ listId: ["news.shop.example"] }, { ...grouped, listId: "news.shop.example" })).toEqual({ listId: ["news.shop.example"] });
+  });
+
+  it("puts the exact address in place of the sender's domain or List-ID, and keeps the rest", () => {
+    const listed = { ...automated, listId: "news.shop.example" };
+    expect(exactSender({ from: ["@Shop.example"], subjectWords: "weekly report" }, automated)).toEqual({ ...exact, subjectWords: "weekly report" });
+    expect(exactSender({ from: ["shop.example", "No-Reply@shop.example", "a@b.example"] }, automated)).toEqual({ from: ["no-reply@shop.example", "a@b.example"] });
+    expect(exactSender({ listId: ["News.shop.example"], hasWords: "x" }, listed)).toEqual({ ...exact, hasWords: "x" });
+    const sub = { ...automated, address: "no-reply@mail.shop.example", domain: "mail.shop.example" };
+    expect(exactSender({ from: ["@shop.example"] }, sub)).toEqual({ from: ["no-reply@mail.shop.example"] });
+  });
+
+  it("never widens a rule or touches another sender's", () => {
+    const listed = { ...automated, listId: "news.shop.example" };
+    for (const criteria of [{ from: ["@other.example"] }, { from: ["@op.example"] }, { from: ["a@shop.example"] }, { listId: ["x.other.example"] }, { listId: ["news.shop.example", "x.other.example"] }, { subjectWords: "sale" }]) {
+      expect(exactSender(criteria, listed)).toEqual(criteria);
+    }
+    // Both conditions must hold, so taking the list out would match more.
+    expect(exactSender({ from: ["@shop.example"], listId: ["news.shop.example"] }, listed)).toEqual({ ...exact, listId: ["news.shop.example"] });
+  });
+});

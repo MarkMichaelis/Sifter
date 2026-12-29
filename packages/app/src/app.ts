@@ -1,4 +1,4 @@
-import { type Actions, type AnalysisFinding, analyzeRules, buildConsolidationPlan, criteriaLength, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, plainSubjectWords, SIFTER_CRITERIA, type Criteria, verifiedSenderDomain, type Enforcement, type GroupMember, type SenderIdentity } from "@sifter/core";
+import { exactSender, namesThisSender, type Actions, type AnalysisFinding, analyzeRules, buildConsolidationPlan, criteriaLength, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, plainSubjectWords, SIFTER_CRITERIA, type Criteria, verifiedSenderDomain, type Enforcement, type GroupMember, type SenderIdentity } from "@sifter/core";
 import { emailOf, notificationFor, notificationStatus, type RuleCodes, type RuleNotifier } from "./notify.js";
 import type { MailProvider } from "@sifter/gmail";
 import { applyChange, checkGroupFits, groupMembers, mergeMembers, ruleFilters, sameMember } from "./apply.js";
@@ -80,7 +80,33 @@ export interface PlanOptions {
   subjectIsGuess?: boolean;
   /** The owner's own words for the whole request, which the rule is checked against (#205); without them it isn't. */
   commandWords?: readonly string[];
+  /** The owner's own words that may say "this sender", which is the evidence message's exact address (#208). */
+  senderWords?: readonly string[];
 }
+
+/** The rule with the sender's exact address, when the owner's words say "this sender" (#208). Anything invalid is left for validation to refuse. */
+function forThisSender(input: unknown, words: readonly string[] | undefined, evidence: SenderIdentity | undefined): unknown {
+  if (!words || !evidence?.address || !namesThisSender(words, evidence)) return input;
+  const parsed = RuleInput.safeParse(input);
+  if (!parsed.success) return input;
+  const { name, criteria } = parsed.data;
+  const exact = exactSender(criteria, evidence);
+  if (exact === criteria) return input;
+  // A rule that joins a group is named for its sender.
+  const namedForSender = [...(criteria.from ?? []), ...(criteria.listId ?? [])].includes(name);
+  return { ...parsed.data, criteria: exact, ...(namedForSender ? { name: evidence.address } : {}) };
+}
+
+/** Each way a group may hold a sender, narrowest first. */
+function membersFor({ address, listId, domain }: SenderIdentity): GroupMember[] {
+  return [
+    ...(address ? [{ kind: "address" as const, value: address }] : []),
+    ...(listId ? [{ kind: "listId" as const, value: listId }] : []),
+    ...(domain ? [{ kind: "domain" as const, value: `@${domain}` }] : []),
+  ];
+}
+
+const isSender = (member: GroupMember, evidence: SenderIdentity) => membersFor(evidence).some((m) => sameMember(m, member));
 
 /** Whether a message's headers alone decide if it meets the criteria. */
 const checkableByHeaders = (criteria: Criteria) => Object.entries(criteria).every(([k, v]) => v === undefined || (SIFTER_CRITERIA.has(k as keyof Criteria) && (k !== "subjectWords" || plainSubjectWords(v as string))));
@@ -114,8 +140,9 @@ export function createApp(deps: AppDependencies) {
     return identifySender(headersFromList(message.headers), { addresses: ctx.ownerAddresses });
   }
 
-  async function plan(ctx: CallerContext, input: unknown, messageId: string | undefined, ownWords: readonly string[]) {
-    let rule = validateRuleInput(input, ctx, await evidenceFor(ctx, messageId));
+  async function plan(ctx: CallerContext, input: unknown, messageId: string | undefined, ownWords: readonly string[], senderWords?: readonly string[]) {
+    const evidence = await evidenceFor(ctx, messageId);
+    let rule = validateRuleInput(forThisSender(input, senderWords, evidence), ctx, evidence);
     const forwarding = await checkForwarding(deps.mail, ctx, rule, ownWords);
     // A rule joining an existing group takes the group's actions, so the preview shows what will happen.
     const group = rule.group ? await deps.rules.getGroup(ctx.account, rule.group) : undefined;
@@ -201,7 +228,7 @@ export function createApp(deps: AppDependencies) {
       if (existing) return existing;
       const ownWords = options.ownWords ?? [];
       const { input: asked, droppedTo } = withoutEchoedRecipients(ctx, input, options);
-      const asGiven = await plan(ctx, asked, options.messageId, ownWords);
+      const asGiven = await plan(ctx, asked, options.messageId, ownWords, options.senderWords);
       const planned = (options.subjectIsGuess ? await movedFromSubject(ctx, asGiven, options.messageId, ownWords) : undefined) ?? asGiven;
       const unusedWords = options.commandWords ? unusedQuotes(planned.rule, options.commandWords) : [];
       const created = now();
@@ -223,7 +250,7 @@ export function createApp(deps: AppDependencies) {
     },
 
     /** Re-plans a pending change with a revised rule, keeping its ID and options. */
-    async revise(ctx: CallerContext, changeId: string, input: unknown, options: { messageId?: string; ownWords?: readonly string[] } = {}): Promise<Change> {
+    async revise(ctx: CallerContext, changeId: string, input: unknown, options: { messageId?: string; ownWords?: readonly string[]; senderWords?: readonly string[] } = {}): Promise<Change> {
       const change = await this.getPending(ctx, changeId);
       if (change.kind !== "rule") throw new PlanError("Only a new rule can be changed this way. Send a new command instead.");
       const evidenceMessageId = options.messageId ?? change.evidenceMessageId;
@@ -231,7 +258,7 @@ export function createApp(deps: AppDependencies) {
         ...(options.ownWords ?? []),
         // The address the pending rule already forwards to came from the owner's words when it was planned.
         ...(change.rule.actions.forwardTo ? [change.rule.actions.forwardTo] : []),
-      ]);
+      ], options.senderWords);
       // A revised rule needs a new yes, so it no longer waits on the old one; what was found wrong with the old rule goes with it.
       const { forwarding: _forwarding, waitingSince: _waiting, missesRepliedTo: _misses, movedFromSubject: _moved, droppedTo: _dropped, unusedWords: _unused, ...rest } = change;
       const revised: Change = {
@@ -538,13 +565,16 @@ export function createApp(deps: AppDependencies) {
     },
 
     /** Plans taking a sender out of a group: a pending change previewing the mail it matches now; touches nothing in Gmail. */
-    async planRemoveMember(ctx: CallerContext, groupName: string, member: GroupMember, options: { changeId: string }): Promise<Change> {
+    async planRemoveMember(ctx: CallerContext, groupName: string, member: GroupMember, options: { changeId: string; messageId?: string; senderWords?: readonly string[] }): Promise<Change> {
       const existing = await deps.changes.get(ctx.account, options.changeId);
       if (existing) return existing;
       const group = await deps.rules.getGroup(ctx.account, groupName);
       if (!group) throw new PlanError(`There is no group named "${groupName}".`);
       const wanted = normalMember(member);
-      const found = group.members.find((m) => sameMember(m, wanted));
+      const evidence = options.senderWords?.length ? await evidenceFor(ctx, options.messageId) : undefined;
+      // "This sender" may have joined by its List-ID or domain, so what the group holds for it is taken out, narrowest first (#208).
+      const candidates = evidence && namesThisSender(options.senderWords!, evidence) && isSender(wanted, evidence) ? membersFor(evidence) : [];
+      const found = [...candidates, wanted].map((c) => group.members.find((m) => sameMember(m, c))).find((m) => m !== undefined);
       if (!found) throw new PlanError(`${wanted.value} isn't in the group "${group.name}", so there is nothing to take out.`);
       const criteria = memberCriteria([found]);
       const created = now();
