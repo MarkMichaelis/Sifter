@@ -15,9 +15,9 @@ const GAP = String.raw`(?: (?:is|was|of))?[ \n:*|]{1,6}`;
 
 /**
  * What may stand before a label: a new line, punctuation, a number, or a word that doesn't change what it names.
- * Any other word does ("tax total", "next payment date", "due-date"), so the label isn't read.
+ * Any other word does ("tax total", "min. total", "next payment date", "due-date"), so the label isn't read.
  */
-const BEFORE = String.raw`(?<=^|(?:[\n:;.,|*(]| [-\u2013\u2014]) ?|\d |(?<![\p{L}\p{N}-])(?:your|the|this|our|an?|and|of|for|with|you|is|was|were|been) )`;
+const BEFORE = String.raw`(?<=^|(?:[\n:;,|*(]| [-\u2013\u2014]) ?|\d\.? |(?<![\p{L}\p{N}-])(?:your|the|this|our|an?|and|for|with|you|is|was|were|been) )`;
 
 const MONTH = "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?";
 const DAY = "(?:3[01]|[12]\\d|0?[1-9])";
@@ -46,19 +46,26 @@ const PATTERNS = Object.fromEntries(
   Object.entries(LABELS).map(([detail, labels]) => [detail, labels.map((label) => new RegExp(String.raw`${BEFORE}(?:${label})${GAP}${VALUES[detail as NotifyDetail]}`, "giu"))]),
 ) as Record<NotifyDetail, RegExp[]>;
 
+/** Another value right after one, with only layout between: a row of values, whose labels stand elsewhere. */
+const ANOTHER_VALUE = new RegExp(String.raw`^[ \n:*|\u2013\u2014-]+(?:${VALUES.amount}|${VALUES.date})`, "iu");
+/** Longer than any value with the layout before it. */
+const VALUE_WINDOW = 80;
+
 /**
  * The amount or date in an email's text: the value after the most exact label
  * that has one. Undefined when there is none, or when that label has two
- * different values, rather than guess.
+ * different values, or its value starts a row of values, rather than guess.
  */
 export function findPaymentDetail(detail: NotifyDetail, text: string): string | undefined {
   // A value cut at the limit could read as a shorter one, so the last, perhaps partial, word is dropped.
   let end = text.length;
   if (end > MAX_TEXT) for (end = MAX_TEXT; end > 0 && !/\s/.test(text[end - 1]!); ) end--;
-  // Compatibility forms folded, so only plain letters and digits come back; line breaks kept, since they end a label's words.
-  const read = text.slice(0, end).normalize("NFKC").replace(/\s+/g, (space) => (space.includes("\n") ? "\n" : " "));
+  // Compatibility forms folded and invisible characters dropped, so only plain letters and digits come back; line breaks kept, since they end a label's words.
+  const read = text.slice(0, end).normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/\s+/g, (space) => (space.includes("\n") ? "\n" : " "));
   for (const pattern of PATTERNS[detail]) {
-    const found = [...new Set([...read.matchAll(pattern)].map((m) => m[1]!.replace(/([$€£]) /, "$1")))];
+    const matches = [...read.matchAll(pattern)];
+    if (matches.some((m) => ANOTHER_VALUE.test(read.slice(m.index + m[0].length, m.index + m[0].length + VALUE_WINDOW)))) return undefined;
+    const found = [...new Set(matches.map((m) => m[1]!.replace(/([$€£]) /, "$1")))];
     if (found.length) return detail === "amount" ? sameAmount(found) : found.length === 1 ? found[0] : undefined;
   }
   return undefined;
