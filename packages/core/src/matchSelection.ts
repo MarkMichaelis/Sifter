@@ -52,11 +52,17 @@ const MORE_THAN_THIS_SENDER =
   /\bdomain\b|\b(?:this|that|the|their|whole|entire|same|sender['\u2019]s)\s+(?:(?:whole|entire)\s+)?(?:company|organi[sz]ation)\b|\b(?:any|every)(?:one|body)\s+(?:else|at|from|in|there)\b|\b(?:any|every)thing\s+else\b|\b(?:any|all|every|other)\s+(?:e-?mail\s+)?address(?:es)?\b|\b(?:and|plus)\s+(?:all\s+)?(?:the\s+)?others\b|\bother\s+senders?\b|\b(?:whole|entire)\s+(?:mailing\s+)?list\b/i;
 /** Words that leave this sender out. */
 const NOT_THIS_SENDER = /\b(?:not|except|excluding|besides|other\s+than)\s+(?:just\s+|only\s+|for\s+)?(?:(?:e-?)?mails?\s+)?(?:from\s+)?(?:this|that|the\s+same)\s+(?:[\p{L}-]+\s+)?sender\b/iu;
-/** What the owner says no to ("not the whole domain", "don't use the domain"), up to the end of the clause: it asks for nothing more. */
-const REFUSED = /\b(?:not|never|no|without|instead\s+of|rather\s+than|(?:do|does|did)n['\u2019]?t)\b(?:(?!\bbut\b)[^,;!?.]|\.(?=\S))*/gi;
+/**
+ * A wider match the owner says no to ("not the whole domain", "don't use the
+ * domain", "not everyone at shop.example"), up to the end of the clause. The
+ * "no" must be about the wide words themselves: "never send this sender's
+ * domain to spam" does ask for the domain.
+ */
+const REFUSED =
+  /\b(?:not|never|no|without|instead\s+of|rather\s+than|(?:do|does|did)n['\u2019]?t)\s+(?:(?:use|using|match|matching|include|including|cover|covering|for|from|just|all|of|the|its|their|this|that|any|whole|entire|full)\s+)*(?:domain\b|company\b|organi[sz]ation\b|(?:any|every)(?:one|body)\b|others?\b|(?:e-?mail\s+)?address(?:es)?\b|@?[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+)(?:(?!\bbut\b)[^,;!?.]|\.(?=\S))*/giu;
 /** "Only this sender", "this sender instead", "this exact sender"; "only" about anything else doesn't count. */
 const ONLY_THIS_SENDER =
-  /\b(?:only|just|exactly)\s+(?:(?:e-?)?mails?\s+)?(?:from\s+|for\s+|to\s+)?(?:this|that|the\s+same)\s+(?:[\p{L}-]+\s+)?sender\b|\bsender\s+(?:only|alone|instead)\b|\bexact\s+sender\b/iu;
+  /\b(?:only|just|exactly)\s+(?:(?:e-?)?mails?\s+)?(?:from\s+|for\s+|to\s+)?(?:this|that|the\s+same)\s+(?:[\p{L}-]+\s+)?sender\b|\bsender\s+(?:only|alone|instead)\b(?!\s+(?:if|when))|\bexact\s+sender\b/iu;
 
 /** The owner's words, without those in quotes, which are something to match or a name. */
 function unquoted(texts: readonly string[]): string {
@@ -71,7 +77,7 @@ export function asksBeyondSender(texts: readonly string[], identity: SenderIdent
   const words = said.replace(/\bsender\s+(?:(?:at|from)\s+|\(\s*)@?[\p{L}\p{N}.-]+/gu, " ").split(/[\s,;:!?()<>]+/);
   const labels = identity.domain?.toLowerCase().split(".") ?? [];
   const domains = new Set(labels.slice(0, -1).map((_, i) => labels.slice(i).join(".")));
-  return words.some((w) => domains.has(w.replace(/^@/, "").replace(/(?:['\u2019]s?|\.+)$/, "")));
+  return words.some((w) => domains.has(w.replace(/^\*?@/, "").replace(/(?:['\u2019]s?|\.+)$/, "")));
 }
 
 /** Whether the words say "this sender" at all, before the sender is known. */
