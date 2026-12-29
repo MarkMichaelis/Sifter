@@ -33,6 +33,7 @@ import {
   type StoredRule,
 } from "@sifter/app";
 import { cleanUpAfterApply, ERROR_LABEL } from "./cleanup.js";
+import { isPermanent } from "./permanent.js";
 import type { ReplyKind } from "./pushover.js";
 import { log } from "./server.js";
 import {
@@ -46,6 +47,7 @@ import {
   SIFTER_PREVIEW_HEADER,
   sentByOwner,
   wordsForAddress,
+  type AnswerTarget,
   type Command,
   type OwnerConfig,
 } from "./commandIntake.js";
@@ -404,8 +406,35 @@ async function undoAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comman
   return reply(deps, command, "undone", renderUndone(undone, undone.kind === "rule" ? await forwardingLeft(deps, ctx, undone) : undefined), undone.id);
 }
 
+/**
+ * Answers a command the owner sent from an address neither the settings nor
+ * Gmail lists as theirs, once: it isn't obeyed, and silence would look like
+ * a failure (decision 92).
+ */
+export async function refuseUnlistedSender(deps: EmailAdapterDeps, from: string, answerTo: AnswerTarget): Promise<CommandOutcome> {
+  const answered = await alreadyAnswered(deps.mail, deps.owner, answerTo);
+  if (answered) {
+    await placeAnswer(deps.mail, answered);
+    return { kind: "already-answered" };
+  }
+  return reply(
+    deps,
+    answerTo,
+    "refused",
+    [
+      `Sifter didn't use this command, because you sent it from ${clean(from)}. Nothing was changed.`,
+      `Sifter takes commands from ${deps.mail.account} and from each address Gmail lists as confirmed under Settings, Accounts, "Send mail as". Send the command again from one of those.`,
+    ].join("\n"),
+  );
+}
+
+/** Puts a reply already sent in the inbox, if that step didn't happen. */
+async function placeAnswer(mail: MailProvider, answer: MailMessage): Promise<void> {
+  if (!answer.labelIds.includes("INBOX") && !answer.labelIds.includes("TRASH")) await mail.showInInbox([answer.id]);
+}
+
 /** Step 6: the command's thread already holds Sifter's reply to it. Only one you sent counts, since anyone can add the header. */
-async function alreadyAnswered(mail: MailProvider, owner: OwnerConfig, command: Command): Promise<MailMessage | undefined> {
+async function alreadyAnswered(mail: MailProvider, owner: OwnerConfig, command: AnswerTarget): Promise<MailMessage | undefined> {
   const thread = await mail.getThread(command.threadId, ["From", SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_KIND_HEADER]);
   return thread.find((m) => sentByOwner(m, owner) && firstHeader(headersFromList(m.headers), SIFTER_COMMAND_HEADER)?.trim() === command.messageId);
 }
@@ -418,10 +447,8 @@ async function finishAnswered(deps: EmailAdapterDeps, command: Command, answer: 
   const headers = headersFromList(answer.headers);
   const kind = firstHeader(headers, SIFTER_KIND_HEADER)?.trim();
   const silent = kind === "applied" && isSilent(command);
-  if (!answer.labelIds.includes("INBOX") && !answer.labelIds.includes("TRASH")) {
-    if (silent) await deps.mail.trash([answer.id]);
-    else await deps.mail.showInInbox([answer.id]);
-  }
+  if (!silent) await placeAnswer(deps.mail, answer);
+  else if (!answer.labelIds.includes("INBOX") && !answer.labelIds.includes("TRASH")) await deps.mail.trash([answer.id]);
   const changeId = firstHeader(headers, SIFTER_CHANGE_HEADER)?.trim();
   if (kind === "applied" && changeId) await cleanUpAfterApply(deps.mail, deps.owner, command.threadId, changeId, command.messageId);
 }
@@ -429,22 +456,6 @@ async function finishAnswered(deps: EmailAdapterDeps, command: Command, answer: 
 /** Applied without a preview: the confirmation goes straight to Trash (decision 5). */
 function isSilent(command: Command): boolean {
   return command.options.applyWithoutPreview && !command.repliedTo?.isSifterReply;
-}
-
-/**
- * A Gmail or Sheets failure that will fail the same way again, so it is answered rather than retried. Anything else,
- * even with a status, is retried. A 403 is a lasting refusal (a Sheet not shared, a missing scope) unless Gmail says
- * it is a rate limit; Sheets rate limits are 429.
- */
-function isPermanent(error: unknown): boolean {
-  const lasting = [400, 403, 404, 413, 422];
-  if (error instanceof GmailApiError) return lasting.includes(error.status) && !error.rateLimited;
-  // Checked by name, since the service doesn't depend on the Sheets package.
-  if (error instanceof Error && error.name === "SheetsApiError") {
-    const status = (error as { status?: unknown }).status;
-    return typeof status === "number" && lasting.includes(status);
-  }
-  return false;
 }
 
 /** Answers a lasting failure while planning, as applying does; anything else is thrown for a retry. */
@@ -457,14 +468,15 @@ async function failedToPlan(deps: EmailAdapterDeps, command: Command, error: unk
 
 /**
  * Sends Sifter's reply in the command's thread; always the last thing done
- * for a command. It goes to the command address, because Gmail addresses a
+ * for a command. It goes to the command address, never to the address the
+ * command came from (which may be a group), because Gmail addresses a
  * reply to your own message to that message's To, so answering it reaches
  * Sifter. The command-address filter archives it as read, so it is put back
  * in the inbox unread, except a silent confirmation, which goes to Trash.
  */
 async function reply(
   deps: EmailAdapterDeps,
-  command: Command,
+  command: AnswerTarget,
   kind: Exclude<CommandOutcome["kind"], "already-answered">,
   text: string,
   changeId?: string,

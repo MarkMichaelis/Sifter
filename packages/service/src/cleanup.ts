@@ -1,6 +1,6 @@
 import { COMMAND_LABEL, firstHeader, headersFromList, type Actions, type Criteria } from "@sifter/core";
 import { GmailApiError, type MailProvider } from "@sifter/gmail";
-import { COMMAND_TAGS, findRepliedTo, MAX_ANSWER_WALK, SIFTER_ASKED_HEADER, SIFTER_CHANGE_HEADER, SIFTER_COMMAND_HEADER, SIFTER_KIND_HEADER, sentByOwner, type OwnerConfig } from "./commandIntake.js";
+import { COMMAND_TAGS, composedHere, DELIVERY_HEADERS, findRepliedTo, MAX_ANSWER_WALK, SIFTER_ASKED_HEADER, SIFTER_CHANGE_HEADER, SIFTER_COMMAND_HEADER, SIFTER_KIND_HEADER, sentByOwner, type OwnerConfig } from "./commandIntake.js";
 
 /** The label the command filter puts on command mail; the push watch must cover it, since commands skip the inbox (#32). */
 export { COMMAND_LABEL };
@@ -35,7 +35,7 @@ export async function ensureCommandFilter(mail: MailProvider, owner: OwnerConfig
  * Sifter's answer saying so, stay. Safe to repeat.
  */
 export async function cleanUpAfterApply(mail: MailProvider, owner: OwnerConfig, threadId: string, changeId: string, commandId: string): Promise<void> {
-  const thread = await mail.getThread(threadId, ["From", "Message-ID", "In-Reply-To", "References", SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_KIND_HEADER, SIFTER_ASKED_HEADER]);
+  const thread = await mail.getThread(threadId, ["From", ...DELIVERY_HEADERS, "Message-ID", "In-Reply-To", "References", SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_KIND_HEADER, SIFTER_ASKED_HEADER]);
   const header = (m: (typeof thread)[number], name: string) => firstHeader(headersFromList(m.headers), name)?.trim();
   // A "not used" answer (kind too-late) came after the change was applied and tells you a later reply was dropped; it and that reply stay.
   const replies = thread.filter(
@@ -50,7 +50,7 @@ export async function cleanUpAfterApply(mail: MailProvider, owner: OwnerConfig, 
     const question = findRepliedTo(current, thread);
     if (!question || !sentByOwner(question, owner) || !header(question, SIFTER_COMMAND_HEADER)) break;
     const askedId = header(question, SIFTER_ASKED_HEADER);
-    const asked = askedId ? thread.find((m) => m.id === askedId && sentByOwner(m, owner) && !header(m, SIFTER_COMMAND_HEADER)) : undefined;
+    const asked = askedId ? thread.find((m) => m.id === askedId && composedHere(m, owner) && !header(m, SIFTER_COMMAND_HEADER)) : undefined;
     if (!asked || commands.has(asked.id)) break;
     questions.push(question.id);
     commands.add(asked.id);
@@ -60,7 +60,7 @@ export async function cleanUpAfterApply(mail: MailProvider, owner: OwnerConfig, 
     // The confirmation, and the record of an undo, stay.
     ...replies.filter((m) => !["applied", "undone"].includes(header(m, SIFTER_KIND_HEADER) ?? "")).map((m) => m.id),
     ...questions,
-    ...thread.filter((m) => commands.has(m.id) && sentByOwner(m, owner) && !header(m, SIFTER_COMMAND_HEADER)).map((m) => m.id),
+    ...thread.filter((m) => commands.has(m.id) && composedHere(m, owner) && !header(m, SIFTER_COMMAND_HEADER)).map((m) => m.id),
   ].filter((id) => !thread.find((m) => m.id === id)?.labelIds.includes("TRASH"));
   if (ids.length) await mail.trash(ids);
 }
@@ -78,7 +78,7 @@ export async function cleanUpAfterApply(mail: MailProvider, owner: OwnerConfig, 
 export async function cleanUpArchivedThread(mail: MailProvider, owner: OwnerConfig, threadId: string): Promise<void> {
   let thread;
   try {
-    thread = await mail.getThread(threadId, ["From", SIFTER_COMMAND_HEADER]);
+    thread = await mail.getThread(threadId, ["From", ...DELIVERY_HEADERS, SIFTER_COMMAND_HEADER]);
   } catch (error) {
     // The conversation was deleted for good: nothing left to clean up.
     if (error instanceof GmailApiError && error.status === 404) return;
@@ -90,6 +90,6 @@ export async function cleanUpArchivedThread(mail: MailProvider, owner: OwnerConf
   const replies = thread.filter((m) => sentByOwner(m, owner) && commandOf(m));
   if (!replies.length) return;
   const answered = new Set(replies.map(commandOf));
-  const ids = live.filter((m) => sentByOwner(m, owner) && (commandOf(m) || answered.has(m.id))).map((m) => m.id);
+  const ids = live.filter((m) => (commandOf(m) ? sentByOwner(m, owner) : answered.has(m.id) && composedHere(m, owner))).map((m) => m.id);
   if (ids.length) await mail.trash(ids);
 }

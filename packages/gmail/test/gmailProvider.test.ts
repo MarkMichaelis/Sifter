@@ -505,6 +505,23 @@ describe("GmailProvider filters", () => {
     expect(await none.provider.listForwardingAddresses()).toEqual([]);
   });
 
+  it("lists the addresses the mailbox may send as: its own, and those Gmail has accepted", async () => {
+    const { provider } = harness([
+      at("GET", "/settings/sendAs", () =>
+        json({
+          sendAs: [
+            { sendAsEmail: "User@Example.com", isPrimary: true },
+            { sendAsEmail: "Household@Example.com", verificationStatus: "accepted" },
+            { sendAsEmail: "new@else.example", verificationStatus: "pending" },
+            { sendAsEmail: "odd@else.example" },
+          ],
+        }),
+      ),
+    ]);
+    expect(await provider.listSendAsAddresses()).toEqual(["user@example.com", "household@example.com"]);
+    expect(await harness([at("GET", "/settings/sendAs", () => json({}))]).provider.listSendAsAddresses()).toEqual([]);
+  });
+
   describe("adding a forwarding address", () => {
     const sharing: TokenSource = { getToken: async () => "sharing-token", invalidate: () => {} };
     const listing = (...listed: object[]) => at("GET", "/settings/forwardingAddresses", () => json({ forwardingAddresses: listed }));

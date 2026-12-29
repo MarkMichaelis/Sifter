@@ -11,6 +11,7 @@ import {
   type CommandOptions,
 } from "@sifter/core";
 import { GmailApiError, INVISIBLE, type MailMessage, type MailProvider, type MessageHeader } from "@sifter/gmail";
+import { isPermanent } from "./permanent.js";
 import { log } from "./server.js";
 
 /**
@@ -61,7 +62,14 @@ export const REPLIED_TO_HEADERS = [
   "Message-ID",
 ] as const;
 
+/**
+ * Headers only a delivery adds: the receiving server's, and a Google Group's.
+ * A message composed in the mailbox (in Gmail or through its API) has none.
+ */
+export const DELIVERY_HEADERS = ["Delivered-To", "Return-Path", "Authentication-Results", "List-ID", "X-Google-Group-Id"] as const;
+
 const ROUTING_HEADERS = [
+  ...DELIVERY_HEADERS,
   "From",
   "To",
   "Cc",
@@ -75,7 +83,7 @@ const ROUTING_HEADERS = [
 ] as const;
 
 export interface OwnerConfig {
-  /** The owner's own addresses (primary and aliases) for this mailbox. */
+  /** The owner's own addresses for this mailbox: its own address first, then the aliases. */
   addresses: readonly string[];
 }
 
@@ -120,11 +128,16 @@ export interface Command {
   };
 }
 
+/** What Sifter's reply to a message needs to know about it. */
+export type AnswerTarget = Pick<Command, "messageId" | "threadId" | "commandAddress" | "rfcMessageId" | "references" | "subject">;
+
 export type IntakeResult =
   | { kind: "command"; command: Command }
   | { kind: "ignored"; reason: "not-a-command" | "not-sent-by-owner" | "sifter-reply" | "draft" | "gone" | "receipt" }
   /** Sent from this mailbox to a +sift or +sifter address on an address the configuration doesn't list. */
-  | { kind: "ignored"; reason: "unlisted-alias"; address: string };
+  | { kind: "ignored"; reason: "unlisted-alias"; address: string }
+  /** Composed in this mailbox, but from an address neither the configuration nor Gmail lists as the owner's: answered, not obeyed. */
+  | { kind: "ignored"; reason: "unlisted-sender"; from: string; answerTo: AnswerTarget };
 
 /** How many unlisted aliases an instance logs at most, so the log can't be flooded. */
 const MAX_LOGGED_ALIASES = 100;
@@ -177,11 +190,24 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
   }
   if (firstHeader(headers, SIFTER_COMMAND_HEADER) !== undefined) return { kind: "ignored", reason: "sifter-reply" };
 
-  if (!sentByOwner(meta, owner)) return { kind: "ignored", reason: "not-sent-by-owner" };
+  const from = parseAddress(firstHeader(headers, "From"))?.address;
+  if (!from || !meta.labelIds.includes("SENT")) return { kind: "ignored", reason: "not-sent-by-owner" };
+  // From another address than the mailbox's own, the SENT label proves nothing by itself: Gmail also puts it on mail
+  // that arrives through a group the mailbox can send as, whoever wrote it (decision 92).
+  const ownAddress = owner.addresses[0];
+  const fromMailbox = ownAddress !== undefined && canonicalAddress(from) === canonicalAddress(ownAddress);
+  if (!fromMailbox && wasDelivered(meta)) return { kind: "ignored", reason: "not-sent-by-owner" };
   // A read receipt (a disposition notification) answering one of Sifter's replies is never a command.
   const contentType = firstHeader(headers, "Content-Type") ?? "";
   if (/^\s*multipart\/report\s*;/i.test(contentType) && /;\s*report-type\s*=\s*"?disposition-notification"?\s*(;|$)/i.test(contentType)) {
     return { kind: "ignored", reason: "receipt" };
+  }
+  const subject = firstHeader(headers, "Subject") ?? "";
+  const references = messageIds(firstHeader(headers, "References"));
+  const rfcMessageId = firstHeader(headers, "Message-ID")?.trim();
+  const answerTo: AnswerTarget = { messageId, threadId: meta.threadId, commandAddress, references, subject, ...(rfcMessageId ? { rfcMessageId } : {}) };
+  if (!sentByOwner(meta, owner) && !(await sendAsAddresses(mail)).has(canonicalAddress(from))) {
+    return { kind: "ignored", reason: "unlisted-sender", from: from.toLowerCase(), answerTo };
   }
 
   let full: MailMessage;
@@ -192,21 +218,13 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
     throw error;
   }
   const extracted = extractCommand(full.text ?? "");
-  const subject = firstHeader(headers, "Subject") ?? "";
   const inReplyTo = messageIds(firstHeader(headers, "In-Reply-To"));
-  const references = messageIds(firstHeader(headers, "References"));
-  const rfcMessageId = firstHeader(headers, "Message-ID")?.trim();
   const command: Command = {
-    messageId,
-    threadId: meta.threadId,
-    commandAddress,
-    references,
-    subject,
+    ...answerTo,
     text: extracted.text,
     quoteFound: extracted.quoteFound,
     options: readCommandOptions(extracted.text),
   };
-  if (rfcMessageId) command.rfcMessageId = rfcMessageId;
 
   // The message replied to: In-Reply-To first, then the last of References.
   const wanted = [...inReplyTo, ...references.slice(-1)];
@@ -245,7 +263,38 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
   return { kind: "command", command };
 }
 
-/** Sent from the mailbox itself: the SENT label, which no one else can set, and one of the owner's addresses in From. */
+/** The addresses Gmail lets the mailbox send as; none when Gmail refuses to list them for good. */
+async function sendAsAddresses(mail: MailProvider): Promise<Set<string>> {
+  try {
+    return new Set((await mail.listSendAsAddresses()).map(canonicalAddress));
+  } catch (error) {
+    // Thrown for a retry, unless it would fail again and hold up every later command.
+    if (!isPermanent(error)) throw error;
+    log("WARNING", "Gmail refused to list the mailbox's send-as addresses.", { account: mail.account, error: error instanceof Error ? error.message : String(error) });
+    return new Set();
+  }
+}
+
+/** Whether the message shows it was delivered to the mailbox rather than composed in it. Needs DELIVERY_HEADERS to have been read. */
+function wasDelivered(message: MailMessage): boolean {
+  const headers = headersFromList(message.headers);
+  return DELIVERY_HEADERS.some((name) => firstHeader(headers, name) !== undefined);
+}
+
+/**
+ * Composed in this mailbox, whatever address it was sent from: for a message
+ * one of Sifter's own replies names as the command it answers, so intake
+ * already checked it. Needs DELIVERY_HEADERS to have been read.
+ */
+export function composedHere(message: MailMessage, owner: OwnerConfig): boolean {
+  return sentByOwner(message, owner) || (message.labelIds.includes("SENT") && !wasDelivered(message));
+}
+
+/**
+ * Labelled SENT, with one of the owner's configured addresses in From. Enough
+ * for Sifter's own replies, which come from the mailbox's own address; a
+ * command from any other address needs readCommand's further checks.
+ */
 export function sentByOwner(message: MailMessage, owner: OwnerConfig): boolean {
   const from = parseAddress(firstHeader(headersFromList(message.headers), "From"))?.address;
   const ownAddresses = new Set(owner.addresses.map(canonicalAddress));
@@ -539,6 +588,8 @@ export interface CommandHandlerOptions {
   ownerFor(account: string): OwnerConfig;
   /** Handles an accepted command (interpreting, previewing, applying). */
   onCommand(account: string, command: Command, signal: AbortSignal): Promise<void>;
+  /** Tells the owner that a command they sent from an address that isn't listed as theirs wasn't used. */
+  onUnlistedSender(account: string, from: string, answerTo: AnswerTarget): Promise<void>;
 }
 
 /**
@@ -564,6 +615,11 @@ export function createCommandHandler(
             messageId,
           });
         }
+        return;
+      }
+      if (result.reason === "unlisted-sender") {
+        log("WARNING", "Refused a command sent from an address that isn't listed as the owner's.", { account, messageId });
+        await options.onUnlistedSender(account, result.from, result.answerTo);
         return;
       }
       if (result.reason === "not-sent-by-owner") {
