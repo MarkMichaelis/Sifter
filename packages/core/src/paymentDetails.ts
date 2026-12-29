@@ -11,32 +11,39 @@ import type { NotifyDetail } from "./rules.js";
 const MAX_TEXT = 20_000;
 
 /** What may stand between a label and its value: "is", punctuation and layout. */
-const GAP = String.raw`(?: (?:is|was|of))?[ :*|]{1,6}`;
+const GAP = String.raw`(?: (?:is|was|of))?[ \n:*|]{1,6}`;
+
+/**
+ * What may stand before a label: a new line, punctuation, a number, or a word that doesn't change what it names.
+ * Any other word does ("tax total", "next payment date", "due-date"), so the label isn't read.
+ */
+const BEFORE = String.raw`(?<=^|(?:[\n:;.,|*(]| [-\u2013\u2014]) ?|\d |(?<![\p{L}\p{N}-])(?:your|the|this|our|an?|and|of|for|with|you|is|was|were|been) )`;
 
 const MONTH = "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?";
 const DAY = "(?:3[01]|[12]\\d|0?[1-9])";
 const YEAR = "20\\d\\d";
 const MONTH_NUMBER = "(?:1[0-2]|0?[1-9])";
 
-/** Money: digits with cents, or whole money with a currency; never a percentage or part of a longer number. */
+/** Money: digits with cents, or whole money with a currency; never a percentage or part of a longer number ("$1 234.50"). */
 const MONEY = "(?:\\d{1,3}(?:,\\d{3})+|\\d{1,9})";
 const VALUES: Record<NotifyDetail, string> = {
-  amount: String.raw`((?:(?:US|CA|AU)?[$€£]|(?:USD|EUR|GBP|CAD|AUD)) ?${MONEY}(?:\.\d\d)?|${MONEY}(?:\.\d\d)?(?: ?(?:USD|EUR|GBP|CAD|AUD)\b)|${MONEY}\.\d\d)(?![\d%]|[.,]\d)`,
+  amount: String.raw`((?:(?:US|CA|AU)?[$€£]|(?:USD|EUR|GBP|CAD|AUD)) ?${MONEY}(?:\.\d\d)?|${MONEY}(?:\.\d\d)?(?: ?(?:USD|EUR|GBP|CAD|AUD)\b)|${MONEY}\.\d\d)(?![\d%]|[.,]\d)(?!(?<!\.\d\d) \d{3}(?!\d))`,
   date: String.raw`(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?,? )?(${MONTH} ${DAY},? ${YEAR}|${DAY} ${MONTH},? ${YEAR}|${MONTH_NUMBER}/${DAY}/${YEAR}|${DAY}/${MONTH_NUMBER}/${YEAR}|${YEAR}-(?:1[0-2]|0[1-9])-(?:3[01]|[12]\d|0[1-9]))(?![\d/-])`,
 };
 
 /** The labels that name each value, the most exact first. */
 const LABELS: Record<NotifyDetail, readonly string[]> = {
   amount: [
-    "total amount(?: (?:charged|paid))?|total (?:charged|paid|payment)|amount (?:charged|paid)|(?:grand|order|payment) total",
+    "total amount(?: (?:charged|paid|due))?|total (?:charged|paid|payment|due)|amount (?:charged|paid)|(?:grand|order|payment) total",
+    "total",
     "(?:payment|transaction|withdrawal|deposit|transfer|refund) amount|amount due",
-    "(?<!sub[- ])total|amount",
+    "amount",
   ],
-  date: ["(?:payment|paid|transaction) date|date (?:paid|of payment)|paid on", "(?:withdrawal|deposit|transfer|refund|order|invoice|processing|posting) date", "(?<!due )date"],
+  date: ["(?:payment|paid|transaction) date|date (?:paid|of payment)|paid on", "(?:withdrawal|deposit|transfer|refund|order|invoice|processing|posting) date", "date"],
 };
 
 const PATTERNS = Object.fromEntries(
-  Object.entries(LABELS).map(([detail, labels]) => [detail, labels.map((label) => new RegExp(String.raw`(?<![\p{L}\p{N}_])(?:${label})${GAP}${VALUES[detail as NotifyDetail]}`, "giu"))]),
+  Object.entries(LABELS).map(([detail, labels]) => [detail, labels.map((label) => new RegExp(String.raw`${BEFORE}(?:${label})${GAP}${VALUES[detail as NotifyDetail]}`, "giu"))]),
 ) as Record<NotifyDetail, RegExp[]>;
 
 /**
@@ -46,11 +53,21 @@ const PATTERNS = Object.fromEntries(
  */
 export function findPaymentDetail(detail: NotifyDetail, text: string): string | undefined {
   // A value cut at the limit could read as a shorter one, so the last, perhaps partial, word is dropped.
-  const start = text.length > MAX_TEXT ? text.slice(0, MAX_TEXT).replace(/\S*$/, "") : text;
-  const read = start.replace(/\s+/g, " ");
+  let end = text.length;
+  if (end > MAX_TEXT) for (end = MAX_TEXT; end > 0 && !/\s/.test(text[end - 1]!); ) end--;
+  // Compatibility forms folded, so only plain letters and digits come back; line breaks kept, since they end a label's words.
+  const read = text.slice(0, end).normalize("NFKC").replace(/\s+/g, (space) => (space.includes("\n") ? "\n" : " "));
   for (const pattern of PATTERNS[detail]) {
-    const found = new Set([...read.matchAll(pattern)].map((m) => m[1]!.replace(/([$€£]) /, "$1")));
-    if (found.size) return found.size === 1 ? [...found][0] : undefined;
+    const found = [...new Set([...read.matchAll(pattern)].map((m) => m[1]!.replace(/([$€£]) /, "$1")))];
+    if (found.length) return detail === "amount" ? sameAmount(found) : found.length === 1 ? found[0] : undefined;
   }
   return undefined;
+}
+
+/** The one amount these all write, with its currency when any has it; undefined when they differ. */
+function sameAmount(found: readonly string[]): string | undefined {
+  const currency = (value: string) => value.replace(/[\d., ]/g, "").toUpperCase();
+  const numbers = new Set(found.map((value) => Number(value.replace(/[^\d.]/g, ""))));
+  const currencies = new Set(found.map(currency).filter(Boolean));
+  return numbers.size === 1 && currencies.size <= 1 ? (found.find(currency) ?? found[0]) : undefined;
 }
