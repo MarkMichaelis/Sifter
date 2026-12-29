@@ -13,8 +13,8 @@ const MAX_TEXT = 20_000;
 /** What may stand between a label and its value: "is", punctuation and layout. */
 const GAP = String.raw`(?: (?:is|was|of))?[ \n:*|]{1,6}`;
 
-/** A word that changes what the label on the next line names, when a line break splits the two ("Your next\npayment date"). */
-const SPLIT = String.raw`\b(?:min(?:imum)?|max(?:imum)?|next|prev(?:ious)?|last|past|future|est(?:imated)?|approx(?:imate)?|sched(?:uled)?|upcoming|statement|stmt|exp(?:iration|iry)?|due|sub|tax|shipping|discount|fees?|savings|remaining|outstanding|original)[.-]?\n`;
+/** A word that changes what the label on the next line names, when a line break splits them ("Your next\npayment date", "your next payment\ndate"). */
+const SPLIT = String.raw`\b(?:min(?:imum)?|max(?:imum)?|next|prev(?:ious)?|last|past|future|est(?:imated)?|approx(?:imate)?|sched(?:uled)?|upcoming|statement|stmt|exp(?:iration|iry)?|due|sub|tax|shipping|discount|fees?|savings|remaining|outstanding|original|(?:min|max|est|approx|sched|stmt|exp|prev)\.|sub-)(?: \p{L}+)?\n`;
 
 /**
  * What may stand before a label: a new line, punctuation, a number, or a word that doesn't change what it names.
