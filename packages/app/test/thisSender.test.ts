@@ -46,10 +46,19 @@ describe('a rule for "this sender" (#208)', () => {
     await t.app.planRule(ctx, input, { ...t.options, senderWords: ["Archive this domain"] });
     expect(await from("Also label this sender's mail Shop")).toEqual(["@shop.example"]);
     expect(await from("And mark this sender's mail read")).toEqual(["@shop.example"]);
+    for (const words of ["Label this sender's mail Shop instead", "Just mark this sender's mail read too", "Only label this sender's mail, don't archive it"]) {
+      expect(await from(words), words).toEqual(["@shop.example"]);
+    }
     expect(await from("No, only this sender")).toEqual(["no-reply@shop.example"]);
     expect(await from("Star this sender's mail")).toEqual(["no-reply@shop.example"]);
     expect(await from("Use all of shop.example")).toEqual(["@shop.example"]);
     expect(await from("Star this sender's mail")).toEqual(["@shop.example"]);
+  });
+
+  it.each(["Just mail from this sender", "This sender only, please", "Use this sender instead", "Use the exact address of this exact sender"])("narrows an asked-for domain on %j", async (words) => {
+    const t = setup();
+    await t.app.planRule(ctx, input, { ...t.options, senderWords: ["Archive this domain"] });
+    expect((await t.app.revise(ctx, "c1", input, { senderWords: [words] })).rule.criteria.from).toEqual(["no-reply@shop.example"]);
   });
 
   it("leaves an invalid rule for validation to refuse", async () => {

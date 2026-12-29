@@ -52,23 +52,26 @@ const MORE_THAN_THIS_SENDER =
   /\bdomain\b|\b(?:this|that|the|their|whole|entire|same|sender['\u2019]s)\s+(?:(?:whole|entire)\s+)?(?:company|organi[sz]ation)\b|\b(?:any|every)(?:one|body)\s+(?:else|at|from|in|there)\b|\b(?:any|every)thing\s+else\b|\b(?:any|all|every|other)\s+(?:e-?mail\s+)?address(?:es)?\b|\b(?:and|plus)\s+(?:all\s+)?(?:the\s+)?others\b|\bother\s+senders?\b|\b(?:whole|entire)\s+(?:mailing\s+)?list\b/i;
 /** Words that leave this sender out. */
 const NOT_THIS_SENDER = /\b(?:not|except|excluding|besides|other\s+than)\s+(?:just\s+|only\s+|for\s+)?(?:(?:e-?)?mails?\s+)?(?:from\s+)?(?:this|that|the\s+same)\s+(?:[\p{L}-]+\s+)?sender\b/iu;
-/** "Not the whole domain" only stresses this sender. */
-const NOT_THE_DOMAIN = /\b(?:not|never|without|instead\s+of|rather\s+than)\s+(?:from\s+)?(?:(?:the|its|their|this|that)\s+)?(?:(?:whole|entire|full)\s+)?domain\b/gi;
-const ONLY_THIS_SENDER = /\b(?:only|just|exact(?:ly)?|instead)\b/i;
+/** What the owner says no to ("not the whole domain", "don't use the domain"), up to the end of the clause: it asks for nothing more. */
+const REFUSED = /\b(?:not|never|no|without|instead\s+of|rather\s+than|(?:do|does|did)n['\u2019]?t)\b(?:(?!\bbut\b)[^,;!?.]|\.(?=\S))*/gi;
+/** "Only this sender", "this sender instead", "this exact sender"; "only" about anything else doesn't count. */
+const ONLY_THIS_SENDER =
+  /\b(?:only|just|exactly)\s+(?:(?:e-?)?mails?\s+)?(?:from\s+|for\s+|to\s+)?(?:this|that|the\s+same)\s+(?:[\p{L}-]+\s+)?sender\b|\bsender\s+(?:only|alone|instead)\b|\bexact\s+sender\b/iu;
 
 /** The owner's words, without those in quotes, which are something to match or a name. */
 function unquoted(texts: readonly string[]): string {
-  return texts.join("\n").replace(/["\u201c\u201d][^"\u201c\u201d]*["\u201c\u201d]/g, " ").replace(NOT_THE_DOMAIN, " ").toLowerCase();
+  return texts.map((t) => t.replace(/["\u201c\u201d][^"\u201c\u201d]*["\u201c\u201d]/g, " ")).join(".\n");
 }
 
 /** Whether the owner's words speak of the sender's domain, by that word or its name, or of others there (#208). */
 export function asksBeyondSender(texts: readonly string[], identity: SenderIdentity): boolean {
-  const said = unquoted(texts);
+  const said = unquoted(texts).replace(REFUSED, " ").toLowerCase();
   if (MORE_THAN_THIS_SENDER.test(said)) return true;
-  // The domain or a parent on its own; in an address, or in "this sender at shop.example", it only names the sender.
-  const rest = said.replace(/[^\s@<>()]+@[^\s@<>()]+/g, " ").replace(/\bsender\s+(?:(?:at|from)\s+|\(\s*)@?[\p{L}\p{N}.-]+/gu, " ");
+  // The domain or a parent as a word of its own; in "this sender at shop.example" it only names the sender.
+  const words = said.replace(/\bsender\s+(?:(?:at|from)\s+|\(\s*)@?[\p{L}\p{N}.-]+/gu, " ").split(/[\s,;:!?()<>]+/);
   const labels = identity.domain?.toLowerCase().split(".") ?? [];
-  return labels.slice(0, -1).some((_, i) => rest.includes(labels.slice(i).join(".")));
+  const domains = new Set(labels.slice(0, -1).map((_, i) => labels.slice(i).join(".")));
+  return words.some((w) => domains.has(w.replace(/^@/, "").replace(/(?:['\u2019]s?|\.+)$/, "")));
 }
 
 /** Whether the words say "this sender" at all, before the sender is known. */
