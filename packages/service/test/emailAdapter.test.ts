@@ -1908,3 +1908,72 @@ describe("a new command read wrongly (#205)", () => {
     expect(t.mail.sent.at(-1)!.text).not.toContain("Warning");
   });
 });
+
+describe('a command about "this sender" (#208)', () => {
+  const QUOTE = "\n\nOn Mon, Shop wrote:\n> x\n";
+  function shop(answers: Interpretation[]) {
+    const t = setup(answers);
+    t.mail.addMessage({
+      threadId: "t1",
+      headers: {
+        From: "Shop <no-reply@shop.example>",
+        To: "user@example.com",
+        Subject: "Your weekly report",
+        "Message-ID": "<report-1@shop.example>",
+        "Authentication-Results": "mx.google.com; dkim=pass header.d=shop.example",
+      },
+      text: "Report.",
+    });
+    return { ...t, ask: (text: string) => t.command(text + QUOTE, { inReplyTo: "<report-1@shop.example>" }) };
+  }
+  const byDomain: Interpretation = { intent: "create", rule: { name: "Reports", criteria: { from: ["@shop.example"], subjectWords: "weekly report" }, actions: { skipInbox: true } } };
+
+  it("suggests and previews the exact address of an automated sender", async () => {
+    const t = shop([byDomain]);
+    expect((await t.run(t.ask('Archive from this sender with "weekly report" in the subject'))).kind).toBe("previewed");
+    expect(t.requests[0]?.repliedTo?.suggestedMatch).toBe("from:(no-reply@shop.example)");
+    const text = t.mail.sent.at(-1)!.text;
+    expect(text).toContain("Filter: `from:(no-reply@shop.example) subject:(weekly report)`");
+    expect(text).not.toContain("from:(@shop.example)");
+  });
+
+  it("keeps the whole domain for this domain, and for a command that names no sender", async () => {
+    for (const words of ["Archive this domain", "Archive these"]) {
+      const t = shop([byDomain]);
+      const id = t.ask(words);
+      await t.run(id);
+      expect(t.requests[0]?.repliedTo?.suggestedMatch, words).toBe("from:(@shop.example)");
+      expect((await t.app.getChange(ctx, id))?.rule.criteria.from, words).toEqual(["@shop.example"]);
+    }
+  });
+
+  it("holds through an answer to Sifter's question, and in a revision", async () => {
+    const t = shop([{ intent: "unclear", question: "Which label?" }, byDomain, byDomain]);
+    const asked = await t.run(t.ask("Label this sender."));
+    const answer = t.command("Reports", { inReplyTo: await t.messageIdOf(sentIdOf(asked)) });
+    await t.run(answer);
+    expect((await t.app.getChange(ctx, answer))?.rule.criteria.from).toEqual(["no-reply@shop.example"]);
+
+    const r = shop([byDomain, byDomain]);
+    const first = r.ask("Archive these");
+    const previewed = await r.run(first);
+    await r.run(r.command("Only this sender", { inReplyTo: await r.messageIdOf(sentIdOf(previewed)) }));
+    expect((await r.app.getChange(ctx, first))?.rule.criteria.from).toEqual(["no-reply@shop.example"]);
+  });
+
+  it("adds the exact address to a group, and takes out one added by its domain", async () => {
+    const group = { name: "Later", actions: { skipInbox: true }, filterIds: [], adoptedFilterIds: [], staleFilterIds: [] };
+    const domain = { kind: "domain" as const, value: "@shop.example" };
+    const join = shop([{ intent: "add_to_group", group: "Later", member: domain }]);
+    await join.rules.putGroup(ctx.account, { ...group, members: [] });
+    const joinId = join.ask("Add this sender to Later");
+    await join.run(joinId);
+    expect((await join.app.getChange(ctx, joinId))?.rule).toMatchObject({ name: "no-reply@shop.example", criteria: { from: ["no-reply@shop.example"] } });
+
+    const leave = shop([{ intent: "remove_from_group", group: "Later", member: { kind: "address", value: "no-reply@shop.example" } }]);
+    await leave.rules.putGroup(ctx.account, { ...group, members: [domain] });
+    const leaveId = leave.ask("Take this sender out of Later");
+    expect((await leave.run(leaveId)).kind).toBe("previewed");
+    expect((await leave.app.getChange(ctx, leaveId))?.member).toEqual(domain);
+  });
+});

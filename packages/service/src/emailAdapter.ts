@@ -4,6 +4,7 @@ import {
   headersFromList,
   identifySender,
   readPlanApproval,
+  namesThisSender,
   suggestMatch,
   toGmailSearchQuery,
   withoutSignOff,
@@ -113,11 +114,13 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
       })()
     : command;
 
+  // The whole request, which may say "this sender" (#208).
+  const senderWords = [command.text, ...earlier.map((e) => e.command.text)];
   let interpretation;
   try {
     interpretation = await deps.ai.interpret({
       command: command.text,
-      ...(aboutEmail ? { repliedTo: summarise(about, ctx) } : {}),
+      ...(aboutEmail ? { repliedTo: summarise(about, ctx, senderWords) } : {}),
       // The latest few only, so the prompt stays bounded; the first command still gives the email and options above.
       ...(earlier.length ? { earlier: shown(earlier) } : {}),
     });
@@ -131,8 +134,8 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
   if (interpretation.intent === "undo") return reply(deps, command, "not-available", UNDO_HOW);
   if (interpretation.intent === "list") return list(deps, ctx, planned, interpretation.group, interpretation.target);
   if (interpretation.intent === "delete") return planDelete(deps, ctx, planned, interpretation.target);
-  if (interpretation.intent === "add_to_group") return planJoin(deps, ctx, planned, interpretation.group, interpretation.member);
-  if (interpretation.intent === "remove_from_group") return planLeave(deps, ctx, planned, interpretation.group, interpretation.member);
+  if (interpretation.intent === "add_to_group") return planJoin(deps, ctx, planned, interpretation.group, interpretation.member, senderWords);
+  if (interpretation.intent === "remove_from_group") return planLeave(deps, ctx, planned, interpretation.group, interpretation.member, senderWords);
   if (interpretation.intent !== "create" && interpretation.intent !== "revise") {
     return reply(deps, command, "not-available", notAvailable(interpretation.intent));
   }
@@ -144,7 +147,8 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
       ...(aboutEmail ? { messageId: aboutEmail.messageId } : {}),
       processInbox: !planned.options.newMailOnly,
       ownWords: await forwardingWords(deps.mail, interpretation.rule.actions, [command, ...earlier.map((e) => e.command)]),
-      commandWords: [command.text, ...earlier.map((e) => e.command.text)],
+      commandWords: senderWords,
+      senderWords,
       subjectIsGuess: ![command.text, ...earlier.flatMap((e) => [e.command.text, e.question ?? ""])].some((words) => NAMES_SUBJECT.test(words)),
     });
   } catch (error) {
@@ -241,7 +245,7 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
     return reply(deps, command, "not-available", notAvailable(interpretation.intent), change.id);
   }
   try {
-    return preview(deps, command, await deps.app.revise(ctx, change.id, interpretation.rule, { ownWords: await forwardingWords(deps.mail, interpretation.rule.actions, [command, ...earlier.map((e) => e.command)]) }));
+    return preview(deps, command, await deps.app.revise(ctx, change.id, interpretation.rule, { ownWords: await forwardingWords(deps.mail, interpretation.rule.actions, [command, ...earlier.map((e) => e.command)]), senderWords: [command.text, ...earlier.map((e) => e.command.text)] }));
   } catch (error) {
     if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS), change.id);
     if (error instanceof ChangeConflictError || error instanceof ChangeNotPendingError) {
@@ -542,7 +546,7 @@ export function clean(text: string, max = 120): string {
 }
 
 /** The replied-to message's headers, summarised for the AI as untrusted data. */
-function summarise(command: Command, ctx: CallerContext): RepliedToSummary {
+function summarise(command: Command, ctx: CallerContext, senderWords: readonly string[]): RepliedToSummary {
   const headers = headersFromList(command.repliedTo?.headers ?? []);
   const summary: RepliedToSummary = {};
   for (const [key, name] of [["from", "From"], ["sender", "Sender"], ["replyTo", "Reply-To"], ["to", "To"], ["subject", "Subject"]] as const) {
@@ -553,7 +557,7 @@ function summarise(command: Command, ctx: CallerContext): RepliedToSummary {
   const identity = identifySender(headers, { addresses: ctx.ownerAddresses });
   if (identity.listId) summary.listId = identity.listId;
   try {
-    summary.suggestedMatch = toGmailSearchQuery(suggestMatch(identity).criteria);
+    summary.suggestedMatch = toGmailSearchQuery(suggestMatch(identity, { thisSender: namesThisSender(senderWords, identity) }).criteria);
   } catch {
     // No identifiable sender: the AI chooses from the headers alone.
   }
@@ -870,7 +874,7 @@ async function planDelete(deps: EmailAdapterDeps, ctx: CallerContext, command: C
 }
 
 /** Adding a sender to an existing group: a rule that joins it, with the group's actions (spec: group changes). */
-async function planJoin(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, groupName: string, member: GroupMember): Promise<CommandOutcome> {
+async function planJoin(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, groupName: string, member: GroupMember, senderWords: readonly string[]): Promise<CommandOutcome> {
   let group: StoredGroup | undefined;
   try {
     group = await deps.app.getGroup(ctx, groupName);
@@ -888,15 +892,20 @@ async function planJoin(deps: EmailAdapterDeps, ctx: CallerContext, command: Com
       // The replied-to message is the sender evidence a whole domain needs.
       ...(command.repliedTo && !command.repliedTo.isSifterReply ? { messageId: command.repliedTo.messageId } : {}),
       processInbox: !command.options.newMailOnly,
+      senderWords,
     }),
   );
 }
 
 /** Taking a sender out of a group. */
-async function planLeave(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, groupName: string, member: GroupMember): Promise<CommandOutcome> {
+async function planLeave(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, groupName: string, member: GroupMember, senderWords: readonly string[]): Promise<CommandOutcome> {
   let change: Change;
   try {
-    change = await deps.app.planRemoveMember(ctx, groupName, member, { changeId: command.messageId });
+    change = await deps.app.planRemoveMember(ctx, groupName, member, {
+      changeId: command.messageId,
+      ...(command.repliedTo && !command.repliedTo.isSifterReply ? { messageId: command.repliedTo.messageId } : {}),
+      senderWords,
+    });
   } catch (error) {
     if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS));
     return failedToPlan(deps, command, error);

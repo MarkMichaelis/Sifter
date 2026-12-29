@@ -40,6 +40,12 @@ describe("buildPrompt", () => {
     expect(system).toMatch(/names an action, not a recipient/);
   });
 
+  it("says that this sender is the exact address, and this domain the whole domain (#208)", () => {
+    const { system } = buildPrompt({ command: "Archive this sender." }, context);
+    expect(system).toMatch(/"This sender" is the exact address.*also when it is automated or sends to a mailing list/);
+    expect(system).toMatch(/"This domain" is the sender's whole domain/);
+  });
+
   it("includes the owner's command, the deployment context and any pending rule being revised", () => {
     const { user } = buildPrompt(
       {
