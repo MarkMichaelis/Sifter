@@ -680,6 +680,13 @@ describe("Pushover notifications", () => {
     const withLink = wired(keysOnly, { ...notifyRule, rule: { ...notifyRule.rule, actions: { ...notifyRule.rule.actions, notifyLink: "Check activity" } } } as Interpretation);
     await withLink.send();
     expect(withLink.mail.sent[0]!.text).toContain(`send a Pushover notification with the email's "Check activity" link, then move to Trash`);
+    const withDetails = wired(keysOnly, { ...notifyRule, rule: { ...notifyRule.rule, actions: { ...notifyRule.rule.actions, notifyDetails: ["amount", "date"] } } } as Interpretation);
+    await withDetails.send();
+    const detailed = withDetails.mail.sent[0]!.text;
+    expect(detailed).toContain("send a Pushover notification with the email's amount and date, then move to Trash");
+    expect(detailed).toContain("reads the amount and date from the email's text");
+    expect(detailed).toContain("pass through Pushover's servers");
+    expect(detailed).toContain("can wait until the next new email reaches your inbox");
     expect(withLink.mail.sent[0]!.text).toContain("only when Gmail confirms the sender signed the email");
     const without = wired(config, notifyRule);
     await without.send();

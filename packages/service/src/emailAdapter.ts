@@ -683,15 +683,18 @@ function previewIntro(change: Change): string[] {
     preview.checkedNewest ? `This matches at least ${count} among the newest ${preview.checkedNewest} Sifter checked${samples}.` : `This matches ${count}${samples}.`,
     ...deletedLine(change),
     change.enforcement === "sifter" && change.rule.actions.forwardTo
-      ? `Filter: \`${clean(preview.query, 1300)}\` → forward to ${change.rule.actions.forwardTo}. Sifter does the rest itself (${describeActions(withoutForward(change.rule.actions))}), on new inbox mail within about a minute, and only while Sifter is running. Gmail forwards every match, even mail another filter keeps out of your inbox.`
+      ? `Filter: \`${clean(preview.query, 1300)}\` → forward to ${change.rule.actions.forwardTo}. Sifter does the rest itself (${describeActions(withoutForward(change.rule.actions))}), on new inbox mail within about a minute, and only while Sifter is running. Gmail forwards every match, even mail another filter keeps out of your inbox.${change.rule.actions.notify ? ARCHIVED_MAIL : ""}`
       : change.enforcement === "sifter"
-      ? `Sifter checks this rule itself, with no Gmail filter, since Gmail filters can't ${change.rule.criteria.header ? "match the header" : "send a notification"}: \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}. It acts on new inbox mail within about a minute, and only while Sifter is running.`
+      ? `Sifter checks this rule itself, with no Gmail filter, since Gmail filters can't ${change.rule.criteria.header ? "match the header" : "send a notification"}: \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}. It acts on new inbox mail within about a minute, and only while Sifter is running.${change.rule.actions.notify ? ARCHIVED_MAIL : ""}`
       : `Filter: \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}.`,
     ...(change.rule.actions.notify
       ? [
           change.rule.actions.notifyLink
-            ? `The notification names the sender's domain and the subject. It carries the email's "${clean(change.rule.actions.notifyLink, 80)}" link only when Gmail confirms the sender signed the email and the link goes to the sender's own site; otherwise it links to the email in Gmail. For a verification-code email from a signed sender it shows the code instead, unless code notifications are off. If Pushover doesn't take it, the email stays in your inbox.`
-            : "The notification names the sender's domain and the subject, and links to the email in Gmail; it never carries links from the email itself. For a verification-code email from a signed sender it shows the code instead, unless code notifications are off. If Pushover doesn't take it, the email stays in your inbox.",
+            ? `The notification names the sender's domain and the subject. It carries the email's "${clean(change.rule.actions.notifyLink, 80)}" link only when Gmail confirms the sender signed the email and the link goes to the sender's own site; otherwise it links to the email in Gmail. For a verification-code email from a signed sender it shows the code instead, unless code notifications are off. If Pushover doesn't take it, the email stays where it is.`
+            : "The notification names the sender's domain and the subject, and links to the email in Gmail; it never carries links from the email itself. For a verification-code email from a signed sender it shows the code instead, unless code notifications are off. If Pushover doesn't take it, the email stays where it is.",
+          ...(change.rule.actions.notifyDetails
+            ? [`Sifter reads the ${detailWords(change.rule.actions.notifyDetails)} from the email's text and adds only that to the notification, or "not found" when it isn't sure. Those details pass through Pushover's servers. When the notification says the sender is not verified, they could be forged.`]
+            : []),
         ]
       : []),
     `Rule name (the AI's wording): ${clean(change.rule.name)}`,
@@ -1332,6 +1335,14 @@ export function renderConsolidationPlan(plan: ImportPlan): string {
   return lines.join("\n");
 }
 
+/** What a rule that notifies does with mail another Gmail filter archives (decision 93). */
+const ARCHIVED_MAIL = " It also acts on new mail that another filter keeps out of your inbox, but that can wait until the next new email reaches your inbox.";
+
+/** "amount", "date" or "amount and date". */
+function detailWords(details: NonNullable<Actions["notifyDetails"]>): string {
+  return [...new Set(details)].sort().join(" and ");
+}
+
 function describeActions(actions: Actions): string {
   const parts: string[] = [];
   for (const label of actions.addLabels ?? []) parts.push(`label ${clean(label, 80)}`);
@@ -1340,7 +1351,10 @@ function describeActions(actions: Actions): string {
   if (actions.star) parts.push("star");
   if (actions.neverSpam) parts.push("never spam");
   if (actions.markNotImportant) parts.push("not important");
-  if (actions.notify) parts.push(actions.notifyLink ? `send a Pushover notification with the email's "${clean(actions.notifyLink, 80)}" link` : "send a Pushover notification");
+  if (actions.notify) {
+    const extras = [...(actions.notifyDetails ? [detailWords(actions.notifyDetails)] : []), ...(actions.notifyLink ? [`"${clean(actions.notifyLink, 80)}" link`] : [])];
+    parts.push(extras.length ? `send a Pushover notification with the email's ${extras.join(" and ")}` : "send a Pushover notification");
+  }
   // Never cut short: the whole address is what the owner approves.
   if (actions.forwardTo) parts.push(`forward to ${actions.forwardTo}`);
   if (actions.trash) parts.push(actions.notify ? "then move to Trash" : "move to Trash");

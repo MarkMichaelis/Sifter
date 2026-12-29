@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Actions, Criteria, GmailCategory, GroupMember, LinkedContent } from "@sifter/core";
+import { Actions, Criteria, GmailCategory, GroupMember, LinkedContent, NotifyDetail } from "@sifter/core";
 import { AiOutputError, INTENTS, INTERPRETATION_JSON_SCHEMA, parseInterpretation } from "../src/interpretation.js";
 
 describe("parseInterpretation", () => {
@@ -109,10 +109,17 @@ describe("INTERPRETATION_JSON_SCHEMA", () => {
     });
   });
 
+  it("reads an empty list of notification details as none, but never an empty list of senders", () => {
+    const answer = (criteria: object) => ({ intent: "create", rule: { name: "x", criteria, actions: { notify: true, notifyLink: "", notifyDetails: [] } } });
+    expect(parseInterpretation(answer({ from: ["a@b.example"] }))).toEqual({ intent: "create", rule: { name: "x", criteria: { from: ["a@b.example"] }, actions: { notify: true } } });
+    expect(() => parseInterpretation(answer({ from: [], subjectWords: "hi" }))).toThrow(AiOutputError);
+    expect((INTERPRETATION_JSON_SCHEMA as any).properties.rule.properties.actions.properties.notifyDetails.items.enum).toEqual([...NotifyDetail.options]);
+  });
+
   it("offers the model only the actions core allows", () => {
     const actions = (INTERPRETATION_JSON_SCHEMA as any).properties.rule.properties.actions;
     expect(Object.keys(actions.properties).sort()).toEqual(
-      ["addLabels", "forwardTo", "markNotImportant", "markRead", "neverSpam", "notify", "notifyLink", "skipInbox", "star", "trash"].sort(),
+      ["addLabels", "forwardTo", "markNotImportant", "markRead", "neverSpam", "notify", "notifyDetails", "notifyLink", "skipInbox", "star", "trash"].sort(),
     );
     expect(actions.additionalProperties).toBe(false);
   });
