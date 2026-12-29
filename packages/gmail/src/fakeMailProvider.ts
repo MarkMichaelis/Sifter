@@ -1,7 +1,9 @@
-import { Actions, Criteria, firstHeader, headersFromList, parseAddress, parseListId, toGmailFilterAction, toGmailFilterCriteria, type ExistingFilter } from "@sifter/core";
+import { Actions, COMMAND_LABEL, Criteria, firstHeader, headersFromList, parseAddress, parseListId, toGmailFilterAction, toGmailFilterCriteria, type ExistingFilter } from "@sifter/core";
 import { assertFilterLabels, buildMime, GmailApiError, htmlToText, linksIn } from "./gmailProvider.js";
 import {
   HistoryExpiredError,
+  type ForwardingAddress,
+  type MailboxChanges,
   type MailMessage,
   type MailProvider,
   type OutgoingMessage,
@@ -16,17 +18,26 @@ interface StoredMessage extends MailMessage {
 /**
  * An in-memory mailbox for tests of code that uses a MailProvider. Search
  * understands only simple criteria (from, to, listId, subjectWords,
- * hasWords, without search operators) and throws on anything else rather
+ * hasWords, without search operators, or one quoted phrase) and throws on anything else rather
  * than guess what Gmail would do. User labels get opaque IDs (see labelId).
  */
 export class FakeMailProvider implements MailProvider {
   readonly filters = new Map<string, { criteria: Criteria; actions: Actions }>();
   /** Filters made outside Sifter, in Gmail's own form (forwarding included), as listFilters returns them. */
   readonly existingFilters = new Map<string, ExistingFilter>();
+  /** The mailbox's forwarding addresses, as the owner set them in Gmail. */
+  readonly forwardingAddresses: ForwardingAddress[] = [];
+  /** The addresses the mailbox may send as, besides its own, as the owner set them up in Gmail. */
+  readonly sendAsAddresses: string[] = [];
+  /** Whether the admin authorized Sifter to add forwarding addresses. */
+  mayAddForwarding = false;
+  /** Every address Gmail emailed a confirmation link, in order. */
+  readonly confirmationsSent: string[] = [];
   readonly sent: OutgoingMessage[] = [];
   private readonly messages = new Map<string, StoredMessage>();
   private readonly labelIds = new Map<string, string>();
   private history = 1000n;
+  private readonly inboxRemovals: { threadId: string; at: bigint }[] = [];
   private expiredBefore = 0n;
   private nextId = 1;
 
@@ -76,19 +87,29 @@ export class FakeMailProvider implements MailProvider {
     return id;
   }
 
+  /** Takes every message of a thread out of the inbox, as archiving a conversation in Gmail does, and records it in history. */
+  archiveThread(threadId: string): void {
+    const inInbox = [...this.messages.values()].filter((m) => m.threadId === threadId && m.labelIds.includes("INBOX"));
+    if (!inInbox.length) return;
+    for (const m of inInbox) m.labelIds = m.labelIds.filter((l) => l !== "INBOX");
+    this.history += 10n;
+    this.inboxRemovals.push({ threadId, at: this.history });
+  }
+
   /** Makes history before this ID unavailable, as Gmail does after a while. */
   expireHistoryBefore(historyId: string): void {
     this.expiredBefore = BigInt(historyId);
   }
 
-  async listAddedMessages(startHistoryId: string): Promise<{ messageIds: string[]; historyId: string }> {
+  async listAddedMessages(startHistoryId: string): Promise<MailboxChanges> {
     const start = BigInt(startHistoryId);
     if (start < this.expiredBefore) throw new HistoryExpiredError(startHistoryId);
     const messageIds = [...this.messages.values()]
       .filter((m) => m.addedAt > start)
       .sort((a, b) => (a.addedAt < b.addedAt ? -1 : 1))
       .map((m) => m.id);
-    return { messageIds, historyId: this.historyId };
+    const archivedThreadIds = [...new Set(this.inboxRemovals.filter((r) => r.at > start).map((r) => r.threadId))];
+    return { messageIds, archivedThreadIds, historyId: this.historyId };
   }
 
   async getMessage(id: string, options: { headers?: readonly string[]; body?: boolean } = {}): Promise<MailMessage> {
@@ -119,14 +140,20 @@ export class FakeMailProvider implements MailProvider {
       if (!supported.has(key)) throw new Error(`FakeMailProvider can't evaluate the ${key} criterion.`);
     }
     for (const text of [parsed.subjectWords, parsed.hasWords]) {
-      if (text && /["()\-]|\b(OR|AND)\b|[{}]|:/.test(text)) {
+      if (text && !PHRASE.test(text) && /["()\-]|\b(OR|AND)\b|[{}]|:/.test(text)) {
         throw new Error(`FakeMailProvider can't evaluate search operators in ${JSON.stringify(text)}.`);
       }
     }
+    const sifters = this.labelIds.get(COMMAND_LABEL);
+    const searched = ({ labelIds }: { labelIds: readonly string[] }) => {
+      if (options.includeTrash) return !labelIds.includes("SPAM") && !(labelIds.includes("TRASH") && sifters !== undefined && labelIds.includes(sifters));
+      return options.includeSpamTrash || (!labelIds.includes("TRASH") && !labelIds.includes("SPAM"));
+    };
     const found = [...this.messages.values()]
-      .filter((m) => (options.includeSpamTrash || (!m.labelIds.includes("TRASH") && !m.labelIds.includes("SPAM"))) && matches(m, parsed))
+      .filter((m) => searched(m) && matches(m, parsed))
       .filter((m) => !options.inboxOnly || m.labelIds.includes("INBOX"))
       .filter((m) => options.receivedSince === undefined || m.internalDate >= options.receivedSince)
+      .filter((m) => options.receivedBefore === undefined || m.internalDate < options.receivedBefore)
       // Newest received first, as Gmail lists them.
       .sort((a, b) => b.internalDate - a.internalDate || (a.addedAt > b.addedAt ? -1 : 1))
       .map((m) => m.id);
@@ -172,6 +199,11 @@ export class FakeMailProvider implements MailProvider {
   async createFilter(criteria: Criteria, actions: Actions): Promise<{ id: string; existed: boolean }> {
     const filter = { criteria: Criteria.parse(criteria), actions: Actions.parse(actions) };
     assertFilterLabels(filter.actions);
+    // Like Gmail, a filter forwards only to an accepted forwarding address.
+    const { forwardTo } = filter.actions;
+    if (forwardTo && !this.forwardingAddresses.some((f) => f.accepted && f.address === forwardTo)) {
+      throw new GmailApiError(400, "filters.create", "Unrecognized forwarding address");
+    }
     // Like Gmail, a filter's labels exist once it does.
     for (const name of filter.actions.addLabels ?? []) this.labelId(name);
     // Like Gmail, an identical filter isn't created twice.
@@ -181,6 +213,29 @@ export class FakeMailProvider implements MailProvider {
     const id = `filter-${this.nextId++}`;
     this.filters.set(id, filter);
     return { id, existed: false };
+  }
+
+  async canAddForwardingAddress(): Promise<boolean> {
+    return this.mayAddForwarding;
+  }
+
+  async addForwardingAddress(address: string): Promise<ForwardingAddress> {
+    if (!this.mayAddForwarding) throw new GmailApiError(403, "forwardingAddresses.create", "Insufficient Permission");
+    const existing = this.forwardingAddresses.find((f) => f.address === address);
+    if (existing) return { ...existing };
+    // Like Gmail, the mailbox's own domain needs no confirmation.
+    const added = { address, accepted: address.endsWith(this.account.slice(this.account.lastIndexOf("@")).toLowerCase()) };
+    this.forwardingAddresses.push(added);
+    if (!added.accepted) this.confirmationsSent.push(address);
+    return { ...added };
+  }
+
+  async listForwardingAddresses(): Promise<ForwardingAddress[]> {
+    return this.forwardingAddresses.map((f) => ({ ...f }));
+  }
+
+  async listSendAsAddresses(): Promise<string[]> {
+    return [this.account.toLowerCase(), ...this.sendAsAddresses.map((a) => a.toLowerCase())];
   }
 
   async deleteFilter(id: string): Promise<void> {
@@ -200,7 +255,7 @@ export class FakeMailProvider implements MailProvider {
       const action = toGmailFilterAction(f.actions, (name) => name);
       // The fake's user labels have their name as ID.
       const label = (l: string) => (["INBOX", "UNREAD", "STARRED", "IMPORTANT", "TRASH", "SPAM"].includes(l) ? { id: l } : { id: l, name: l });
-      return { id, criteria: toGmailFilterCriteria(f.criteria), addLabels: (action.addLabelIds ?? []).map(label), removeLabels: (action.removeLabelIds ?? []).map(label) };
+      return { id, criteria: toGmailFilterCriteria(f.criteria), addLabels: (action.addLabelIds ?? []).map(label), removeLabels: (action.removeLabelIds ?? []).map(label), ...(action.forward ? { forward: action.forward } : {}) };
     });
     return [...made, ...this.existingFilters.values()].sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
   }
@@ -240,9 +295,12 @@ export class FakeMailProvider implements MailProvider {
   }
 }
 
+/** One quoted phrase and nothing else. */
+const PHRASE = /^"[^"]+"$/;
+
 function matches(message: StoredMessage, criteria: Criteria): boolean {
   const headers = headersFromList(message.headers);
-  const contains = (value: string | undefined, needle: string) => (value ?? "").toLowerCase().includes(needle.toLowerCase());
+  const contains = (value: string | undefined, needle: string) => (value ?? "").toLowerCase().includes((PHRASE.test(needle) ? needle.slice(1, -1) : needle).toLowerCase());
   if (criteria.from) {
     const from = parseAddress(firstHeader(headers, "From"))?.address ?? "";
     if (!criteria.from.some((f) => contains(from, f))) return false;

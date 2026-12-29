@@ -138,13 +138,17 @@ describe("SheetsRuleStore", () => {
     expect((await store.getRule(ACCOUNT, "cmd-1"))?.name).toBe("=HYPERLINK(\"x\")");
   });
 
-  it("refuses a hand-edited row that the rule schema doesn't allow, such as forwarding", async () => {
+  it("refuses a hand-edited row that the rule schema doesn't allow, such as a malformed forwarding address or a group that forwards", async () => {
     const { sheets, id, store } = await sheetsStore();
     await store.putRule(ACCOUNT, rule);
     const row = sheets.tab(id, "Rules")[1]!;
     const actionsColumn = SHEET_TABS.Rules.indexOf("Actions");
-    row[actionsColumn] = JSON.stringify({ forwardTo: "someone@elsewhere.example" });
+    row[actionsColumn] = JSON.stringify({ forwardTo: "a@elsewhere.example, b@elsewhere.example" });
     await expect(store.getRule(ACCOUNT, "cmd-1")).rejects.toThrow(/Rules row 2/);
+    // A forwarding group would forward every sender added to it later.
+    await store.putGroup(ACCOUNT, { name: "News", actions: { skipInbox: true }, members: [], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] });
+    sheets.tab(id, "Groups")[1]![SHEET_TABS.Groups.indexOf("Actions")] = JSON.stringify({ forwardTo: "someone@elsewhere.example" });
+    await expect(store.getGroup(ACCOUNT, "News")).rejects.toThrow(/Groups row 2/);
   });
 
   it("tolerates hand edits that keep the meaning: a cleared log row, spaces between filter IDs", async () => {
@@ -186,6 +190,25 @@ describe("SheetsRuleStore", () => {
       spreadsheetFor: () => id,
     });
     expect(await racing.listUnmanaged(ACCOUNT)).toEqual([]);
+  });
+
+  it("keeps one Status row per email and kind, as plain text, adding the tab to an older spreadsheet", async () => {
+    const { sheets, id, store } = await sheetsStore();
+    sheets.spreadsheets.get(id)!.delete("Status");
+    const row = { id: "m1 code", received: Date.UTC(2026, 11, 26, 17, 34, 49), from: "a@b.example", what: "Phone notification", rule: "=1+1", status: "Failed.", link: "https://mail.example/#m1" };
+    await store.putStatus(ACCOUNT, row);
+    await store.putStatus(ACCOUNT, { ...row, status: "Not sent." });
+    expect(sheets.tab(id, "Status")[1]![5]).toBe("Not sent.");
+    await store.putStatus(ACCOUNT, { ...row, status: "Pushover took the notification." });
+    // It went out, whatever a retry says.
+    await store.putStatus(ACCOUNT, row);
+    const { link: _link, ...other } = row;
+    await store.putStatus(ACCOUNT, { ...other, id: "m2 code" });
+    expect(sheets.tab(id, "Status")).toEqual([
+      ["ID", "Received (UTC)", "From", "What", "Rule", "Status", "Email"],
+      ["m1 code", "2026-12-26 17:34:49", "a@b.example", "Phone notification", "=1+1", "Pushover took the notification.", "https://mail.example/#m1"],
+      ["m2 code", "2026-12-26 17:34:49", "a@b.example", "Phone notification", "=1+1", "Failed.", ""],
+    ]);
   });
 
   it("refuses a hand-edited Unmanaged row that isn't a filter", async () => {
@@ -232,6 +255,96 @@ describe("SheetsRuleStore retries", () => {
     // The row did land; logging again finds it rather than adding a second.
     await store.logChange(ACCOUNT, entry);
     expect(await store.readLog(ACCOUNT)).toHaveLength(1);
+  });
+
+  it("retries a read or an update that got no answer, but never an append, which may have landed", async () => {
+    const sheets = new FakeSheets();
+    const id = await createRuleSpreadsheet({ account: ACCOUNT, tokens, fetch: sheets.fetch, title: "Sifter rules" });
+    let lost: ((url: string, method: string) => boolean) | undefined;
+    const waits: number[] = [];
+    const flaky: typeof fetch = async (input, init) => {
+      const response = await sheets.fetch(input as string, init);
+      if (lost?.(String(input), init?.method ?? "GET")) {
+        lost = undefined;
+        throw new TypeError("fetch failed");
+      }
+      return response;
+    };
+    const store = new SheetsRuleStore({ tokens, fetch: flaky, sleep: async (ms) => void waits.push(ms), spreadsheetFor: () => id });
+    await store.putRule(ACCOUNT, rule);
+    lost = (_url, method) => method === "GET";
+    expect(await store.getRule(ACCOUNT, "cmd-1")).toEqual(rule);
+    lost = (_url, method) => method === "PUT";
+    await store.putRule(ACCOUNT, { ...rule, name: "Renamed" });
+    expect(await store.listRules(ACCOUNT)).toEqual([{ ...rule, name: "Renamed" }]);
+    expect(waits).toHaveLength(2);
+
+    lost = (url) => url.includes(":append");
+    await expect(store.logChange(ACCOUNT, entry)).rejects.toThrow("fetch failed");
+    expect(await store.readLog(ACCOUNT)).toHaveLength(1);
+  });
+
+  it("gives up after four tries that got no answer", async () => {
+    let calls = 0;
+    const store = new SheetsRuleStore({
+      tokens,
+      fetch: async () => {
+        calls++;
+        throw new TypeError("fetch failed");
+      },
+      sleep: async () => undefined,
+      spreadsheetFor: () => "sheet-1",
+    });
+    await expect(store.getRule(ACCOUNT, "cmd-1")).rejects.toThrow("fetch failed");
+    expect(calls).toBe(4);
+  });
+
+  it("gets a new token once when Sheets rejects the one it has, and reports a second rejection", async () => {
+    const sheets = new FakeSheets();
+    const id = await createRuleSpreadsheet({ account: ACCOUNT, tokens, fetch: sheets.fetch, title: "Sifter rules" });
+    let issued = 1;
+    let expired = (url: string) => url.includes(":append");
+    const invalidated: string[] = [];
+    const renewing: TokenSource = {
+      getToken: async () => `token-${issued}`,
+      invalidate: (account) => {
+        invalidated.push(account);
+        issued++;
+      },
+    };
+    const store = new SheetsRuleStore({
+      tokens: renewing,
+      fetch: async (input, init) =>
+        expired(String(input)) && new Headers(init?.headers).get("authorization") !== "Bearer token-2"
+          ? Response.json({ error: { message: "Invalid Credentials" } }, { status: 401 })
+          : sheets.fetch(input as string, init),
+      sleep: async () => undefined,
+      spreadsheetFor: () => id,
+    });
+    // The token expires between reading the log and adding to it. Even the append is sent again, as nothing was written.
+    await store.logChange(ACCOUNT, entry);
+    expect(await store.readLog(ACCOUNT)).toHaveLength(1);
+    expect(invalidated).toEqual([ACCOUNT]);
+
+    issued = 3;
+    expired = () => true;
+    await expect(store.readLog(ACCOUNT)).rejects.toThrow(/401.*Invalid Credentials/);
+    expect(invalidated).toEqual([ACCOUNT, ACCOUNT]);
+  });
+
+  it("doesn't count the rejected token as one of its four tries", async () => {
+    const answers = [401, 503, 503, 503];
+    const store = new SheetsRuleStore({
+      tokens,
+      fetch: async () => {
+        const status = answers.shift();
+        return status ? new Response("", { status }) : Response.json({ values: [] });
+      },
+      sleep: async () => undefined,
+      spreadsheetFor: () => "sheet-1",
+    });
+    expect(await store.getRule(ACCOUNT, "cmd-1")).toBeUndefined();
+    expect(answers).toEqual([]);
   });
 
   it("waits for Sheets' per-minute quota on a rate limit, honouring Retry-After", async () => {

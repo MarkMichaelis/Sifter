@@ -142,6 +142,24 @@ describe("undo", () => {
     expect(t.mail.filters.size).toBe(0);
   });
 
+  it("leaves a filter a group adopted, handing it over to that group", async () => {
+    const t = setup();
+    const { group, ...alone } = archive("news@one.example");
+    await t.app.planRule(ctx, alone, { changeId: "c1", processInbox: false });
+    await t.app.apply(ctx, "c1", 1);
+    await t.app.planRule(ctx, { ...alone, group }, { changeId: "c2", processInbox: false });
+    await t.app.apply(ctx, "c2", 1);
+    const [filterId] = t.mail.filters.keys();
+    expect(await t.rules.getGroup(ctx.account, group)).toMatchObject({ filterIds: [filterId], adoptedFilterIds: [filterId] });
+
+    await t.app.undo(ctx, "c1");
+    // Still filtering the group's sender, and now the group's own, so it goes when the sender does.
+    expect([...t.mail.filters.keys()]).toEqual([filterId]);
+    expect(await t.rules.getGroup(ctx.account, group)).toMatchObject({ filterIds: [filterId], adoptedFilterIds: [] });
+    await t.app.undo(ctx, "c2");
+    expect(t.mail.filters.size).toBe(0);
+  });
+
   it("refuses a change that was never applied, and can't apply one that was undone", async () => {
     const t = setup();
     await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: false });

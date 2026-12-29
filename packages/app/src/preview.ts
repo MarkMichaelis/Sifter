@@ -50,16 +50,17 @@ export const SIFTER_PREVIEW_SCAN = 200;
 export async function sifterMatches(
   mail: MailProvider,
   criteria: Criteria,
-  options: { max: number; inboxOnly?: boolean; headers?: string[] },
+  options: { max: number; inboxOnly?: boolean; includeTrash?: boolean; headers?: string[] },
 ): Promise<{ messages: MailMessage[]; scanned: number }> {
   const { header, ...rest } = criteria;
-  const { ids } = await mail.search(rest as Criteria, { max: options.max, ...(options.inboxOnly ? { inboxOnly: true } : {}) });
+  const { ids } = await mail.search(rest as Criteria, { max: options.max, ...(options.inboxOnly ? { inboxOnly: true } : {}), ...(options.includeTrash ? { includeTrash: true } : {}) });
   const names = [...(options.headers ?? PREVIEW_HEADERS), "From", "To", "Cc", "Delivered-To", "List-Id", ...(header ? [header.name] : [])];
   const read = await Promise.all(ids.map((id) => getIfExists(mail, id, [...new Set(names)])));
   const messages = read.filter((m): m is MailMessage => m !== undefined && matchesHeaders(criteria, headersFromList(m.headers)));
   return { messages, scanned: ids.length };
 }
 
+/** The mail the criteria match now, deleted mail still in Trash included (#202), so the owner sees what they already deleted. */
 export async function buildPreview(mail: MailProvider, ctx: CallerContext, criteria: Criteria, enforcement: Enforcement = "gmail"): Promise<Preview> {
   const headerNames = criteria.header ? [...PREVIEW_HEADERS, criteria.header.name] : PREVIEW_HEADERS;
   let messages: MailMessage[];
@@ -67,14 +68,14 @@ export async function buildPreview(mail: MailProvider, ctx: CallerContext, crite
   let checkedNewest: number | undefined;
   if (enforcement === "sifter") {
     // Gmail can't count these, so the total is what Sifter found among the newest it checked.
-    const found = await sifterMatches(mail, criteria, { max: SIFTER_PREVIEW_SCAN, headers: headerNames });
+    const found = await sifterMatches(mail, criteria, { max: SIFTER_PREVIEW_SCAN, includeTrash: true, headers: headerNames });
     messages = found.messages.slice(0, PREVIEW_ROWS);
     // The body is read only to show where the rule's words are in it (#158).
     if (criteria.hasWords) messages = (await Promise.all(messages.map(async (m) => (await getIfExists(mail, m.id, headerNames, true)) ?? m)));
     total = found.messages.length;
     if (found.scanned >= SIFTER_PREVIEW_SCAN) checkedNewest = found.scanned;
   } else {
-    const { ids, estimatedTotal } = await mail.search(criteria, { max: PREVIEW_ROWS });
+    const { ids, estimatedTotal } = await mail.search(criteria, { max: PREVIEW_ROWS, includeTrash: true });
     // A message deleted between the search and the read is just left out.
     // The body is read only to show where the rule's words are in it (#158).
     messages = (await Promise.all(ids.map((id) => getIfExists(mail, id, headerNames, !!criteria.hasWords)))).filter((m): m is MailMessage => m !== undefined);
@@ -114,7 +115,7 @@ function row(message: MailMessage, ctx: CallerContext, criteria: Criteria, colum
     sender,
     to: firstHeader(headers, "To") ?? "",
     subject,
-    location: message.labelIds.includes("INBOX") ? "inbox" : "archived",
+    location: message.labelIds.includes("TRASH") ? "trash" : message.labelIds.includes("INBOX") ? "inbox" : "archived",
     unread: message.labelIds.includes("UNREAD"),
     values: {},
   };

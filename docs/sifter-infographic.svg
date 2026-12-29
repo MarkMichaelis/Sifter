@@ -13,7 +13,7 @@
 -->
 <svg xmlns="http://www.w3.org/2000/svg" width="1320" height="1020" viewBox="0 0 1320 1020" role="img" aria-labelledby="title desc">
   <title id="title">Sifter at a glance</title>
-  <desc id="desc">Sifter manages Gmail filters from plain-English emails sent to your own +sift address: preview, confirm, refine and undo by replying. It finds the real sender, keeps grouped rules under Gmail's limits, tidies old filters after approval, keeps command mail out of the inbox, logs every change, serves several Workspace accounts and pushes codes and alerts to your phone. Safety: only your own commands, mail is never obeyed, tested code builds every filter, and no forwarding or permanent deletion. The filter commands are built and tested; the MCP server and per-person sign-in are still to do; digests, a reader, linked content, Outlook and a browser extension come later.</desc>
+  <desc id="desc">Sifter manages Gmail filters from plain-English emails sent to your own +sift address: preview, confirm, refine and undo by replying. It finds the real sender, keeps grouped rules under Gmail's limits, tidies old filters after approval, keeps command mail out of the inbox, logs every change, serves several Workspace accounts and pushes codes and alerts to your phone. Safety: only your own commands, mail is never obeyed, tested code builds every filter, forwarding only to addresses you name and allow in Gmail, and no permanent deletion. The filter commands are built and tested; the MCP server and per-person sign-in are still to do; digests, a reader, linked content, Outlook and a browser extension come later.</desc>
 
   <style>
     text { font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif; }
@@ -329,9 +329,9 @@
     </g>
     <g transform="translate(979,0)">
       <use href="#i-undo" transform="translate(0,19)" color="#7DD3C0"/>
-      <text class="sch" x="32" y="37">No forwarding, ever</text>
-      <text class="scb" x="0" y="62">No permanent deletion either:</text>
-      <text class="scb" x="0" y="82">Trash keeps mail for 30 days.</text>
+      <text class="sch" x="32" y="37">Forwards only if you ask</text>
+      <text class="scb" x="0" y="62">To addresses you allow. Never</text>
+      <text class="scb" x="0" y="82">deletes for good, only to Trash.</text>
     </g>
   </g>
 

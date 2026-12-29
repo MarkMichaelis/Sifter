@@ -4,6 +4,8 @@ import {
   headersFromList,
   identifySender,
   readPlanApproval,
+  mentionsThisSender,
+  namesThisSender,
   suggestMatch,
   toGmailSearchQuery,
   withoutSignOff,
@@ -17,18 +19,23 @@ import {
   ChangeConflictError,
   ChangeNotAppliedError,
   ChangeNotPendingError,
+  FORWARDING_WAIT_MS,
+  ForwardingWaitError,
   memberCriteria,
   normalMember,
   PlanError,
   type App,
   type CallerContext,
   type Change,
+  type ForwardingFilter,
   type ImportPlan,
   type StoredGroup,
   type StoredRule,
 } from "@sifter/app";
 import { cleanUpAfterApply, ERROR_LABEL } from "./cleanup.js";
+import { isPermanent } from "./permanent.js";
 import type { ReplyKind } from "./pushover.js";
+import { log } from "./server.js";
 import {
   MAX_ANSWER_WALK,
   readCommand,
@@ -38,9 +45,12 @@ import {
   SIFTER_IMPORT_HEADER,
   SIFTER_KIND_HEADER,
   SIFTER_PREVIEW_HEADER,
-  sentByOwner,
+  fromMailbox,
+  wordsForAddress,
+  type AnswerTarget,
   type Command,
   type OwnerConfig,
+  type UnlistedSender,
 } from "./commandIntake.js";
 
 export interface EmailAdapterDeps {
@@ -54,13 +64,16 @@ export interface EmailAdapterDeps {
 
 export type CommandOutcome =
   | { kind: "already-answered" }
-  | { kind: "previewed" | "applied" | "undone" | "listed" | "rephrase" | "refused" | "asked" | "not-available" | "not-pending" | "too-late" | "failed"; sentId: string };
+  | { kind: "previewed" | "applied" | "undone" | "listed" | "rephrase" | "refused" | "asked" | "not-available" | "not-pending" | "waiting" | "too-late" | "failed"; sentId: string };
 
 /** A reply to Sifter's preview that just says yes. */
 const YES = /^(yes|yep|yeah|ok|okay|sure|apply( it)?|confirm(ed)?|go ahead|do it)( please)?[.!]*$/i;
 
 /** A reply to one of Sifter's messages about a change that just says undo. */
 const UNDO = /^(please )?undo( it| that| this)?( please)?[.!]*$/i;
+
+/** Words that say where in an email to look: with one, the rule's subject words are the owner's own choice, not the AI's guess (#204). */
+const NAMES_SUBJECT = /\b(?:subject|title|heading|headline)s?\b/i;
 
 /** Undo is only by reply, so the change undone is the one the reply names, never one the AI picked. */
 const UNDO_HOW = 'To undo a rule, reply "undo" to Sifter\'s confirmation of it. Nothing was changed.';
@@ -105,11 +118,13 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
       })()
     : command;
 
+  // The whole request, which may say "this sender" (#208).
+  const senderWords = [command.text, ...earlier.map((e) => e.command.text)];
   let interpretation;
   try {
     interpretation = await deps.ai.interpret({
       command: command.text,
-      ...(aboutEmail ? { repliedTo: summarise(about, ctx) } : {}),
+      ...(aboutEmail ? { repliedTo: summarise(about, ctx, senderWords) } : {}),
       // The latest few only, so the prompt stays bounded; the first command still gives the email and options above.
       ...(earlier.length ? { earlier: shown(earlier) } : {}),
     });
@@ -123,8 +138,8 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
   if (interpretation.intent === "undo") return reply(deps, command, "not-available", UNDO_HOW);
   if (interpretation.intent === "list") return list(deps, ctx, planned, interpretation.group, interpretation.target);
   if (interpretation.intent === "delete") return planDelete(deps, ctx, planned, interpretation.target);
-  if (interpretation.intent === "add_to_group") return planJoin(deps, ctx, planned, interpretation.group, interpretation.member);
-  if (interpretation.intent === "remove_from_group") return planLeave(deps, ctx, planned, interpretation.group, interpretation.member);
+  if (interpretation.intent === "add_to_group") return planJoin(deps, ctx, planned, interpretation.group, interpretation.member, senderWords);
+  if (interpretation.intent === "remove_from_group") return planLeave(deps, ctx, planned, interpretation.group, interpretation.member, senderWords);
   if (interpretation.intent !== "create" && interpretation.intent !== "revise") {
     return reply(deps, command, "not-available", notAvailable(interpretation.intent));
   }
@@ -135,13 +150,32 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
       changeId: command.messageId,
       ...(aboutEmail ? { messageId: aboutEmail.messageId } : {}),
       processInbox: !planned.options.newMailOnly,
+      ownWords: await forwardingWords(deps.mail, interpretation.rule.actions, [command, ...earlier.map((e) => e.command)]),
+      commandWords: senderWords,
+      senderWords,
+      subjectIsGuess: ![command.text, ...earlier.flatMap((e) => [e.command.text, e.question ?? ""])].some((words) => NAMES_SUBJECT.test(words)),
     });
   } catch (error) {
-    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300));
+    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS));
     return failedToPlan(deps, command, error);
   }
-  if (planned.options.applyWithoutPreview) return applyAndConfirm(deps, ctx, command, change);
-  return preview(deps, command, change);
+  if (planned.options.applyWithoutPreview && change.rule.actions.forwardTo) {
+    // Forwarded mail can't be called back, so a confirm never skips this preview (decision 81).
+    return preview(deps, command, change, "A rule that forwards mail always waits for your yes, so nothing was applied yet.");
+  }
+  return confirmOrPreview(deps, ctx, planned.options.applyWithoutPreview, command, change);
+}
+
+/** Applies a new rule at once on a standalone confirm, unless it isn't what the owner can have expected (#204, #205); otherwise previews it. */
+function confirmOrPreview(deps: EmailAdapterDeps, ctx: CallerContext, confirmed: boolean, command: Command, change: Change): Promise<CommandOutcome> {
+  if (!confirmed) return preview(deps, command, change);
+  if (change.missesRepliedTo || change.movedFromSubject !== undefined) {
+    return preview(deps, command, change, "The rule didn't match the email you replied to as Sifter first read it, so nothing was applied yet.");
+  }
+  if (change.droppedTo || change.unusedWords) {
+    return preview(deps, command, change, "Sifter may have misread your command, so nothing was applied yet.");
+  }
+  return applyAndConfirm(deps, ctx, command, change);
 }
 
 /**
@@ -169,7 +203,7 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
     if (asked?.intent === "list") return list(deps, ctx, command, asked.group, asked.target);
   }
   if (!change || change.status === "undoing" || change.status === "undone") {
-    return reply(deps, command, "not-pending", "That preview is no longer pending (it expired after 7 days, or was undone). Send the command again for a new preview.");
+    return reply(deps, command, "not-pending", "That preview is no longer pending (it expired, or was stopped or undone). Send the command again for a new preview.");
   }
   if (YES.test(withoutSignOff(command.text))) {
     // Applying or applied already: finish or report it, never apply it twice.
@@ -215,9 +249,9 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
     return reply(deps, command, "not-available", notAvailable(interpretation.intent), change.id);
   }
   try {
-    return preview(deps, command, await deps.app.revise(ctx, change.id, interpretation.rule));
+    return preview(deps, command, await deps.app.revise(ctx, change.id, interpretation.rule, { ownWords: await forwardingWords(deps.mail, interpretation.rule.actions, [command, ...earlier.map((e) => e.command)]), senderWords: [command.text, ...earlier.map((e) => e.command.text)] }));
   } catch (error) {
-    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300), change.id);
+    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS), change.id);
     if (error instanceof ChangeConflictError || error instanceof ChangeNotPendingError) {
       // An apply (or another revise) took the change meanwhile: answer from where it is now.
       const current = await deps.app.getChange(ctx, change.id);
@@ -237,17 +271,24 @@ function preview(deps: EmailAdapterDeps, command: Command, change: Change, note?
   return reply(deps, command, "previewed", text, change.id, change.version, { html: renderPreviewHtml(change, note) });
 }
 
-async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, change: Change): Promise<CommandOutcome> {
+/** `finishing` finishes a change that waited for its forwarding address, without a new yes; while it still has to wait, that is thrown. */
+async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, change: Change, options: { finishing?: boolean } = {}): Promise<CommandOutcome> {
   let applied: Change;
   try {
-    applied = await deps.app.apply(ctx, change.id, change.version);
+    applied = await deps.app.apply(ctx, change.id, change.version, options);
   } catch (error) {
+    if (error instanceof ForwardingWaitError && !options.finishing) {
+      // With the preview's version, so "yes" in answer to it checks again.
+      return reply(deps, command, "waiting", renderWaiting(error), change.id, change.version);
+    }
     // Errors meant for the person are answered, so a retry doesn't fail the same way forever; a change left
     // applying must be finished by a retry (decision 26), so a refusal is not answered while it is.
     if (error instanceof PlanError) {
       if ((await deps.app.getChange(ctx, change.id))?.status === "applying") throw error;
-      return reply(deps, command, "refused", clean(error.message, 300), change.id);
+      return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS), change.id);
     }
+    // Finishing answers no one: whoever changed it meanwhile was answered for that.
+    if (options.finishing && movedOn(error)) throw error;
     if (error instanceof ChangeNotPendingError || error instanceof ChangeConflictError) {
       return reply(deps, command, "not-pending", "That change can't be applied any more (it expired or changed). Send the command again for a new preview.", change.id);
     }
@@ -260,7 +301,7 @@ async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comma
     }
     throw error;
   }
-  const summary = renderApplied(applied);
+  const summary = renderApplied(applied, applied.kind === "delete" ? await forwardingLeft(deps, ctx, applied) : undefined);
   // Applied without a preview: the confirmation goes straight to Trash (spec step 6, decision 5).
   const outcome = await reply(deps, command, "applied", summary, change.id, undefined, { silent: isSilent(command) });
   // Step 8: the change's commands and Sifter's earlier replies go to Trash.
@@ -268,8 +309,85 @@ async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comma
   return outcome;
 }
 
+/**
+ * The daily check on the changes that wait for a forwarding address to confirm
+ * (spec: Forwarding; decision 82): applies each whose address has, answering
+ * the command that asked for it, and says so when the time ran out or the
+ * address is gone from Gmail. One still waiting is left without a word.
+ */
+export async function finishWaiting(deps: EmailAdapterDeps, ctx: CallerContext): Promise<void> {
+  const failures: unknown[] = [];
+  for (const entry of await deps.app.listWaiting(ctx)) {
+    try {
+      await finishOne(deps, ctx, entry);
+      await deps.app.doneWaiting(ctx, entry.id);
+    } catch (error) {
+      // Still waiting, or changed meanwhile: looked at again tomorrow. One failing doesn't hold up the others.
+      if (!(error instanceof ForwardingWaitError || movedOn(error))) failures.push(error);
+    }
+  }
+  if (failures.length) throw failures[0];
+}
+
+/** The change was revised, stopped or taken by someone else since it was read. */
+function movedOn(error: unknown): boolean {
+  return error instanceof ChangeConflictError || error instanceof ChangeNotPendingError;
+}
+
+async function finishOne(deps: EmailAdapterDeps, ctx: CallerContext, { id, change, expired }: { id: string; change?: Change; expired: boolean }): Promise<void> {
+  if (!change || change.status === "undoing" || change.status === "undone") return;
+  // Revised since the yes: the new version waits for a yes of its own.
+  if (change.status === "pending" && change.waitingSince === undefined) return;
+  if (change.status === "applied" && (await wasConfirmed(deps, change))) return;
+  // An email's change has its command's message ID.
+  const read = await readCommand(deps.mail, deps.owner, id);
+  if (read.kind !== "command") {
+    log("WARNING", "A rule waiting for a forwarding address was dropped: its command is gone, or no longer from an address of the owner's.", { account: ctx.account, changeId: id, reason: read.reason });
+    return;
+  }
+  // Said now rather than in answer to a "confirm", so never silent.
+  const command: Command = { ...read.command, options: { ...read.command.options, applyWithoutPreview: false } };
+  if (expired) {
+    const days = FORWARDING_WAIT_MS / (24 * 60 * 60 * 1000);
+    await reply(deps, command, "not-pending", `The ${days} days Sifter waits for ${change.rule.actions.forwardTo} to confirm are over, so "${clean(change.rule.name)}" was not applied and nothing is forwarded. Send the command again to start over.`, id);
+    return;
+  }
+  await applyAndConfirm(deps, ctx, command, change, { finishing: true });
+}
+
+/** Whether Sifter already sent the confirmation of this applied change. */
+async function wasConfirmed(deps: EmailAdapterDeps, change: Change): Promise<boolean> {
+  const command = await deps.mail.getMessage(change.id, { headers: [] }).catch((error: unknown) => {
+    if (error instanceof GmailApiError && error.status === 404) return undefined;
+    throw error;
+  });
+  if (!command) return true;
+  const thread = await deps.mail.getThread(command.threadId, ["From", SIFTER_CHANGE_HEADER, SIFTER_KIND_HEADER]);
+  return thread.some((m) => {
+    const headers = headersFromList(m.headers);
+    return fromMailbox(m, deps.owner) && firstHeader(headers, SIFTER_CHANGE_HEADER)?.trim() === change.id && firstHeader(headers, SIFTER_KIND_HEADER)?.trim() === "applied";
+  });
+}
+
+/** The reply to a yes while the forwarding address still has to confirm. */
+function renderWaiting({ address, emailed }: ForwardingWaitError): string {
+  const days = FORWARDING_WAIT_MS / (24 * 60 * 60 * 1000);
+  return [
+    emailed
+      ? `Sifter added ${address} to your Gmail forwarding addresses, and Gmail emailed it a link to confirm.`
+      : `${address} hasn't confirmed yet. Gmail emailed it a link when it was added; to send the link again, go to Gmail's Settings, Forwarding and POP/IMAP.`,
+    "Until it confirms, the rule is off and nothing is forwarded.",
+    `Sifter checks once a day, for ${days} days from your first yes, turns the rule on once it has confirmed, and emails you then. Reply "yes" to check now, or "undo" to stop waiting.`,
+  ].join("\n");
+}
+
 async function undoAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, changeId: string, change: Change | undefined): Promise<CommandOutcome> {
   const never = "There's nothing to undo: that change was never applied. Nothing was changed.";
+  if (change?.status === "pending" && change.waitingSince !== undefined) {
+    await deps.app.stopWaiting(ctx, changeId);
+    const to = change.rule.actions.forwardTo;
+    return reply(deps, command, "undone", `Sifter stopped waiting for ${to}, so "${clean(change.rule.name)}" won't be applied. ${to} stays in your Gmail forwarding addresses, which forwards nothing by itself; remove it in Gmail's Settings, Forwarding and POP/IMAP.`, changeId);
+  }
   if (!change || change.status === "pending") return reply(deps, command, "not-pending", never);
   if (change.status === "undone") return reply(deps, command, "undone", `"${clean(change.rule.name)}" was already undone. Nothing was changed.`, change.id);
   let undone: Change;
@@ -277,7 +395,7 @@ async function undoAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comman
     undone = await deps.app.undo(ctx, changeId);
   } catch (error) {
     if (error instanceof ChangeNotAppliedError) return reply(deps, command, "not-pending", never);
-    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300), changeId);
+    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS), changeId);
     if (isPermanent(error)) {
       // Left undoing; another "undo" finishes it once the cause is fixed (spec: When something goes wrong).
       await deps.mail.applyActions([command.messageId], { addLabels: [ERROR_LABEL] });
@@ -286,13 +404,42 @@ async function undoAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comman
     }
     throw error;
   }
-  return reply(deps, command, "undone", renderUndone(undone), undone.id);
+  return reply(deps, command, "undone", renderUndone(undone, undone.kind === "rule" ? await forwardingLeft(deps, ctx, undone) : undefined), undone.id);
+}
+
+/**
+ * Answers a command the owner sent from an address neither the settings nor
+ * Gmail lists as theirs, once: it isn't obeyed, and silence would look like
+ * a failure (decision 92).
+ */
+export async function refuseUnlistedSender(deps: EmailAdapterDeps, { from, listRead, answerTo }: UnlistedSender): Promise<CommandOutcome> {
+  const answered = await alreadyAnswered(deps.mail, deps.owner, answerTo);
+  if (answered) {
+    await placeAnswer(deps.mail, answered);
+    return { kind: "already-answered" };
+  }
+  return reply(
+    deps,
+    answerTo,
+    "refused",
+    [
+      `Sifter didn't use this command, because you sent it from ${clean(from)}. Nothing was changed.`,
+      listRead
+        ? `Sifter takes commands from ${deps.mail.account} and from each address Gmail lists as confirmed under Settings, Accounts, "Send mail as". Send the command again from one of those.`
+        : `Gmail didn't let Sifter read which other addresses are yours, so send the command again from ${deps.mail.account}.`,
+    ].join("\n"),
+  );
+}
+
+/** Puts a reply already sent in the inbox, if that step didn't happen. */
+async function placeAnswer(mail: MailProvider, answer: MailMessage): Promise<void> {
+  if (!answer.labelIds.includes("INBOX") && !answer.labelIds.includes("TRASH")) await mail.showInInbox([answer.id]);
 }
 
 /** Step 6: the command's thread already holds Sifter's reply to it. Only one you sent counts, since anyone can add the header. */
-async function alreadyAnswered(mail: MailProvider, owner: OwnerConfig, command: Command): Promise<MailMessage | undefined> {
+async function alreadyAnswered(mail: MailProvider, owner: OwnerConfig, command: AnswerTarget): Promise<MailMessage | undefined> {
   const thread = await mail.getThread(command.threadId, ["From", SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_KIND_HEADER]);
-  return thread.find((m) => sentByOwner(m, owner) && firstHeader(headersFromList(m.headers), SIFTER_COMMAND_HEADER)?.trim() === command.messageId);
+  return thread.find((m) => fromMailbox(m, owner) && firstHeader(headersFromList(m.headers), SIFTER_COMMAND_HEADER)?.trim() === command.messageId);
 }
 
 /**
@@ -303,10 +450,8 @@ async function finishAnswered(deps: EmailAdapterDeps, command: Command, answer: 
   const headers = headersFromList(answer.headers);
   const kind = firstHeader(headers, SIFTER_KIND_HEADER)?.trim();
   const silent = kind === "applied" && isSilent(command);
-  if (!answer.labelIds.includes("INBOX") && !answer.labelIds.includes("TRASH")) {
-    if (silent) await deps.mail.trash([answer.id]);
-    else await deps.mail.showInInbox([answer.id]);
-  }
+  if (!silent) await placeAnswer(deps.mail, answer);
+  else if (!answer.labelIds.includes("INBOX") && !answer.labelIds.includes("TRASH")) await deps.mail.trash([answer.id]);
   const changeId = firstHeader(headers, SIFTER_CHANGE_HEADER)?.trim();
   if (kind === "applied" && changeId) await cleanUpAfterApply(deps.mail, deps.owner, command.threadId, changeId, command.messageId);
 }
@@ -314,22 +459,6 @@ async function finishAnswered(deps: EmailAdapterDeps, command: Command, answer: 
 /** Applied without a preview: the confirmation goes straight to Trash (decision 5). */
 function isSilent(command: Command): boolean {
   return command.options.applyWithoutPreview && !command.repliedTo?.isSifterReply;
-}
-
-/**
- * A Gmail or Sheets failure that will fail the same way again, so it is answered rather than retried. Anything else,
- * even with a status, is retried. A 403 is a lasting refusal (a Sheet not shared, a missing scope) unless Gmail says
- * it is a rate limit; Sheets rate limits are 429.
- */
-function isPermanent(error: unknown): boolean {
-  const lasting = [400, 403, 404, 413, 422];
-  if (error instanceof GmailApiError) return lasting.includes(error.status) && !error.rateLimited;
-  // Checked by name, since the service doesn't depend on the Sheets package.
-  if (error instanceof Error && error.name === "SheetsApiError") {
-    const status = (error as { status?: unknown }).status;
-    return typeof status === "number" && lasting.includes(status);
-  }
-  return false;
 }
 
 /** Answers a lasting failure while planning, as applying does; anything else is thrown for a retry. */
@@ -342,14 +471,15 @@ async function failedToPlan(deps: EmailAdapterDeps, command: Command, error: unk
 
 /**
  * Sends Sifter's reply in the command's thread; always the last thing done
- * for a command. It goes to the command address, because Gmail addresses a
+ * for a command. It goes to the command address, never to the address the
+ * command came from (which may be a group), because Gmail addresses a
  * reply to your own message to that message's To, so answering it reaches
  * Sifter. The command-address filter archives it as read, so it is put back
  * in the inbox unread, except a silent confirmation, which goes to Trash.
  */
 async function reply(
   deps: EmailAdapterDeps,
-  command: Command,
+  command: AnswerTarget,
   kind: Exclude<CommandOutcome["kind"], "already-answered">,
   text: string,
   changeId?: string,
@@ -432,7 +562,7 @@ export function clean(text: string, max = 120): string {
 }
 
 /** The replied-to message's headers, summarised for the AI as untrusted data. */
-function summarise(command: Command, ctx: CallerContext): RepliedToSummary {
+function summarise(command: Command, ctx: CallerContext, senderWords: readonly string[]): RepliedToSummary {
   const headers = headersFromList(command.repliedTo?.headers ?? []);
   const summary: RepliedToSummary = {};
   for (const [key, name] of [["from", "From"], ["sender", "Sender"], ["replyTo", "Reply-To"], ["to", "To"], ["subject", "Subject"]] as const) {
@@ -443,17 +573,91 @@ function summarise(command: Command, ctx: CallerContext): RepliedToSummary {
   const identity = identifySender(headers, { addresses: ctx.ownerAddresses });
   if (identity.listId) summary.listId = identity.listId;
   try {
-    summary.suggestedMatch = toGmailSearchQuery(suggestMatch(identity).criteria);
+    // Speaking of this sender and of more, the words alone decide: a suggestion would pull the AI to one of them (#208).
+    const unclear = !identity.appearsFromOwner && mentionsThisSender(senderWords) && !namesThisSender(senderWords, identity);
+    if (!unclear) summary.suggestedMatch = toGmailSearchQuery(suggestMatch(identity, { thisSender: namesThisSender(senderWords, identity) }).criteria);
   } catch {
     // No identifiable sender: the AI chooses from the headers alone.
   }
   return summary;
 }
 
+/**
+ * The words a forwarding address may come from: only what is certainly the owner's in each command (wordsForAddress).
+ * Read only for a rule that forwards, since it reads the messages replied to.
+ */
+async function forwardingWords(mail: MailProvider, actions: Actions, commands: readonly Command[]): Promise<string[]> {
+  const address = actions.forwardTo;
+  if (!address) return [];
+  return Promise.all(commands.map((c) => wordsForAddress(mail, c, address)));
+}
+
+/** Room for a refusal that names a forwarding address (at most 254 characters) and still says what to do. */
+const REFUSAL_CHARS = 600;
+
 const REPHRASE = "Sorry, I couldn't turn that into a rule. Could you rephrase it? For example: \"Label these Receipts and skip the inbox.\"";
 
 function notAvailable(intent: string): string {
   return `Sifter can't ${intent.replace(/_/g, " ")} by email yet. Nothing was changed.`;
+}
+
+/** How many of the listed messages are deleted, when any are (#202). */
+function deletedLine(change: Change): string[] {
+  const deleted = change.preview.rows.filter((r) => r.location === "trash").length;
+  if (!deleted) return [];
+  return [`${deleted} of the messages listed below ${deleted === 1 ? "is" : "are"} deleted (in Trash). Sifter leaves ${deleted === 1 ? "it" : "them"} there.`];
+}
+
+/** Up to three values, then how many more there are. */
+function someOf(values: readonly string[]): string {
+  const shown = values.slice(0, 3).map((v) => clean(v, 60));
+  return values.length > 3 ? `${shown.join(", ")} and ${values.length - 3} more` : shown.join(" or ");
+}
+
+/** What is wrong with the replied-to email for one condition, in words. */
+function missedCondition(criteria: Criteria, key: keyof Criteria): string {
+  const { from, to, cc, deliveredTo, listId, subjectWords, hasWords, doesNotHave, header } = criteria;
+  if (key === "from" && from) return `it isn't from ${someOf(from)}`;
+  if (key === "to" && to) return `it isn't addressed to ${someOf(to)}`;
+  if (key === "cc" && cc) return `it isn't copied to ${someOf(cc)}`;
+  if (key === "deliveredTo" && deliveredTo) return `it wasn't delivered to ${someOf(deliveredTo)}`;
+  if (key === "listId" && listId) return `it isn't from the mailing list ${someOf(listId)}`;
+  if (key === "subjectWords" && subjectWords) return `its subject doesn't have ${quoted(subjectWords)}`;
+  if (key === "hasWords" && hasWords) return `it doesn't have the words ${quoted(hasWords)}`;
+  if (key === "doesNotHave" && doesNotHave) return `it has the words to leave out, ${quoted(doesNotHave)}`;
+  if (key === "header" && header) return `its ${clean(header.name, 60)} header isn't ${clean(header.value, 80)}`;
+  if (key === "category") return `it isn't in the category ${criteria.category}`;
+  if (key === "largerThanBytes" || key === "smallerThanBytes") return "its size is outside the rule's limit";
+  return "it doesn't have the attachment or linked file the rule asks for";
+}
+
+/** A rule's words in quotes, unless they have quotes of their own. */
+const quoted = (words: string) => (words.includes('"') ? clean(words, 80) : `"${clean(words, 80)}"`);
+
+/** What Sifter found when it checked the rule against the email the owner replied to (#204); nothing when it matches as first read. */
+function repliedToLines(change: Change): string[] {
+  if (change.movedFromSubject !== undefined) {
+    return [`The email you replied to doesn't have ${quoted(change.movedFromSubject)} in its subject, so this rule looks for those words in the whole email instead.`];
+  }
+  if (!change.missesRepliedTo) return [];
+  const why = change.missesRepliedTo.map((key) => missedCondition(change.rule.criteria, key)).join("; ");
+  return [`Warning: this rule doesn't match the email you replied to${why ? `: ${why}` : ""}. To fix it, reply with what to change.`];
+}
+
+/** Where the rule may not be what the owner's command said (#205), and, when nothing else says why, that it matches no email. */
+function commandLines(change: Change): string[] {
+  const { droppedTo, unusedWords } = change;
+  const lines: string[] = [];
+  if (unusedWords) {
+    const them = unusedWords.length > 1 ? "them" : "it";
+    lines.push(`Warning: your command has ${unusedWords.slice(0, 5).map((w) => `"${clean(w, 80)}"`).join(" and ")} in quotes, but this rule doesn't use ${them}. To add ${them}, reply with where ${them === "it" ? "it" : "they"} should be.`);
+  }
+  if (droppedTo) lines.push(`Sifter left out a condition that the mail is addressed to ${someOf(droppedTo)}, the rule's own sender, since your command doesn't ask for it.`);
+  if (!change.preview.total && !change.missesRepliedTo) {
+    const newest = change.preview.checkedNewest ? ` among the newest ${change.preview.checkedNewest} it checked` : "";
+    lines.push(`Warning: Sifter found no email that matches this rule${newest}. That's fine if you expect such mail later; otherwise, reply with what to change.`);
+  }
+  return lines;
 }
 
 /** The preview's explanation, one paragraph per line, without the link or the table. */
@@ -464,28 +668,42 @@ function previewIntro(change: Change): string[] {
   return change.kind === "remove_member" ? [
     `This takes ${clean(change.member!.value, 200)} out of the group "${clean(change.rule.group!, 80)}" (${describeActions(change.rule.actions)}), and out of the rules that named it; a rule that named only it is deleted.`,
     `It matches ${count} now${samples}. Messages already sorted stay where they are.`,
+    ...deletedLine(change),
     "",
     'Reply "yes" to take it out.',
   ] : change.kind === "delete" ? [
     `This deletes the rule "${clean(change.rule.name)}": \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}${change.rule.group ? ` (in the group "${clean(change.rule.group, 80)}")` : ""}.`,
     `It matches ${count} now${samples}. Messages it already sorted stay where they are.`,
+    ...deletedLine(change),
     "",
     'Reply "yes" to delete it.',
   ] : [
+    ...repliedToLines(change),
+    ...commandLines(change),
     preview.checkedNewest ? `This matches at least ${count} among the newest ${preview.checkedNewest} Sifter checked${samples}.` : `This matches ${count}${samples}.`,
-    change.enforcement === "sifter"
+    ...deletedLine(change),
+    change.enforcement === "sifter" && change.rule.actions.forwardTo
+      ? `Filter: \`${clean(preview.query, 1300)}\` → forward to ${change.rule.actions.forwardTo}. Sifter does the rest itself (${describeActions(withoutForward(change.rule.actions))}), on new inbox mail within about a minute, and only while Sifter is running. Gmail forwards every match, even mail another filter keeps out of your inbox.`
+      : change.enforcement === "sifter"
       ? `Sifter checks this rule itself, with no Gmail filter, since Gmail filters can't ${change.rule.criteria.header ? "match the header" : "send a notification"}: \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}. It acts on new inbox mail within about a minute, and only while Sifter is running.`
       : `Filter: \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}.`,
     ...(change.rule.actions.notify
       ? [
           change.rule.actions.notifyLink
-            ? `The notification names the sender's domain and the subject. It carries the email's "${clean(change.rule.actions.notifyLink, 80)}" link only when Gmail confirms the sender signed the email and the link goes to the sender's own site; otherwise it links to the email in Gmail. If Pushover doesn't take it, the email stays in your inbox.`
-            : "The notification names the sender's domain and the subject, and links to the email in Gmail; it never carries links from the email itself. If Pushover doesn't take it, the email stays in your inbox.",
+            ? `The notification names the sender's domain and the subject. It carries the email's "${clean(change.rule.actions.notifyLink, 80)}" link only when Gmail confirms the sender signed the email and the link goes to the sender's own site; otherwise it links to the email in Gmail. For a verification-code email from a signed sender it shows the code instead, unless code notifications are off. If Pushover doesn't take it, the email stays in your inbox.`
+            : "The notification names the sender's domain and the subject, and links to the email in Gmail; it never carries links from the email itself. For a verification-code email from a signed sender it shows the code instead, unless code notifications are off. If Pushover doesn't take it, the email stays in your inbox.",
         ]
       : []),
     `Rule name (the AI's wording): ${clean(change.rule.name)}`,
     ...(change.rule.group ? [`It joins the group "${clean(change.rule.group, 80)}".`] : []),
-    change.processInbox
+    ...(change.rule.actions.forwardTo
+      ? [...forwardingStep(change), `From then on Gmail sends every new email that matches, attachments included, to ${change.rule.actions.forwardTo}, until you undo or delete this rule. Mail already forwarded can't be called back.`]
+      : []),
+    change.processInbox && change.rule.actions.forwardTo
+      ? change.rule.actions.notify
+        ? "Mail already in your inbox is not forwarded and sends no notification; the rule's other actions, if any, do apply to it."
+        : "Mail already in your inbox is not forwarded; the rule's other actions, if any, do apply to it."
+      : change.processInbox
       ? change.rule.actions.notify
         ? "It also applies to matching mail already in your inbox, without notifications for that mail."
         : "It also applies to matching mail already in your inbox."
@@ -493,6 +711,15 @@ function previewIntro(change: Change): string[] {
     "",
     "Reply \"yes\" to apply, or reply with what to change.",
   ];
+}
+
+/** What must still happen before Gmail forwards to the rule's address (decision 82). */
+function forwardingStep(change: Change): string[] {
+  const to = change.rule.actions.forwardTo;
+  const off = "The rule stays off, and nothing is forwarded, until it does; then Sifter turns it on within a day.";
+  if (change.forwarding === "missing" && change.waitingSince === undefined) return [`${to} isn't one of your Gmail forwarding addresses yet. When you say yes, Sifter adds it and Gmail emails it a link to confirm. ${off} Gmail may accept an address at your own domain at once.`];
+  if (change.forwarding) return [`${to} hasn't confirmed yet that it accepts mail you forward. Gmail emailed it a link when it was added. ${off}`];
+  return [];
 }
 
 /** The matching messages as a table: a caption, the column names and one row of cleaned cells per message. */
@@ -508,7 +735,7 @@ function previewTable(change: Change): { caption: string; columns: string[]; row
       row.to,
       row.subject,
       row.listId ?? "",
-      `${row.location}, ${row.unread ? "unread" : "read"}`,
+      `${row.location === "trash" ? "deleted (in Trash)" : row.location}, ${row.unread ? "unread" : "read"}`,
       ...preview.columns.map((c) => row.values[c] ?? ""),
       ...(withSnippet ? [row.snippet ?? ""] : []),
     ].map((c) => clean(c)),
@@ -535,16 +762,12 @@ export function renderPreview(change: Change): string {
 
 /** What a search looks for, in words, for a link's text: "from acme.example with "invoice" in the subject". */
 function describeSearch(criteria: Criteria): string | undefined {
-  const list = (values: readonly string[]) => {
-    const shown = values.slice(0, 3).map((v) => clean(v, 60));
-    return values.length > 3 ? `${shown.join(", ")} and ${values.length - 3} more` : shown.join(" or ");
-  };
   const parts = [
-    criteria.from && `from ${list(criteria.from)}`,
-    criteria.listId && `from the list ${list(criteria.listId)}`,
-    criteria.to && `to ${list(criteria.to)}`,
-    criteria.cc && `copied to ${list(criteria.cc)}`,
-    criteria.deliveredTo && `delivered to ${list(criteria.deliveredTo)}`,
+    criteria.from && `from ${someOf(criteria.from)}`,
+    criteria.listId && `from the list ${someOf(criteria.listId)}`,
+    criteria.to && `to ${someOf(criteria.to)}`,
+    criteria.cc && `copied to ${someOf(criteria.cc)}`,
+    criteria.deliveredTo && `delivered to ${someOf(criteria.deliveredTo)}`,
     criteria.subjectWords && `with "${clean(criteria.subjectWords, 80)}" in the subject`,
     criteria.hasWords && `containing "${clean(criteria.hasWords, 80)}"`,
   ].filter((part): part is string => !!part);
@@ -658,7 +881,7 @@ async function planDelete(deps: EmailAdapterDeps, ctx: CallerContext, command: C
   try {
     change = await deps.app.planDelete(ctx, matches[0]!.id, { changeId: command.messageId });
   } catch (error) {
-    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300));
+    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS));
     return failedToPlan(deps, command, error);
   }
   // Confirm skips the preview only when your own words name this rule, as whole words, and no other rule (decision 34).
@@ -669,7 +892,7 @@ async function planDelete(deps: EmailAdapterDeps, ctx: CallerContext, command: C
 }
 
 /** Adding a sender to an existing group: a rule that joins it, with the group's actions (spec: group changes). */
-async function planJoin(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, groupName: string, member: GroupMember): Promise<CommandOutcome> {
+async function planJoin(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, groupName: string, member: GroupMember, senderWords: readonly string[]): Promise<CommandOutcome> {
   let group: StoredGroup | undefined;
   try {
     group = await deps.app.getGroup(ctx, groupName);
@@ -687,17 +910,22 @@ async function planJoin(deps: EmailAdapterDeps, ctx: CallerContext, command: Com
       // The replied-to message is the sender evidence a whole domain needs.
       ...(command.repliedTo && !command.repliedTo.isSifterReply ? { messageId: command.repliedTo.messageId } : {}),
       processInbox: !command.options.newMailOnly,
+      senderWords,
     }),
   );
 }
 
 /** Taking a sender out of a group. */
-async function planLeave(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, groupName: string, member: GroupMember): Promise<CommandOutcome> {
+async function planLeave(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, groupName: string, member: GroupMember, senderWords: readonly string[]): Promise<CommandOutcome> {
   let change: Change;
   try {
-    change = await deps.app.planRemoveMember(ctx, groupName, member, { changeId: command.messageId });
+    change = await deps.app.planRemoveMember(ctx, groupName, member, {
+      changeId: command.messageId,
+      ...(command.repliedTo && !command.repliedTo.isSifterReply ? { messageId: command.repliedTo.messageId } : {}),
+      senderWords,
+    });
   } catch (error) {
-    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300));
+    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS));
     return failedToPlan(deps, command, error);
   }
   if (!command.options.applyWithoutPreview) return preview(deps, command, change);
@@ -723,11 +951,10 @@ async function planAndAnswer(deps: EmailAdapterDeps, ctx: CallerContext, command
   try {
     change = await plan();
   } catch (error) {
-    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, 300));
+    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS));
     return failedToPlan(deps, command, error);
   }
-  if (command.options.applyWithoutPreview) return applyAndConfirm(deps, ctx, command, change);
-  return preview(deps, command, change);
+  return confirmOrPreview(deps, ctx, command.options.applyWithoutPreview, command, change);
 }
 
 /** Lower case, one kind of dash and apostrophe, single spaces, and a line wrapped after a hyphen joined up. */
@@ -914,11 +1141,56 @@ function describeRule(rule: StoredRule): string {
   const query = clean(toGmailSearchQuery(rule.criteria), 300);
   const group = rule.group ? `the group "${clean(rule.group, 80)}"` : "";
   const does = rule.group && rule.filterIds.length === 0 ? `in ${group}` : `${describeActions(rule.actions)}${group ? ` (in ${group})` : ""}`;
-  return `"${clean(rule.name)}": \`${query}\` → ${does}${rule.enforcement === "sifter" ? " (checked by Sifter)" : ""}`;
+  return `"${clean(rule.name)}": \`${query}\` → ${does}${rule.enforcement === "sifter" ? (rule.actions.forwardTo && rule.filterIds.length ? " (Gmail forwards, Sifter does the rest)" : " (checked by Sifter)") : ""}`;
 }
 
-/** The reply to an undo. */
-export function renderUndone(change: Change): string {
+const withoutForward = ({ forwardTo: _forward, ...rest }: Actions): Actions => rest;
+
+/** At most this many filters are named in a reply. */
+const MAX_FORWARDING_NAMED = 5;
+
+/**
+ * What still forwards to the address of a rule just undone or deleted
+ * (decision 86): Sifter never deletes a filter it didn't make, and other rules
+ * may forward there too. With no list, the check failed, so nothing is claimed.
+ */
+function stillForwarding(change: Change, left: readonly ForwardingFilter[] | undefined): string {
+  const to = change.rule.actions.forwardTo;
+  if (!to) return "";
+  if (!left) return ` Sifter couldn't check whether another Gmail filter still forwards to ${to}; to see, look in Gmail's Settings, Filters and Blocked Addresses.`;
+  if (!left.length) return ` No Gmail filter forwards to ${to} any more.`;
+  const named = left.slice(0, MAX_FORWARDING_NAMED).map((f) => (f.rule !== undefined ? `your rule "${clean(f.rule)}"` : `a filter not made by a Sifter rule, \`${clean(gmailCriteriaText(f.criteria), 300)}\``));
+  const more = left.length > named.length ? `; and ${left.length - named.length} more` : "";
+  const own = left.some((f) => f.rule === undefined) ? " Delete a filter that isn't a Sifter rule in Gmail's Settings, Filters and Blocked Addresses, if you don't want it." : "";
+  return ` Still forwarding to ${to}: ${named.join("; ")}${more}.${own}`;
+}
+
+/** What a filter matches, as Gmail holds it, written like a Gmail search. */
+function gmailCriteriaText(c: ForwardingFilter["criteria"]): string {
+  const parts = [
+    c.from && `from:(${c.from})`,
+    c.to && `to:(${c.to})`,
+    c.subject && `subject:(${c.subject})`,
+    c.query,
+    c.negatedQuery && `-{${c.negatedQuery}}`,
+    c.hasAttachment && "has:attachment",
+    c.size && `${c.sizeComparison === "smaller" ? "smaller" : "larger"}:${c.size}`,
+  ].filter(Boolean);
+  return parts.join(" ") || "all mail";
+}
+
+/** The filters that still forward, or undefined when Gmail or the rules Sheet can't say: the change is done, so that never fails its reply. */
+async function forwardingLeft(deps: EmailAdapterDeps, ctx: CallerContext, change: Change): Promise<ForwardingFilter[] | undefined> {
+  try {
+    return await deps.app.filtersStillForwarding(ctx, change);
+  } catch (error) {
+    log("WARNING", "Couldn't check which filters still forward.", { account: ctx.account, changeId: change.id, error: error instanceof Error ? error.name : "error" });
+    return undefined;
+  }
+}
+
+/** The reply to an undo; `left` holds the filters that still forward where the rule did, when that is known. */
+export function renderUndone(change: Change, left?: readonly ForwardingFilter[]): string {
   const result = change.result;
   if (change.kind === "remove_member") {
     return `Put ${clean(change.member!.value, 200)} back in "${clean(change.rule.group!, 80)}", and the rules that named it back as they were.`;
@@ -932,11 +1204,11 @@ export function renderUndone(change: Change): string {
     return `${name}: its senders are out of the group ${clean(result.group, 80)}, except any another rule still names, and the group's filters were rebuilt.\n${sorted}`;
   }
   const made = (result?.filterIds ?? []).filter((id) => !result?.adoptedFilterIds.includes(id)).length;
-  return `${name}: the rule and the ${made} Gmail filter${made === 1 ? "" : "s"} Sifter made for it are removed. Filters that existed before Sifter, or that another rule also uses, stay.\n${sorted}`;
+  return `${name}: the rule and the ${made} Gmail filter${made === 1 ? "" : "s"} Sifter made for it are removed. Filters that existed before Sifter, or that another rule also uses, stay.${stillForwarding(change, left)}\n${sorted}`;
 }
 
-/** The confirmation email. */
-export function renderApplied(change: Change): string {
+/** The confirmation email; `left` as for renderUndone, for a delete. */
+export function renderApplied(change: Change, left?: readonly ForwardingFilter[]): string {
   const result = change.result;
   const filters = result?.filterIds.length ?? 0;
   if (change.kind === "remove_member") {
@@ -949,17 +1221,20 @@ export function renderApplied(change: Change): string {
   if (change.kind === "delete") {
     const what = result?.group
       ? `its senders are out of the group "${clean(result.group, 80)}", except any another rule still names.`
-      : `${filters} Gmail filter${filters === 1 ? "" : "s"} removed. Filters that existed before Sifter, or that another rule also uses, stay.`;
+      : `${filters} Gmail filter${filters === 1 ? "" : "s"} removed. Filters that existed before Sifter, or that another rule also uses, stay.${stillForwarding(change, left)}`;
     return [`Deleted "${clean(change.rule.name)}": ${what}`, "Messages it already sorted stay where they are.", 'Reply "undo" to bring it back.'].join("\n");
   }
   const lines = [
     `Applied "${clean(change.rule.name)}": \`${clean(change.preview.query, 1300)}\` → ${describeActions(change.rule.actions)}.`,
     change.enforcement === "sifter"
-      ? "Sifter checks it itself; no Gmail filter."
+      ? change.rule.actions.forwardTo
+        ? "A Gmail filter forwards; Sifter does the rest itself."
+        : "Sifter checks it itself; no Gmail filter."
       : result?.group
         ? `It is in the group ${clean(result.group, 80)}, now ${filters} Gmail filter${filters === 1 ? "" : "s"}.`
         : `${filters} Gmail filter${filters === 1 ? "" : "s"}.`,
   ];
+  if (change.rule.actions.forwardTo) lines.push(`Gmail now sends each new matching email to ${change.rule.actions.forwardTo}.`);
   if (change.processInbox) lines.push(`${result?.processed ?? 0} message${result?.processed === 1 ? "" : "s"} in your inbox updated.`);
   lines.push(...linkLines(change.account, change.rule.criteria, "the mail it matches"));
   lines.push('Reply "undo" to reverse it.');
@@ -987,7 +1262,7 @@ async function answerImportPlan(deps: EmailAdapterDeps, ctx: CallerContext, comm
     const plan = await deps.app.applyImport(ctx, planId, "numbers" in approval ? approval.numbers : undefined);
     return answer("applied", renderImportApplied(plan));
   } catch (error) {
-    if (error instanceof PlanError) return answer("refused", clean(error.message, 300));
+    if (error instanceof PlanError) return answer("refused", clean(error.message, REFUSAL_CHARS));
     if (isPermanent(error)) return answer("failed", "Sifter couldn't finish this because Gmail or the rule spreadsheet refused a request. What was done so far is kept; reply again to finish it.");
     throw error;
   }
@@ -1066,6 +1341,8 @@ function describeActions(actions: Actions): string {
   if (actions.neverSpam) parts.push("never spam");
   if (actions.markNotImportant) parts.push("not important");
   if (actions.notify) parts.push(actions.notifyLink ? `send a Pushover notification with the email's "${clean(actions.notifyLink, 80)}" link` : "send a Pushover notification");
+  // Never cut short: the whole address is what the owner approves.
+  if (actions.forwardTo) parts.push(`forward to ${actions.forwardTo}`);
   if (actions.trash) parts.push(actions.notify ? "then move to Trash" : "move to Trash");
   return parts.join(", ");
 }

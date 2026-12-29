@@ -40,7 +40,8 @@ export interface PreviewRow {
   to: string;
   subject: string;
   listId?: string;
-  location: "inbox" | "archived";
+  /** "trash" is a deleted message, still in Trash (#202). */
+  location: "inbox" | "archived" | "trash";
   unread: boolean;
   /** A few words around the matched words, which are wrapped in **. */
   snippet?: string;
@@ -51,7 +52,7 @@ export interface PreviewRow {
 }
 
 export interface Preview {
-  /** Gmail's estimate of how many messages match now. */
+  /** Gmail's estimate of how many messages match now, those in Trash included. */
   total: number;
   /** Up to three subjects of matching messages. */
   samples: string[];
@@ -88,9 +89,23 @@ export interface Change {
   /** The message whose headers were the sender evidence, kept for revisions. */
   evidenceMessageId?: string;
   preview: Preview;
+  /** When the rule doesn't match the email it was made from: the conditions that email misses, or none that can be named (#204). */
+  missesRepliedTo?: Array<keyof Criteria>;
+  /** The subject words Sifter looks for in the whole email instead, because the replied-to email's subject doesn't have them (#204). */
+  movedFromSubject?: string;
+  /** Recipients Sifter left out of the rule because they only repeated its sender (#205). */
+  droppedTo?: string[];
+  /** The owner asked for more than this sender, such as its domain, so a later mention of "this sender" doesn't narrow the rule (#208). */
+  beyondSender?: true;
+  /** Words the owner's command has in quotes that the rule uses nowhere (#205). */
+  unusedWords?: string[];
   channel: CallerContext["channel"];
   createdAt: number;
   expiresAt: number;
+  /** For a rule that forwards to an address Gmail hasn't accepted, when it was planned: not on the mailbox's list, or not confirmed yet. */
+  forwarding?: "missing" | "unconfirmed";
+  /** When the owner said yes to a rule whose forwarding address still has to confirm; the change stays pending until it has. */
+  waitingSince?: number;
   /** What applying did, once the change is applied. */
   result?: ApplyResult;
   /** Kept while the change is being applied, and after a rollback that couldn't delete everything. */
@@ -128,6 +143,18 @@ export class PlanError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "PlanError";
+  }
+}
+
+/** The owner's yes was taken, but the forwarding address still has to confirm; the change stays pending and waits (decision 82). */
+export class ForwardingWaitError extends Error {
+  constructor(
+    readonly address: string,
+    /** Gmail emailed the address its link just now, rather than earlier. */
+    readonly emailed: boolean,
+  ) {
+    super(`${address} hasn't confirmed yet that it accepts forwarded mail.`);
+    this.name = "ForwardingWaitError";
   }
 }
 

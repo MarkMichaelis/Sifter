@@ -5,16 +5,27 @@ import type { Actions, Criteria, ExistingFilter } from "@sifter/core";
  * provider acts on one mailbox. Criteria and actions are `core`'s
  * provider-neutral types and labels are named, never provider IDs; each
  * implementation compiles them itself, so a rule can't reach a mail service
- * without passing through `core`'s schema (which has no forwarding and no
- * permanent deletion).
+ * without passing through `core`'s schema (which has no permanent deletion,
+ * and forwarding only to one plain address).
  */
 export interface SearchOptions {
   max?: number;
   inboxOnly?: boolean;
   /** Only mail received at or after this time (milliseconds since the epoch). */
   receivedSince?: number;
+  /** Only mail received before this time (milliseconds since the epoch), to the second. */
+  receivedBefore?: number;
   /** Search Spam and Trash too, which Gmail leaves out by default. */
   includeSpamTrash?: boolean;
+  /** Search Trash too, but not Spam or Sifter's own commands and replies in Trash (#202). */
+  includeTrash?: boolean;
+}
+
+/** What changed in a mailbox since a history ID (see MailProvider.listAddedMessages). */
+export interface MailboxChanges {
+  messageIds: string[];
+  archivedThreadIds: string[];
+  historyId: string;
 }
 
 export interface MailProvider {
@@ -23,11 +34,13 @@ export interface MailProvider {
 
   /**
    * IDs of messages added after `startHistoryId`, oldest first, across all
-   * pages, and the mailbox's history ID as of the first page (never newer
-   * than the records listed). Throws HistoryExpiredError when the mailbox no
-   * longer has history that far back.
+   * pages; the threads that had a message taken out of the inbox in that
+   * time (archived or trashed), once each, in history order; and the
+   * mailbox's history ID as of the first page (never newer than the records
+   * listed). Throws HistoryExpiredError when the mailbox no longer has
+   * history that far back.
    */
-  listAddedMessages(startHistoryId: string): Promise<{ messageIds: string[]; historyId: string }>;
+  listAddedMessages(startHistoryId: string): Promise<MailboxChanges>;
 
   /** Reads one message: its headers (all, or only those named), labels and, when asked, its plain-text body. */
   getMessage(id: string, options?: { headers?: readonly string[]; body?: boolean }): Promise<MailMessage>;
@@ -42,7 +55,10 @@ export interface MailProvider {
    */
   search(criteria: Criteria, options?: SearchOptions): Promise<{ ids: string[]; estimatedTotal: number }>;
 
-  /** Applies a rule's actions to existing messages (labels by name, created when missing). */
+  /**
+   * Applies a rule's actions to existing messages (labels by name, created
+   * when missing). Never forwards them: only a filter forwards, new mail only.
+   */
   applyActions(ids: readonly string[], actions: Actions): Promise<void>;
 
   /** Moves messages to Trash; never deletes permanently. A message already gone counts as trashed. */
@@ -61,8 +77,28 @@ export interface MailProvider {
    */
   createFilter(criteria: Criteria, actions: Actions): Promise<{ id: string; existed: boolean }>;
 
-  /** Every filter in the mailbox, as Gmail holds it, forwarding included (for backup and import only). */
+  /** Every filter in the mailbox, as Gmail holds it, forwarding included (for backup, import, and saying what still forwards). */
   listFilters(): Promise<ExistingFilter[]>;
+
+  /**
+   * The mailbox's forwarding addresses, in lower case, and whether each is
+   * accepted, so a filter may forward to it.
+   */
+  listForwardingAddresses(): Promise<ForwardingAddress[]>;
+
+  /** The addresses the mailbox may send as, in lower case: its own, and each one the service has accepted. */
+  listSendAsAddresses(): Promise<string[]>;
+
+  /** Whether Sifter may add forwarding addresses in this mailbox: the admin authorized the extra scope (decision 82). */
+  canAddForwardingAddress(): Promise<boolean>;
+
+  /**
+   * Adds a forwarding address to the mailbox. Gmail emails it a link to
+   * confirm, unless it accepts it at once (the owner's own domain); until it
+   * is accepted, no filter can forward to it. One already listed is returned
+   * as it is, and not emailed again.
+   */
+  addForwardingAddress(address: string): Promise<ForwardingAddress>;
 
   /** Deletes a filter; deleting one that no longer exists succeeds. */
   deleteFilter(id: string): Promise<void>;
@@ -76,6 +112,11 @@ export interface MailProvider {
 
   /** Starts or renews push notifications for messages with any of the named labels, which must exist. */
   watch(labelNames: readonly string[], topicName: string): Promise<{ historyId: string; expiration: number }>;
+}
+
+export interface ForwardingAddress {
+  address: string;
+  accepted: boolean;
 }
 
 export interface MessageHeader {

@@ -45,20 +45,98 @@ export function isAutomatedAddress(address: string): boolean {
   return AUTOMATED_LOCAL_PART.test(address.slice(0, address.lastIndexOf("@")));
 }
 
+/** "This sender", also "this exact sender" and the like. */
+const THIS_SENDER = /\b(?:this|that|same)\s+(?:[\p{L}-]+\s+)?sender\b/iu;
+/** Words that ask for more than one address; a bare "Company" or "Others" may be a label or a group. */
+const MORE_THAN_THIS_SENDER =
+  /\bdomain\b|\b(?:this|that|the|their|whole|entire|same|sender['\u2019]s)\s+(?:(?:whole|entire)\s+)?(?:company|organi[sz]ation)\b|\b(?:any|every)(?:one|body)\s+(?:else|at|from|in|there)\b|\b(?:any|every)thing\s+else\b|\b(?:any|all|every|other)\s+(?:e-?mail\s+)?address(?:es)?\b|\b(?:and|plus)\s+(?:all\s+)?(?:the\s+)?others\b|\bother\s+senders?\b|\b(?:whole|entire)\s+(?:mailing\s+)?list\b/i;
+/** Words that leave this sender out. */
+const NOT_THIS_SENDER = /\b(?:not|except|excluding|besides|other\s+than)\s+(?:just\s+|only\s+|for\s+)?(?:(?:e-?)?mails?\s+)?(?:from\s+)?(?:this|that|the\s+same)\s+(?:[\p{L}-]+\s+)?sender\b/iu;
+/**
+ * A wider match the owner says no to ("not the whole domain", "don't use the
+ * domain", "not everyone at shop.example"), up to the end of the clause. The
+ * "no" must be about the wide words themselves: "never send this sender's
+ * domain to spam" does ask for the domain.
+ */
+const REFUSED =
+  /\b(?:not|never|no|without|instead\s+of|rather\s+than|(?:do|does|did)n['\u2019]?t)\s+(?:(?:want|touch|rest|use|using|match|matching|include|including|cover|covering|for|from|just|all|of|the|its|their|this|that|any|whole|entire|full)\s+)*(?:domain\b|company\b|organi[sz]ation\b|(?:any|every)(?:one|body)\b|others?\b|(?:e-?mail\s+)?address(?:es)?\b|@?[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+)(?:(?!\bbut\b)[^,;!?.]|\.(?=\S))*/giu;
+/** "Only this sender", "this sender instead", "this exact sender"; "only" about anything else doesn't count. */
+const ONLY_THIS_SENDER =
+  /\b(?:only|just|exactly)\s+(?:(?:e-?)?mails?\s+)?(?:from\s+|for\s+|to\s+)?(?:this|that|the\s+same)\s+(?:[\p{L}-]+\s+)?sender\b|\bsender\s+(?:only|alone|instead)\b(?!\s+(?:if|when))|\bexact\s+sender\b/iu;
+
+/** The owner's words, without those in quotes, which are something to match or a name. */
+function unquoted(texts: readonly string[]): string {
+  return texts.map((t) => t.replace(/["\u201c\u201d][^"\u201c\u201d]*["\u201c\u201d]/g, " ")).join(".\n");
+}
+
+/** Whether the owner's words speak of the sender's domain, by that word or its name, or of others there (#208). */
+export function asksBeyondSender(texts: readonly string[], identity: SenderIdentity): boolean {
+  const said = unquoted(texts).replace(REFUSED, " ").toLowerCase();
+  if (MORE_THAN_THIS_SENDER.test(said)) return true;
+  // The domain or a parent as a word of its own; in "this sender at shop.example" it only names the sender.
+  const words = said.replace(/\bsender\s+(?:(?:at|from)\s+|\(\s*)[\p{L}\p{N}.@+_-]+/gu, " ").split(/[\s,;:!?()<>]+/);
+  const labels = identity.domain?.toLowerCase().split(".") ?? [];
+  const domains = new Set(labels.slice(0, -1).map((_, i) => labels.slice(i).join(".")));
+  return words.some((w) => domains.has(w.replace(/^\*?@/, "").replace(/(?:['\u2019]s?|\.+)$/, "")));
+}
+
+/** Whether the words say "this sender" at all, before the sender is known. */
+export function mentionsThisSender(texts: readonly string[]): boolean {
+  const said = unquoted(texts);
+  return THIS_SENDER.test(said) && !NOT_THIS_SENDER.test(said);
+}
+
+/**
+ * Whether the owner's words say "this sender", which means the exact address
+ * (#208), and ask for nothing beyond it.
+ */
+export function namesThisSender(texts: readonly string[], identity: SenderIdentity): boolean {
+  return mentionsThisSender(texts) && !asksBeyondSender(texts, identity);
+}
+
+/** Whether a later request for "this sender" replaces a domain asked for before ("no, only this sender"). */
+export function insistsOnThisSender(texts: readonly string[]): boolean {
+  return mentionsThisSender(texts) && ONLY_THIS_SENDER.test(unquoted(texts));
+}
+
+/**
+ * The criteria with the sender's exact address in place of its domain, or of
+ * its List-ID when that is all that names the sender (#208). Mail that came
+ * through one of your own addresses keeps its match: its original sender
+ * alone could be forged.
+ */
+export function exactSender(criteria: Criteria, identity: SenderIdentity): Criteria {
+  const { address, domain, listId, appearsFromOwner } = identity;
+  if (!address || !domain || appearsFromOwner) return criteria;
+  const { from, listId: lists, ...rest } = criteria;
+  if (from) {
+    const covers = (entry: string) => {
+      const value = entry.toLowerCase().replace(/^@/, "");
+      return value === address.toLowerCase() || signatureCovers(domain.toLowerCase(), [value]);
+    };
+    if (!from.some(covers)) return criteria;
+    return { ...criteria, from: [...new Set(from.map((entry) => (covers(entry) ? address : entry)))] };
+  }
+  if (listId && lists?.length === 1 && lists[0]!.toLowerCase() === listId.toLowerCase()) return { from: [address], ...rest };
+  return criteria;
+}
+
 /**
  * Chooses default criteria for "filter messages like this one", following the
  * plan's order: List-ID, then the sender's domain for automated senders, then
  * the exact sender address. A domain is only widened to when the message was
  * DKIM-signed by that organization and the domain isn't a shared mailbox or
  * newsletter-platform domain. Anything the user states explicitly is applied by
- * the caller on top of this suggestion and always wins.
+ * the caller on top of this suggestion and always wins; `thisSender` says the
+ * owner's words were "this sender", which is the exact address (#208).
  *
  * Never returns a plain "from: owner" filter: for mail that only appears to
  * come from the owner it adds the newsletter's name, or falls back to a rule
  * Sifter enforces itself using the real sender.
  */
-export function suggestMatch(identity: SenderIdentity): MatchSuggestion {
-  if (identity.listId) {
+export function suggestMatch(identity: SenderIdentity, options: { thisSender?: boolean } = {}): MatchSuggestion {
+  const exact = options.thisSender === true && identity.address !== undefined && !identity.appearsFromOwner;
+  if (identity.listId && !exact) {
     return {
       criteria: { listId: [identity.listId] },
       enforcement: "gmail",
@@ -90,11 +168,12 @@ export function suggestMatch(identity: SenderIdentity): MatchSuggestion {
   }
 
   if (
+    !exact &&
     identity.address &&
     identity.domain &&
     isAutomatedAddress(identity.address) &&
     !isSharedDomain(identity.domain) &&
-    signedBySameOrganization(identity.domain, identity.signingDomains)
+    signatureCovers(identity.domain, identity.signingDomains)
   ) {
     return {
       criteria: { from: [`@${identity.domain}`] },
@@ -116,9 +195,9 @@ export function suggestMatch(identity: SenderIdentity): MatchSuggestion {
   throw new Error("The sender could not be identified from the message headers.");
 }
 
-/** True when one of the DKIM-passing domains is the sender's domain or a parent or child of it. */
-function signedBySameOrganization(domain: string, signingDomains: readonly string[]): boolean {
-  return signingDomains.some((d) => d === domain || domain.endsWith(`.${d}`) || d.endsWith(`.${domain}`));
+/** True when one of the DKIM-passing domains is the domain itself or a parent of it; a subdomain's signature never covers its parent, and a domain without a dot covers nothing. */
+export function signatureCovers(domain: string, signingDomains: readonly string[]): boolean {
+  return signingDomains.some((d) => d.includes(".") && (domain === d || domain.endsWith(`.${d}`)));
 }
 
 /** The header each identity source corresponds to. */

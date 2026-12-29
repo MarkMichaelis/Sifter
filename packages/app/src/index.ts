@@ -4,6 +4,7 @@ export * from "./ruleStore.js";
 export * from "./importPlanStore.js";
 export * from "./validate.js";
 export * from "./preview.js";
+export { FORWARDING_WAIT_MS, holdsAddress, type ForwardingFilter } from "./forwarding.js";
 export * from "./app.js";
 export { memberCriteria, normalMember } from "./members.js";
 export * from "./notify.js";

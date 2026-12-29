@@ -1,14 +1,17 @@
-import { type Actions, type AnalysisFinding, analyzeRules, buildConsolidationPlan, criteriaLength, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, verifiedSenderDomain, type GroupMember, type SenderIdentity } from "@sifter/core";
-import { notificationFor, type RuleNotifier } from "./notify.js";
+import { asksBeyondSender, exactSender, insistsOnThisSender, mentionsThisSender, namesThisSender, type Actions, type AnalysisFinding, analyzeRules, buildConsolidationPlan, criteriaLength, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, plainSubjectWords, SIFTER_CRITERIA, type Criteria, verifiedSenderDomain, type Enforcement, type GroupMember, type SenderIdentity } from "@sifter/core";
+import { emailOf, notificationFor, notificationStatus, type RuleCodes, type RuleNotifier } from "./notify.js";
 import type { MailProvider } from "@sifter/gmail";
-import { applyChange, checkGroupFits, filtersFor, groupMembers, mergeMembers, sameMember } from "./apply.js";
+import { applyChange, checkGroupFits, groupMembers, mergeMembers, ruleFilters, sameMember } from "./apply.js";
 import { memberCriteria, normalMember } from "./members.js";
 import { undoChange } from "./undo.js";
 import type { ChangeStore } from "./changeStore.js";
-import type { RuleStore, StoredGroup, StoredRule } from "./ruleStore.js";
+import type { RuleStore, StatusLog, StoredGroup, StoredRule } from "./ruleStore.js";
 import type { ImportPlan, ImportPlanStore } from "./importPlanStore.js";
 import { buildPreview, getIfExists } from "./preview.js";
-import { ChangeNotPendingError, PlanError, type CallerContext, type Change, type RuleInput } from "./types.js";
+import { ChangeNotPendingError, PlanError, RuleInput, type CallerContext, type Change } from "./types.js";
+import { checkForwarding, filtersStillForwarding, type ForwardingFilter } from "./forwarding.js";
+import { echoedRecipients, unusedQuotes } from "./commandCheck.js";
+import { asBodyWords, missedConditions } from "./repliedTo.js";
 import { validateRuleInput } from "./validate.js";
 import { applyImportPlan } from "./importApply.js";
 import { undoImportPlan } from "./importUndo.js";
@@ -49,6 +52,10 @@ export interface AppDependencies {
   importPlans?: ImportPlanStore;
   /** Sends a rule's Pushover notification (decision 68); without one, a rule that notifies is refused. */
   notifier?: RuleNotifier;
+  /** Finds verification codes for those notifications; without it, they show the subject. */
+  codes?: RuleCodes;
+  /** Records what happened to each email a rule notifies about or forwards; without it, nothing is recorded. */
+  status?: StatusLog;
   now?: () => number;
 }
 
@@ -64,6 +71,62 @@ export interface PlanOptions {
   messageId?: string;
   /** Also apply the actions to matching mail already in the mailbox. */
   processInbox: boolean;
+  /** The owner's own words asking for the rule: a rule may forward only to an address written in them (decision 81). */
+  ownWords?: readonly string[];
+  /**
+   * The owner didn't say the subject words are in the subject, so when the
+   * replied-to email has them only elsewhere, the rule looks there (#204).
+   */
+  subjectIsGuess?: boolean;
+  /** The owner's own words for the whole request, which the rule is checked against (#205); without them it isn't. */
+  commandWords?: readonly string[];
+  /** The owner's own words that may say "this sender", which is the evidence message's exact address (#208). */
+  senderWords?: readonly string[];
+}
+
+/** The rule with the sender's exact address, when the owner's words say "this sender" (#208). Anything invalid is left for validation to refuse. */
+function forThisSender(input: unknown, words: readonly string[] | undefined, evidence: SenderIdentity | undefined): unknown {
+  if (!words || !evidence?.address || !namesThisSender(words, evidence)) return input;
+  const parsed = RuleInput.safeParse(input);
+  if (!parsed.success) return input;
+  const { name, criteria } = parsed.data;
+  const exact = exactSender(criteria, evidence);
+  if (exact === criteria) return input;
+  // A rule that joins a group is named for its sender.
+  const namedForSender = [...(criteria.from ?? []), ...(criteria.listId ?? [])].includes(name);
+  return { ...parsed.data, criteria: exact, ...(namedForSender ? { name: evidence.address } : {}) };
+}
+
+/** Each way a group may hold a sender, narrowest first. */
+function membersFor({ address, listId, domain }: SenderIdentity): GroupMember[] {
+  return [
+    ...(address ? [{ kind: "address" as const, value: address }] : []),
+    ...(listId ? [{ kind: "listId" as const, value: listId }] : []),
+    ...(domain ? [{ kind: "domain" as const, value: `@${domain}` }] : []),
+  ];
+}
+
+const isSender = (member: GroupMember, evidence: SenderIdentity) => membersFor(evidence).some((m) => sameMember(m, member));
+
+/** Whether a message's headers alone decide if it meets the criteria. */
+const checkableByHeaders = (criteria: Criteria) => Object.entries(criteria).every(([k, v]) => v === undefined || (SIFTER_CRITERIA.has(k as keyof Criteria) && (k !== "subjectWords" || plainSubjectWords(v as string))));
+
+/** Whose matching the preview shows: Gmail's for a rule that forwards, since its filter decides what is sent on. */
+const previewedBy = (rule: RuleInput, enforcement: Enforcement): Enforcement => (rule.actions.forwardTo ? "gmail" : enforcement);
+
+/**
+ * The rule without the recipients the AI made up from its sender (#205). Only
+ * for a command that isn't a reply: a reply's rule is checked against the
+ * replied-to email itself. Anything else is left for validation to refuse.
+ */
+function withoutEchoedRecipients(ctx: CallerContext, input: unknown, options: PlanOptions): { input: unknown; droppedTo?: string[] } {
+  const parsed = RuleInput.safeParse(input);
+  if (!parsed.success || !options.commandWords || options.messageId) return { input };
+  const droppedTo = echoedRecipients(parsed.data, options.commandWords, ctx.ownerAddresses);
+  if (!droppedTo.length) return { input };
+  const { to, ...rest } = parsed.data.criteria;
+  const kept = to?.filter((t) => !droppedTo.includes(t));
+  return { input: { ...parsed.data, criteria: { ...rest, ...(kept?.length ? { to: kept } : {}) } }, droppedTo };
 }
 
 /** The application API: every use case, shared by the email and MCP adapters. */
@@ -77,8 +140,10 @@ export function createApp(deps: AppDependencies) {
     return identifySender(headersFromList(message.headers), { addresses: ctx.ownerAddresses });
   }
 
-  async function plan(ctx: CallerContext, input: unknown, evidence: SenderIdentity | undefined) {
-    let rule = validateRuleInput(input, ctx, evidence);
+  async function plan(ctx: CallerContext, input: unknown, messageId: string | undefined, ownWords: readonly string[], senderWords?: readonly string[]) {
+    const evidence = await evidenceFor(ctx, messageId);
+    let rule = validateRuleInput(forThisSender(input, senderWords, evidence), ctx, evidence);
+    const forwarding = await checkForwarding(deps.mail, ctx, rule, ownWords);
     // A rule joining an existing group takes the group's actions, so the preview shows what will happen.
     const group = rule.group ? await deps.rules.getGroup(ctx.account, rule.group) : undefined;
     if (group) rule = { ...rule, actions: group.actions };
@@ -91,9 +156,70 @@ export function createApp(deps: AppDependencies) {
       throw new PlanError('Pushover isn\'t set up for this mailbox, so Sifter can\'t send notifications. Add "pushover": { "userKey", "appToken" } to its settings, then send the command again.');
     }
     const enforcement = enforcementFor(rule.criteria, rule.actions);
-    const preview = await buildPreview(deps.mail, ctx, rule.criteria, enforcement);
-    // Sifter enforces a rule itself with no Gmail filter at all.
-    return { rule, enforcement, filters: enforcement === "sifter" ? [] : filtersFor(rule.criteria, rule.actions), preview };
+    const matchedBy = previewedBy(rule, enforcement);
+    const preview = await buildPreview(deps.mail, ctx, rule.criteria, matchedBy);
+    const missesRepliedTo = messageId ? await missedConditions(deps.mail, messageId, rule.criteria, matchedBy) : undefined;
+    return {
+      rule,
+      enforcement,
+      filters: ruleFilters(rule.criteria, rule.actions, enforcement),
+      preview,
+      ...(evidence && senderWords && asksBeyondSender(senderWords, evidence) ? { beyondSender: true as const } : {}),
+      ...(forwarding ? { forwarding } : {}),
+      ...(missesRepliedTo ? { missesRepliedTo } : {}),
+    };
+  }
+
+  /**
+   * The plan with its subject words looked for in the whole email instead,
+   * when they are the only condition the replied-to email misses and the
+   * result is valid and matches it; otherwise undefined (#204).
+   */
+  async function movedFromSubject(ctx: CallerContext, planned: Awaited<ReturnType<typeof plan>>, messageId: string | undefined, ownWords: readonly string[]) {
+    const { subjectWords, ...rest } = planned.rule.criteria;
+    const [missed, ...others] = planned.missesRepliedTo ?? [];
+    // Sifter checks its own rules by headers alone, so those can't look in the body.
+    if (missed !== "subjectWords" || others.length || !subjectWords || rest.hasWords || planned.enforcement === "sifter") return undefined;
+    const hasWords = asBodyWords(subjectWords);
+    if (!hasWords) return undefined;
+    try {
+      const moved = await plan(ctx, { ...planned.rule, criteria: { ...rest, hasWords } }, messageId, ownWords);
+      return moved.missesRepliedTo ? undefined : { ...moved, movedFromSubject: subjectWords };
+    } catch (error) {
+      if (error instanceof PlanError) return undefined;
+      throw error;
+    }
+  }
+
+  /**
+   * Records each rule whose Gmail filter forwards mail like a new message
+   * (spec: The Status tab). Gmail forwards by itself and says nothing about
+   * it, so the row only says that the message matches. Headers decide where
+   * they can, at no cost; any other condition is left to Gmail's own search.
+   */
+  function recordForwards(ctx: CallerContext, rules: readonly StoredRule[], messageId: string): void {
+    const forwarding = rules.filter((r) => r.actions.forwardTo);
+    if (!forwarding.length) return;
+    deps.status?.(async (put) => {
+      const message = await getIfExists(deps.mail, messageId, SIFTER_HEADERS);
+      // Filters see only mail that arrives, and Gmail forwards no spam.
+      if (!message || message.labelIds.some((l) => l === "SENT" || l === "DRAFT" || l === "SPAM")) return;
+      const headers = headersFromList(message.headers);
+      for (const rule of forwarding) {
+        const matches = checkableByHeaders(rule.criteria)
+          ? matchesHeaders(rule.criteria, headers)
+          : // Gmail searches by the second, so start just before the message.
+            (await deps.mail.search(rule.criteria, { receivedSince: message.internalDate - 1000, includeSpamTrash: true })).ids.includes(messageId);
+        if (!matches) continue;
+        await put({
+          id: `${messageId} forward ${rule.id}`,
+          ...emailOf(ctx.account, message, headers),
+          what: `Forward to ${rule.actions.forwardTo}`,
+          rule: rule.name,
+          status: "The email matches the rule. Gmail does the forwarding and doesn't tell Sifter whether it was sent.",
+        });
+      }
+    });
   }
 
   return {
@@ -101,7 +227,12 @@ export function createApp(deps: AppDependencies) {
     async planRule(ctx: CallerContext, input: unknown, options: PlanOptions): Promise<Change> {
       const existing = await deps.changes.get(ctx.account, options.changeId);
       if (existing) return existing;
-      const { rule, enforcement, filters, preview } = await plan(ctx, input, await evidenceFor(ctx, options.messageId));
+      const ownWords = options.ownWords ?? [];
+      const { input: asked, droppedTo } = withoutEchoedRecipients(ctx, input, options);
+      const asGiven = await plan(ctx, asked, options.messageId, ownWords, options.senderWords);
+      const moved = options.subjectIsGuess ? await movedFromSubject(ctx, asGiven, options.messageId, ownWords) : undefined;
+      const planned = moved ? { ...moved, ...(asGiven.beyondSender ? { beyondSender: true as const } : {}) } : asGiven;
+      const unusedWords = options.commandWords ? unusedQuotes(planned.rule, options.commandWords) : [];
       const created = now();
       return deps.changes.createIfAbsent({
         ...(options.messageId ? { evidenceMessageId: options.messageId } : {}),
@@ -110,11 +241,10 @@ export function createApp(deps: AppDependencies) {
         kind: "rule",
         status: "pending",
         version: 1,
-        rule,
-        enforcement,
-        filters,
+        ...planned,
+        ...(droppedTo ? { droppedTo } : {}),
+        ...(unusedWords.length ? { unusedWords } : {}),
         processInbox: options.processInbox,
-        preview,
         channel: ctx.channel,
         createdAt: created,
         expiresAt: created + CHANGE_TTL_MS,
@@ -122,18 +252,25 @@ export function createApp(deps: AppDependencies) {
     },
 
     /** Re-plans a pending change with a revised rule, keeping its ID and options. */
-    async revise(ctx: CallerContext, changeId: string, input: unknown, options: { messageId?: string } = {}): Promise<Change> {
+    async revise(ctx: CallerContext, changeId: string, input: unknown, options: { messageId?: string; ownWords?: readonly string[]; senderWords?: readonly string[] } = {}): Promise<Change> {
       const change = await this.getPending(ctx, changeId);
       if (change.kind !== "rule") throw new PlanError("Only a new rule can be changed this way. Send a new command instead.");
       const evidenceMessageId = options.messageId ?? change.evidenceMessageId;
-      const { rule, enforcement, filters, preview } = await plan(ctx, input, await evidenceFor(ctx, evidenceMessageId));
+      const words = options.senderWords ?? [];
+      // A domain asked for before stays through a mere mention of the sender (#208).
+      const staysWide = change.beyondSender && !insistsOnThisSender(words);
+      const planned = await plan(ctx, input, evidenceMessageId, [
+        ...(options.ownWords ?? []),
+        // The address the pending rule already forwards to came from the owner's words when it was planned.
+        ...(change.rule.actions.forwardTo ? [change.rule.actions.forwardTo] : []),
+      ], staysWide ? undefined : words);
+      // A revised rule needs a new yes, so it no longer waits on the old one; what was found wrong with the old rule goes with it.
+      const { forwarding: _forwarding, waitingSince: _waiting, missesRepliedTo: _misses, movedFromSubject: _moved, droppedTo: _dropped, unusedWords: _unused, beyondSender: _beyond, ...rest } = change;
       const revised: Change = {
-        ...change,
+        ...rest,
         ...(evidenceMessageId ? { evidenceMessageId } : {}),
-        rule,
-        enforcement,
-        filters,
-        preview,
+        ...planned,
+        ...(staysWide ? { beyondSender: true as const } : {}),
         version: change.version + 1,
       };
       // Only while still pending: an apply that took the change meanwhile keeps it.
@@ -156,7 +293,9 @@ export function createApp(deps: AppDependencies) {
      * out of the inbox is left alone, and the other actions repeat harmlessly.
      */
     async enforceRules(ctx: CallerContext, messageId: string): Promise<string[]> {
-      const rules = (await deps.rules.listRules(ctx.account)).filter((r) => r.enforcement === "sifter");
+      const all = await deps.rules.listRules(ctx.account);
+      recordForwards(ctx, all, messageId);
+      const rules = all.filter((r) => r.enforcement === "sifter");
       if (!rules.length) return [];
       const names = rules.flatMap((r) => (r.criteria.header ? [r.criteria.header.name] : []));
       const message = await getIfExists(deps.mail, messageId, [...new Set([...SIFTER_HEADERS, ...names])]);
@@ -169,7 +308,7 @@ export function createApp(deps: AppDependencies) {
       const notifies = matching.some((r) => r.actions.notify);
       const failures: unknown[] = [];
       for (const rule of matching) {
-        const { skipInbox: _skip, trash: _trash, notify: _notify, notifyLink: _link, ...rest } = rule.actions;
+        const { skipInbox: _skip, trash: _trash, notify: _notify, notifyLink: _link, forwardTo: _forward, ...rest } = rule.actions;
         if (notifies) delete rest.markRead;
         if (!Object.values(rest).some((v) => v === true || (Array.isArray(v) && v.length > 0))) continue;
         try {
@@ -189,8 +328,21 @@ export function createApp(deps: AppDependencies) {
         // mail whose link can be pushed. A failed read pushes the Gmail link: the alert matters more than its button.
         const words = matching.flatMap((r) => (r.actions.notify && r.actions.notifyLink ? [r.actions.notifyLink] : []));
         const links = words.length && verifiedSenderDomain(headers) ? ((await getIfExists(deps.mail, messageId, [], true).catch(() => undefined))?.links ?? []) : [];
-        const note = notificationFor(ctx.account, headers, matching.some((r) => r.actions.trash), words.length ? { words, links } : undefined, ctx.ownerAddresses);
-        const sent = deps.notifier ? await deps.notifier.notify(note).catch(() => false) : false;
+        // A code email's push shows the code alone, which copies in one step, in place of the subject (decision 85).
+        const code = await deps.codes?.find(messageId);
+        const note = { ...notificationFor(ctx.account, headers, matching.some((r) => r.actions.trash), words.length ? { words, links } : undefined, ctx.ownerAddresses), ...code };
+        let reason: string | undefined;
+        const sent = deps.notifier ? await deps.notifier.notify(note, (why) => void (reason = why)).catch(() => false) : false;
+        deps.status?.((put) =>
+          put({
+            id: `${messageId} notification`,
+            ...emailOf(ctx.account, message, headers),
+            what: "Phone notification",
+            rule: matching.filter((r) => r.actions.notify).map((r) => r.name).join(", "),
+            status: deps.notifier ? notificationStatus(sent, reason) : "Failed: this mailbox has no Pushover keys.",
+          }),
+        );
+        if (sent && code) deps.codes?.sent(messageId);
         if (!sent) return matching.map((r) => r.id);
       }
       // Then out of the inbox in one call: Trash when any rule asks (it leaves the inbox too), else archive;
@@ -357,9 +509,37 @@ export function createApp(deps: AppDependencies) {
       return undoImportPlan({ mail: deps.mail, rules: deps.rules, plans: deps.importPlans, now }, ctx, planId);
     },
 
-    /** Applies a change at the version the caller saw; see applyChange. */
-    apply(ctx: CallerContext, changeId: string, expectedVersion: number): Promise<Change> {
-      return applyChange({ ...deps, now }, ctx, changeId, expectedVersion);
+    /**
+     * Applies a change at the version the caller saw; see applyChange. A rule
+     * whose forwarding address hasn't confirmed yet waits: ForwardingWaitError.
+     * `finishing` is for finishing such a change later, without a new yes.
+     */
+    apply(ctx: CallerContext, changeId: string, expectedVersion: number, options: { finishing?: boolean } = {}): Promise<Change> {
+      return applyChange({ ...deps, now }, ctx, changeId, expectedVersion, options);
+    },
+
+    /** The changes listed as waiting for a forwarding address to confirm, each as it is now, whether it still waits or not, and whether its time ran out. */
+    async listWaiting(ctx: CallerContext): Promise<Array<{ id: string; change?: Change; expired: boolean }>> {
+      const ids = await deps.changes.listWaiting(ctx.account);
+      return Promise.all(
+        ids.map(async (id) => {
+          const change = await deps.changes.get(ctx.account, id);
+          return { id, ...(change ? { change } : {}), expired: change?.status === "pending" && now() > change.expiresAt };
+        }),
+      );
+    },
+
+    /** Takes a change off the waiting list, once it was dealt with. */
+    async doneWaiting(ctx: CallerContext, changeId: string): Promise<void> {
+      await deps.changes.setWaiting(ctx.account, changeId, false);
+    },
+
+    /** Drops a change that waits for its forwarding address: a later yes no longer applies it. The address stays in Gmail. */
+    async stopWaiting(ctx: CallerContext, changeId: string): Promise<void> {
+      const change = await this.getPending(ctx, changeId);
+      const { waitingSince: _waiting, ...rest } = change;
+      await deps.changes.replace({ ...rest, version: change.version + 1, expiresAt: now() - 1 }, change.version, (s) => s.status === "pending");
+      await deps.changes.setWaiting(ctx.account, changeId, false);
     },
 
     /** Plans deleting a rule: a pending change previewing the mail it matches now; touches nothing in Gmail. */
@@ -379,10 +559,11 @@ export function createApp(deps: AppDependencies) {
         version: 1,
         rule,
         enforcement: record.enforcement,
-        // What undoing the delete would create again.
-        filters: record.enforcement === "sifter" ? [] : filtersFor(rule.criteria, rule.actions),
+        // What undoing the delete would create again: for a rule Sifter enforces, its forwarding filter only if it has one,
+        // so forwarding written into the rules Sheet by hand never starts.
+        filters: record.enforcement === "sifter" && !record.filterIds.length ? [] : ruleFilters(rule.criteria, rule.actions, record.enforcement),
         processInbox: false,
-        preview: await buildPreview(deps.mail, ctx, rule.criteria, record.enforcement),
+        preview: await buildPreview(deps.mail, ctx, rule.criteria, previewedBy(rule, record.enforcement)),
         channel: ctx.channel,
         createdAt: created,
         expiresAt: created + CHANGE_TTL_MS,
@@ -390,13 +571,16 @@ export function createApp(deps: AppDependencies) {
     },
 
     /** Plans taking a sender out of a group: a pending change previewing the mail it matches now; touches nothing in Gmail. */
-    async planRemoveMember(ctx: CallerContext, groupName: string, member: GroupMember, options: { changeId: string }): Promise<Change> {
+    async planRemoveMember(ctx: CallerContext, groupName: string, member: GroupMember, options: { changeId: string; messageId?: string; senderWords?: readonly string[] }): Promise<Change> {
       const existing = await deps.changes.get(ctx.account, options.changeId);
       if (existing) return existing;
       const group = await deps.rules.getGroup(ctx.account, groupName);
       if (!group) throw new PlanError(`There is no group named "${groupName}".`);
       const wanted = normalMember(member);
-      const found = group.members.find((m) => sameMember(m, wanted));
+      const evidence = mentionsThisSender(options.senderWords ?? []) ? await evidenceFor(ctx, options.messageId) : undefined;
+      // "This sender" may have joined by its List-ID or domain, so what the group holds for it is taken out, narrowest first (#208).
+      const candidates = evidence && namesThisSender(options.senderWords!, evidence) && isSender(wanted, evidence) ? membersFor(evidence) : [];
+      const found = [...candidates, wanted].map((c) => group.members.find((m) => sameMember(m, c))).find((m) => m !== undefined);
       if (!found) throw new PlanError(`${wanted.value} isn't in the group "${group.name}", so there is nothing to take out.`);
       const criteria = memberCriteria([found]);
       const created = now();
@@ -438,6 +622,11 @@ export function createApp(deps: AppDependencies) {
     /** A group by name, ignoring case. */
     getGroup(ctx: CallerContext, name: string): Promise<StoredGroup | undefined> {
       return deps.rules.getGroup(ctx.account, name);
+    },
+
+    /** The filters that still forward to a change's address once it is undone, or its delete applied; read-only. */
+    filtersStillForwarding(ctx: CallerContext, change: Change): Promise<ForwardingFilter[]> {
+      return filtersStillForwarding(deps, ctx, change);
     },
 
     /** Reverses an applied change; see undoChange. */

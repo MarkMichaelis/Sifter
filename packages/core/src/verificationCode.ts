@@ -8,7 +8,7 @@ import { allHeaders, domainOf, firstHeader, parseAddress, type HeaderMap } from 
 
 /** Words that say a message carries a sign-in or verification code. */
 const KEYWORD =
-  /\b(?:(?:verification|security|one[- ]?time|single[- ]use|sign[- ]?in|log[- ]?in|login|confirmation|authentication|authorization|access|temporary|2fa|two[- ]factor|otp)\s+(?:code|pin|passcode)|one[- ]?time\s+password|passcode|otp|your code is|code to (?:log|sign)[- ]?in)\b/gi;
+  /\b(?:(?:verification|security|one[- ]?time|single[- ]use|sign[- ]?in|log[- ]?in|login|confirmation|authentication|authorization|access|temporary|2fa|two[- ]factor|otp)\s+(?:code|pin|passcode)|one[- ]?time\s+password|passcode|otp|your code is|(?:use|enter)\s+(?:this|the\s+following)\s+code\s+to\s+(?:verify|confirm|authenticate|log[- ]?in|sign[- ]?in)|code to (?:log|sign)[- ]?in)\b/gi;
 
 /**
  * A code: 4 to 8 digits (one space or hyphen allowed between two groups of 3
@@ -41,6 +41,8 @@ export function looksLikeCodeEmail(text: string): boolean {
  * The code in a code email: in a subject that has a keyword, or, for each
  * keyword in the body, the first code after it in the same sentence (within
  * 120 characters), else the last one shortly before it in the same sentence.
+ * After "use this code to verify" and the like, only a code shown apart counts
+ * (see below).
  * Other numbers further on (a phone number, an address) don't count.
  * Undefined when there is none, or when these disagree, rather than guess.
  */
@@ -48,10 +50,11 @@ export function findVerificationCode(subject: string, text: string): string | un
   const found = new Set<string>();
   if (looksLikeCodeEmail(subject) && !PROMO.test(subject)) codesIn(allCodes(subject), 0, subject.length).forEach((c) => found.add(c));
   const cut = text.length > MAX_TEXT;
-  text = text.slice(0, MAX_TEXT);
+  // Layout (blank lines, indents) between a code and its words doesn't count toward the distance. A line break stays one, so it can't join two numbers.
+  text = text.slice(0, MAX_TEXT).replace(/\s{2,}/g, "\n");
   // Every code in the text is found once, in one pass; each keyword then picks from them by position.
   // A code near the cap may be cut short, or misread for want of what follows it (CODE looks up to 9 characters on), so it does not count.
-  const codes = allCodes(text).filter((c) => !cut || c.end <= MAX_TEXT - 10);
+  const codes = allCodes(text).filter((c) => !cut || c.end <= text.length - 10);
   let keywords = 0;
   for (const match of text.matchAll(KEYWORD)) {
     if (++keywords > MAX_KEYWORDS) break;
@@ -66,6 +69,19 @@ export function findVerificationCode(subject: string, text: string): string | un
     // "Your code is" alone also starts promo codes, so after it only digits count.
     const digitsOnly = /^your code is$/i.test(match[0]);
     const pick = (codes: string[]) => (digitsOnly ? codes.filter((c) => /^\d+$/.test(c)) : codes);
+    // "Use this code to verify your account" points at a code shown apart: alone on its line above, or last after a colon.
+    // A number in running text there is something else ("account ending in 4821", "Customer ID 884422"). Every such
+    // code counts, so two that differ give none rather than a guess.
+    if (/^(?:use|enter)\b/i.test(match[0])) {
+      for (const c of codes) {
+        if (c.index < beforeStart || c.end > afterEnd) continue;
+        const before = text.slice(Math.max(0, c.index - 3), c.index);
+        const after = text.slice(c.end, c.end + 2);
+        const shown = c.end <= match.index ? /(?:^|\n) ?$/.test(before) && /^ ?(?:\n|$)/.test(after) : c.index >= start && /:\s?$/.test(before) && /^(?:$|\s?\n|[.!?])/.test(after);
+        if (shown) found.add(c.code);
+      }
+      continue;
+    }
     const code = pick(codesIn(codes, start, afterEnd))[0] ?? pick(codesIn(codes, beforeStart, match.index)).at(-1);
     if (code) found.add(code);
   }

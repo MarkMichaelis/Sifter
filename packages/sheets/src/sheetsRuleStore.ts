@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { Actions, Criteria, Enforcement, GroupMember } from "@sifter/core";
-import type { LogEntry, RuleStore, StoredGroup, StoredRule, UnmanagedFilter } from "@sifter/app";
+import { Actions, GroupActions, Criteria, Enforcement, GroupMember } from "@sifter/core";
+import { NOTIFICATION_TAKEN, type LogEntry, type RuleStore, type StatusRow, type StoredGroup, type StoredRule, type UnmanagedFilter } from "@sifter/app";
 import type { TokenSource } from "@sifter/gmail";
 
 const BASE = "https://sheets.googleapis.com/v4/spreadsheets";
@@ -24,6 +24,7 @@ export const SHEET_TABS = {
   Groups: ["Name", "Actions", "Members", "Filter IDs", "Adopted filter IDs", "Stale filter IDs"],
   Log: ["Change ID", "Action", "Time", "Rule ID", "Name", "Group", "Criteria", "Actions", "Filter IDs"],
   Unmanaged: ["Filter ID", "Reason", "Filter"],
+  Status: ["ID", "Received (UTC)", "From", "What", "Rule", "Status", "Email"],
 } as const;
 type Tab = keyof typeof SHEET_TABS;
 /**
@@ -31,7 +32,7 @@ type Tab = keyof typeof SHEET_TABS;
  * spreadsheet is added, with its header row, when first used. The first tabs
  * are never re-added: a missing Rules tab is an error, not an empty list.
  */
-const ADDED_LATER: ReadonlySet<Tab> = new Set<Tab>(["Unmanaged"]);
+const ADDED_LATER: ReadonlySet<Tab> = new Set<Tab>(["Unmanaged", "Status"]);
 
 /** A Sheets API call failed. */
 export class SheetsApiError extends Error {
@@ -202,15 +203,27 @@ export class SheetsRuleStore implements RuleStore {
     return this.parseAll(account, "Unmanaged", unmanagedFromRow);
   }
 
+  async putStatus(account: string, row: StatusRow): Promise<void> {
+    const received = new Date(row.received).toISOString().slice(0, 19).replace("T", " ");
+    const values = [row.id, received, row.from, row.what, row.rule, row.status, row.link ?? ""];
+    const id = this.spreadsheet(account);
+    // The tab only grows, so only its keys are read, then the one row that matters.
+    const at = (await this.rows(account, "Status", 1)).findIndex((r, i) => i > 0 && r[0] === row.id) + 1;
+    if (!at) return this.client.append(account, id, "Status!A1", values);
+    const range = `Status!A${at}:${column(values.length)}${at}`;
+    if ((await this.client.get(account, id, range))[0]?.[5] === NOTIFICATION_TAKEN) return;
+    await this.client.update(account, id, range, values);
+  }
+
   private spreadsheet(account: string): string {
     const id = this.options.spreadsheetFor(account);
     if (!id) throw new Error(`There is no rule spreadsheet configured for ${account}.`);
     return id;
   }
 
-  private async rows(account: string, tab: Tab): Promise<string[][]> {
+  private async rows(account: string, tab: Tab, columns: number = SHEET_TABS[tab].length): Promise<string[][]> {
     const id = this.spreadsheet(account);
-    const range = `${tab}!A:${column(SHEET_TABS[tab].length)}`;
+    const range = `${tab}!A:${column(columns)}`;
     try {
       return await this.client.get(account, id, range);
     } catch (error) {
@@ -289,7 +302,7 @@ function ruleFromRow(r: string[]): StoredRule {
 const StoredGroupRow = z
   .object({
     name: z.string().min(1),
-    actions: Actions,
+    actions: GroupActions,
     members: z.array(GroupMember),
     filterIds: z.array(z.string()),
     adoptedFilterIds: z.array(z.string()),

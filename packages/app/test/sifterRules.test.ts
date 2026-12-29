@@ -31,6 +31,15 @@ describe("rules Sifter enforces itself", () => {
     expect(change.preview.rows.map((r) => r.subject)).toEqual(["Sale"]);
   });
 
+  it("previews deleted mail the header picks out too, and leaves it alone on apply (#202)", async () => {
+    const t = setup();
+    const sale = t.viaGroup("news@shop.example", "Sale");
+    await t.mail.trash([sale]);
+    const change = await t.app.planRule(ctx, rule, { changeId: "c1", processInbox: true });
+    expect(change.preview.rows.map((r) => [r.subject, r.location])).toEqual([["Sale", "trash"]]);
+    expect((await t.app.apply(ctx, "c1", 1)).result?.processed).toBe(0);
+  });
+
   it("applies it to the inbox and records it without creating a filter", async () => {
     const t = setup();
     const sale = t.viaGroup("news@shop.example", "Sale");

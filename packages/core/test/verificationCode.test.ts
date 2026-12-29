@@ -74,6 +74,23 @@ describe("findVerificationCode", () => {
     expect(findVerificationCode("Your code", "Your verification code: 123 4567890")).toBeUndefined();
     expect(findVerificationCode("Your code", "Passcode: 1234usd")).toBeUndefined();
   });
+  it("finds a code on its own line above \"use this code to verify\", whatever the layout around it (#194)", () => {
+    const body = `Your safety comes first.\nACME\n679817\n${" \n".repeat(60)}Use this code to verify your account. It will expire in 10 minutes.\nP.O. Box 20706`;
+    expect(looksLikeCodeEmail("Use this code to verify your account")).toBe(true);
+    expect(findVerificationCode("Your Acme® Account Verification Code", body)).toBe("679817");
+    expect(findVerificationCode("Hello", "SAVE20\nUse this code to verify your 20% discount")).toBeUndefined();
+    expect(findVerificationCode("Hello", "Use this code to verify your account: 679817")).toBe("679817");
+    expect(findVerificationCode("Hello", "679817\nUse this code to verify your account ending in 4821.")).toBe("679817");
+    expect(findVerificationCode("Hello", "Use this code to verify your account ending in\n  4821:\n\n679817")).toBe("679817");
+    // A wrong code is worse than none: a number in running text isn't the code.
+    for (const other of ["Customer ID 884422\n\nUse this code to verify your account.\n\n123456", "Hi USER1234,\nUse this code to verify your account.", "Use this code to verify your account ending in 4821.",
+      "Customer ID\n884422\n\nUse this code to verify your account:\n123456", "884422\nHello,\nUse this code to verify your account: 123456", "Use this code to verify the account ending in\n4821",
+      "Use this code to verify your account for customer number\n884422 today", "Use this code to verify your account for order: 5551234 now, code below"]) {
+      expect(findVerificationCode("Hello", other)).toBeUndefined();
+    }
+    // Numbers on two lines aren't one code.
+    expect(findVerificationCode("Verification code", "123\n\n4567\nUse this code to verify your account")).toBe("4567");
+  });
   it("finds nothing without a keyword", () => {
     expect(findVerificationCode("Invoice", "Invoice 482913 is attached.")).toBeUndefined();
   });

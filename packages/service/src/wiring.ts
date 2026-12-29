@@ -1,21 +1,24 @@
 import { createVertexAiClient, type AiClient } from "@sifter/ai";
-import { createApp, type BackupStore, type CallerContext, type ChangeStore, type ImportPlanStore, type RuleStore } from "@sifter/app";
+import { createApp, type BackupStore, type CallerContext, type ChangeStore, type ImportPlanStore, type RuleCodes, type RuleStore, type StatusLog, type StatusWork } from "@sifter/app";
 import { DelegatedTokenSource, GmailProvider, RuntimeTokenSource, type MailProvider } from "@sifter/gmail";
 import { createRuleSpreadsheet, DriveBackupStore, SheetsRuleStore } from "@sifter/sheets";
+import { cleanUpArchivedThread } from "./cleanup.js";
 import { createCommandHandler } from "./commandIntake.js";
 import { ownerFor, type SifterConfig } from "./config.js";
 import { DAILY_JOB_BUDGET_MS, runDailyJob } from "./dailyJob.js";
-import { respondToCommand } from "./emailAdapter.js";
+import { finishWaiting, refuseUnlistedSender, respondToCommand } from "./emailAdapter.js";
 import { FirestoreAccountSettingsStore, FirestoreChangeStore, FirestoreImportPlanStore, FirestoreProcessingStateStore } from "./firestoreStore.js";
 import { offerFirstImport, type ImportOffers } from "./firstRun.js";
 import { createMessageHandler } from "./messageHandler.js";
 import { NotificationProcessor, type ProcessingStateStore } from "./notifications.js";
-import { pushVerificationCode } from "./verificationCodes.js";
+import { pushVerificationCode, verificationCodeNote } from "./verificationCodes.js";
 import { createPushoverNotifier, pushForReply, type Notifier, type ReplyKind } from "./pushover.js";
 import { log, RetryLaterError, type ServiceHandlers } from "./server.js";
 
 /** The title of the rules Sheet Sifter makes in each account's Drive. */
 export const RULE_SHEET_TITLE = "Sifter rules";
+/** How long recording a message's statuses may hold up the account's next message. */
+export const STATUS_WAIT_MS = 15_000;
 /** How long one call to the AI may take, so a hung call can't outlast the message's time budget. */
 export const AI_TIMEOUT_MS = 60_000;
 
@@ -29,6 +32,13 @@ export const DELEGATED_SCOPES = [
   "https://www.googleapis.com/auth/gmail.settings.basic",
   "https://www.googleapis.com/auth/drive.file",
 ] as const;
+
+/**
+ * The scope for adding a forwarding address (decision 82), asked for in a
+ * token of its own: Google refuses a whole token request when one scope in it
+ * isn't authorized, and an admin may leave this one out.
+ */
+export const SHARING_SCOPE = "https://www.googleapis.com/auth/gmail.settings.sharing";
 
 /** What the service is built from; tests pass fakes. */
 export interface WiringDependencies {
@@ -77,9 +87,43 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     let app = apps.get(key);
     if (!app) {
       const notifier = notifierOf(key, "rules");
-      apps.set(key, (app = createApp({ mail: mailFor(key), changes: deps.changes, rules: deps.rules, ...(deps.backups ? { backups: deps.backups } : {}), ...(deps.importPlans ? { importPlans: deps.importPlans } : {}), ...(notifier ? { notifier } : {}), now })));
+      apps.set(key, (app = createApp({ mail: mailFor(key), changes: deps.changes, rules: deps.rules, ...(deps.backups ? { backups: deps.backups } : {}), ...(deps.importPlans ? { importPlans: deps.importPlans } : {}), ...(notifier ? { notifier } : {}), ...(notifierOf(key, "codes") ? { codes: codesFor(key) } : {}), status: statusFor(key), now })));
     }
     return app;
+  }
+  /** Status rows still to record for the message each account is handling (decision 87). */
+  const statusWork = new Map<string, StatusWork[]>();
+  function statusFor(key: string): StatusLog {
+    return (work) => void statusWork.set(key, [...(statusWork.get(key) ?? []), work]);
+  }
+  /** Records them, once the message is handled. A slow write isn't waited for, though it may still finish. Never throws. */
+  async function recordStatuses(key: string): Promise<void> {
+    const waiting = statusWork.get(key);
+    if (!waiting) return;
+    statusWork.delete(key);
+    const record = async () => {
+      for (const work of waiting) {
+        try {
+          await work((row) => deps.rules.putStatus(key, row));
+        } catch (error) {
+          log("WARNING", "Couldn't record an email's status.", { account: key, error: error instanceof Error ? error.name : "error" });
+        }
+      }
+    };
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([record(), new Promise<void>((resolve) => (timer = setTimeout(resolve, STATUS_WAIT_MS)))]);
+    clearTimeout(timer);
+  }
+  /** Messages whose code a rule's notification already carried, until the code check that follows the rules. */
+  const codesSent = new Set<string>();
+  function codesFor(key: string): RuleCodes {
+    return {
+      find: (messageId) => verificationCodeNote({ mail: mailFor(key), owner: owner(key), now }, messageId),
+      sent: (messageId) => {
+        codesSent.add(`${key} ${messageId}`);
+        log("INFO", "Pushover took a verification code.", { messageId });
+      },
+    };
   }
   const notifiers = new Map<string, Notifier>();
   /**
@@ -115,26 +159,39 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     async onCommand(account, command) {
       await respondToCommand({ mail: mailFor(account), ai: deps.ai, app: appFor(account), owner: owner(account), ...notifyFor(account) }, ctxFor(account), command);
     },
+    async onUnlistedSender(account, refused) {
+      await refuseUnlistedSender({ mail: mailFor(account), ai: deps.ai, app: appFor(account), owner: owner(account), ...notifyFor(account) }, refused);
+    },
   });
   const handleMessage = createMessageHandler(
     handleCommand,
     (account, messageId) => appFor(account).enforceRules(ctxFor(account), messageId),
     async (account, messageId) => {
+      if (codesSent.delete(`${account.toLowerCase()} ${messageId}`)) return;
       const notifier = notifierOf(account, "codes");
-      if (notifier) await pushVerificationCode({ mail: mailFor(account), owner: owner(account), notifier, now }, messageId);
+      if (notifier) await pushVerificationCode({ mail: mailFor(account), owner: owner(account), notifier, now, status: statusFor(account.toLowerCase()) }, messageId);
     },
   );
   // Every message, from a notification or the daily catch-up, waits for its account to be ready:
   // a failure is thrown, so the message is released and retried rather than handled without its rules Sheet.
   const handle: typeof handleMessage = async (account, messageId, signal) => {
     await deps.prepareAccount?.(account);
-    await handleMessage(account, messageId, signal);
+    try {
+      await handleMessage(account, messageId, signal);
+    } finally {
+      await recordStatuses(account.toLowerCase());
+    }
   };
   const processor = new NotificationProcessor(
     { listAddedMessages: (account, startHistoryId) => mailFor(account).listAddedMessages(startHistoryId) },
     deps.processing,
     handle,
-    { now },
+    {
+      now,
+      onArchived: async (account, threadId) => {
+        await cleanUpArchivedThread(mailFor(account), owner(account), threadId);
+      },
+    },
   );
 
   return {
@@ -155,6 +212,20 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
         await runDailyJob(accounts, { processor, topicName: config.topicName, now });
       } catch (error) {
         fail(error);
+      }
+      // Then rules that wait for a forwarding address to confirm, in the account's queue as a "yes" would be.
+      for (const { account } of accounts) {
+        try {
+          if (!(await deps.changes.listWaiting(account)).length) continue;
+          if (now() >= deadline) throw new RetryLaterError("The daily job used its time budget; waiting rules are checked on a retry.");
+          await deps.prepareAccount?.(account);
+          await processor.exclusive(account, () =>
+            finishWaiting({ mail: mailFor(account), ai: deps.ai, app: appFor(account), owner: owner(account), ...notifyFor(account) }, ctxFor(account)),
+          );
+        } catch (error) {
+          log(error instanceof RetryLaterError ? "WARNING" : "ERROR", "Couldn't check the rules waiting for a forwarding address.", { account, error: error instanceof Error ? error.message : String(error) });
+          fail(error);
+        }
       }
       // The first import comes after the watches and the catch-up, within the job's time. It runs in the account's
       // queue, as a command does, since importing must not race a command that is making a filter.
@@ -226,6 +297,7 @@ export function createRuleSheets(
 export function productionDependencies(config: SifterConfig, options: { fetch?: typeof fetch } = {}): WiringDependencies {
   const fetchFn = options.fetch ?? fetch;
   const tokens = new DelegatedTokenSource({ scopes: DELEGATED_SCOPES, fetch: fetchFn });
+  const sharingTokens = new DelegatedTokenSource({ scopes: [SHARING_SCOPE], fetch: fetchFn });
   const runtime = new RuntimeTokenSource({ fetch: fetchFn });
   const firestore = {
     projectId: config.projectId,
@@ -238,7 +310,7 @@ export function productionDependencies(config: SifterConfig, options: { fetch?: 
     createRuleSpreadsheet({ tokens, fetch: fetchFn, account, title: RULE_SHEET_TITLE }),
   );
   return {
-    mailFor: (account) => new GmailProvider({ account, tokens, fetch: fetchFn }),
+    mailFor: (account) => new GmailProvider({ account, tokens, sharingTokens, fetch: fetchFn }),
     ai: createVertexAiClient({
       provider: config.ai.provider,
       model: config.ai.model,

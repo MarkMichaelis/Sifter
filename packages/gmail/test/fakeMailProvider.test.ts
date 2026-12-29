@@ -10,8 +10,19 @@ describe("FakeMailProvider", () => {
     const m1 = mail.addMessage({ headers: { From: "news@example.com", Subject: "One" } });
     const m2 = mail.addMessage({ headers: { From: "news@example.com", Subject: "Two" } });
 
-    expect(await mail.listAddedMessages(start)).toEqual({ messageIds: [m1, m2], historyId: mail.historyId });
+    expect(await mail.listAddedMessages(start)).toEqual({ messageIds: [m1, m2], archivedThreadIds: [], historyId: mail.historyId });
     expect((await mail.listAddedMessages(mail.historyId)).messageIds).toEqual([]);
+  });
+
+  it("reports the threads you archived since a history ID, as Gmail's history of inbox removals does", async () => {
+    const mail = new FakeMailProvider(ACCOUNT);
+    const m1 = mail.addMessage({ threadId: "t1", headers: { From: "news@example.com" } });
+    const start = mail.historyId;
+    mail.archiveThread("t1");
+    mail.archiveThread("t1"); // nothing left in the inbox: no second removal
+    expect(await mail.getMessage(m1)).toMatchObject({ labelIds: ["UNREAD"] });
+    expect(await mail.listAddedMessages(start)).toEqual({ messageIds: [], archivedThreadIds: ["t1"], historyId: mail.historyId });
+    expect((await mail.listAddedMessages(mail.historyId)).archivedThreadIds).toEqual([]);
   });
 
   it("can pretend its history has expired", async () => {
@@ -61,6 +72,25 @@ describe("FakeMailProvider", () => {
     const trashed = mail.addMessage({ headers: { From: "a@b.example" }, labelIds: ["TRASH"], internalDate: Date.UTC(2026, 0, 2) });
     expect((await mail.search({ from: ["a@b.example"] }, { receivedSince: Date.UTC(2025, 0, 1) })).ids).toEqual([recent]);
     expect((await mail.search({ from: ["a@b.example"] }, { receivedSince: Date.UTC(2025, 0, 1), includeSpamTrash: true })).ids).toEqual([trashed, recent]);
+  });
+
+  it("searches mail received before a time, and one quoted phrase", async () => {
+    const mail = new FakeMailProvider("user@example.com");
+    const first = mail.addMessage({ headers: { From: "a@b.example" }, text: "one two three", internalDate: 1000 });
+    mail.addMessage({ headers: { From: "a@b.example" }, text: "two one", internalDate: 2000 });
+    expect((await mail.search({ from: ["a@b.example"] }, { receivedBefore: 2000 })).ids).toEqual([first]);
+    expect((await mail.search({ hasWords: '"one two"' })).ids).toEqual([first]);
+  });
+
+  it("searches Trash too, without Spam or Sifter's own trashed mail, when asked", async () => {
+    const mail = new FakeMailProvider("user@example.com");
+    const headers = { From: "a@b.example" };
+    const sifters = mail.labelId("_sift/commands");
+    const live = mail.addMessage({ headers, labelIds: [sifters], internalDate: 1 });
+    const trashed = mail.addMessage({ headers, labelIds: ["TRASH"], internalDate: 2 });
+    mail.addMessage({ headers, labelIds: ["TRASH", sifters], internalDate: 3 });
+    mail.addMessage({ headers, labelIds: ["SPAM"], internalDate: 4 });
+    expect((await mail.search({ from: ["a@b.example"] }, { includeTrash: true })).ids).toEqual([trashed, live]);
   });
 
   it("puts messages in the inbox as unread", async () => {

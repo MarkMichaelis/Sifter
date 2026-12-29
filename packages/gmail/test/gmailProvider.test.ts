@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GmailApiError, GmailProvider, HistoryExpiredError, type TokenSource } from "../src/index.js";
+import { DelegationRefusedError, GmailApiError, GmailProvider, HistoryExpiredError, type TokenSource } from "../src/index.js";
 
 const ACCOUNT = "user@example.com";
 const BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
@@ -17,7 +17,7 @@ function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
 
-function harness(routes: Route[], tokens: TokenSource = { getToken: async () => "token-1", invalidate: () => {} }) {
+function harness(routes: Route[], tokens: TokenSource = { getToken: async () => "token-1", invalidate: () => {} }, sharingTokens?: TokenSource) {
   const requests: Recorded[] = [];
   const fetchFn = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = new URL(String(input));
@@ -39,6 +39,7 @@ function harness(routes: Route[], tokens: TokenSource = { getToken: async () => 
   const provider = new GmailProvider({
     account: ACCOUNT,
     tokens,
+    ...(sharingTokens ? { sharingTokens } : {}),
     fetch: fetchFn,
     sleep: async (ms) => void sleeps.push(ms),
   });
@@ -76,15 +77,32 @@ describe("GmailProvider.listAddedMessages", () => {
 
     const result = await provider.listAddedMessages("100");
 
-    expect(result).toEqual({ messageIds: ["m1", "m2", "m3"], historyId: "125" });
+    expect(result).toEqual({ messageIds: ["m1", "m2", "m3"], archivedThreadIds: [], historyId: "125" });
     expect(requests[0]?.url.searchParams.get("startHistoryId")).toBe("100");
-    expect(requests[0]?.url.searchParams.get("historyTypes")).toBe("messageAdded");
+    expect(requests[0]?.url.searchParams.getAll("historyTypes")).toEqual(["messageAdded", "labelRemoved"]);
     expect(requests[0]?.auth).toBe("Bearer token-1");
   });
 
   it("returns the mailbox's history ID when nothing was added", async () => {
     const { provider } = harness([at("GET", "/history", () => json({ historyId: "200" }))]);
-    expect(await provider.listAddedMessages("150")).toEqual({ messageIds: [], historyId: "200" });
+    expect(await provider.listAddedMessages("150")).toEqual({ messageIds: [], archivedThreadIds: [], historyId: "200" });
+  });
+
+  it("lists the threads of messages taken out of the inbox, once each, and ignores other labels removed", async () => {
+    const { provider } = harness([
+      at("GET", "/history", () =>
+        json({
+          history: [
+            { id: "110", labelsRemoved: [{ message: { id: "m1", threadId: "t1" }, labelIds: ["INBOX"] }] },
+            { id: "120", labelsRemoved: [{ message: { id: "m2", threadId: "t2" }, labelIds: ["UNREAD"] }] },
+            { id: "130", labelsRemoved: [{ message: { id: "m3", threadId: "t1" }, labelIds: ["UNREAD", "INBOX"] }, { message: { id: "m4" }, labelIds: ["INBOX"] }] },
+            { id: "140", labelsRemoved: [{ message: { id: "m5", threadId: "t3" }, labelIds: ["INBOX"] }] },
+          ],
+          historyId: "150",
+        }),
+      ),
+    ]);
+    expect(await provider.listAddedMessages("100")).toEqual({ messageIds: [], archivedThreadIds: ["t1", "t3"], historyId: "150" });
   });
 
   it("throws HistoryExpiredError when Gmail answers 404", async () => {
@@ -275,6 +293,20 @@ describe("GmailProvider.search", () => {
     expect(requests[0]?.url.searchParams.get("includeSpamTrash")).toBe("true");
   });
 
+  it("searches mail received in one second, when asked", async () => {
+    const { provider, requests } = harness([at("GET", "/messages", () => json({ messages: [], resultSizeEstimate: 0 }))]);
+    // Received half a second into second 1000: Gmail's before: leaves out the second it names.
+    await provider.search({ listId: ["news.example.com"] }, { receivedSince: 999_500, receivedBefore: 1_001_500 });
+    expect(requests[0]?.url.searchParams.get("q")).toBe("(list:news.example.com) after:999 before:1002");
+  });
+
+  it("searches Trash too, without Spam or Sifter's own trashed mail, when asked", async () => {
+    const { provider, requests } = harness([at("GET", "/messages", () => json({ messages: [], resultSizeEstimate: 0 }))]);
+    await provider.search({ listId: ["news.example.com"] }, { includeTrash: true });
+    expect(requests[0]?.url.searchParams.get("q")).toBe("(list:news.example.com) in:anywhere -in:spam {-in:trash -label:_sift-commands}");
+    expect(requests[0]?.url.searchParams.get("includeSpamTrash")).toBe("true");
+  });
+
   it("pages until it has enough results", async () => {
     const { provider } = harness([
       at("GET", "/messages", (req) =>
@@ -444,6 +476,99 @@ describe("GmailProvider filters", () => {
     expect(JSON.stringify(body)).not.toContain("forward");
   });
 
+  it("creates a forwarding filter, and never forwards existing messages", async () => {
+    const { provider, requests } = harness([
+      at("POST", "/settings/filters", () => json({ id: "f1" })),
+      at("POST", "/messages/batchModify", () => new Response(null, { status: 204 })),
+    ]);
+    await provider.createFilter({ from: ["@acme.example"] }, { forwardTo: "books@else.example", skipInbox: true });
+    expect(requests.at(-1)?.body).toEqual({ criteria: { from: "@acme.example" }, action: { removeLabelIds: ["INBOX"], forward: "books@else.example" } });
+    await provider.applyActions(["m1"], { forwardTo: "books@else.example", markRead: true });
+    expect(requests.at(-1)?.body).toEqual({ ids: ["m1"], removeLabelIds: ["UNREAD"] });
+    const count = requests.length;
+    await provider.applyActions(["m1"], { forwardTo: "books@else.example" });
+    expect(requests).toHaveLength(count);
+  });
+
+  it("lists the forwarding addresses, only an accepted one as accepted", async () => {
+    const { provider } = harness([
+      at("GET", "/settings/forwardingAddresses", () =>
+        json({ forwardingAddresses: [{ forwardingEmail: "Books@Else.example", verificationStatus: "accepted" }, { forwardingEmail: "new@else.example", verificationStatus: "pending" }, { forwardingEmail: "odd@else.example" }] }),
+      ),
+    ]);
+    expect(await provider.listForwardingAddresses()).toEqual([
+      { address: "books@else.example", accepted: true },
+      { address: "new@else.example", accepted: false },
+      { address: "odd@else.example", accepted: false },
+    ]);
+    const none = harness([at("GET", "/settings/forwardingAddresses", () => json({}))]);
+    expect(await none.provider.listForwardingAddresses()).toEqual([]);
+  });
+
+  it("lists the addresses the mailbox may send as: its own, and those Gmail has accepted", async () => {
+    const { provider } = harness([
+      at("GET", "/settings/sendAs", () =>
+        json({
+          sendAs: [
+            { sendAsEmail: "User@Example.com", isPrimary: true },
+            { sendAsEmail: "Household@Example.com", verificationStatus: "accepted" },
+            { sendAsEmail: "new@else.example", verificationStatus: "pending" },
+            { sendAsEmail: "odd@else.example" },
+          ],
+        }),
+      ),
+    ]);
+    expect(await provider.listSendAsAddresses()).toEqual(["user@example.com", "household@example.com"]);
+    expect(await harness([at("GET", "/settings/sendAs", () => json({}))]).provider.listSendAsAddresses()).toEqual([]);
+  });
+
+  describe("adding a forwarding address", () => {
+    const sharing: TokenSource = { getToken: async () => "sharing-token", invalidate: () => {} };
+    const listing = (...listed: object[]) => at("GET", "/settings/forwardingAddresses", () => json({ forwardingAddresses: listed }));
+    const NEW = "new@else.example";
+
+    it("creates it with the sharing token only, and says whether Gmail accepted it", async () => {
+      for (const verificationStatus of ["pending", "accepted"]) {
+        const { provider, requests } = harness([listing(), at("POST", "/settings/forwardingAddresses", () => json({ forwardingEmail: NEW, verificationStatus }))], undefined, sharing);
+        expect(await provider.addForwardingAddress("New@Else.example")).toEqual({ address: NEW, accepted: verificationStatus === "accepted" });
+        expect(requests.map((r) => [r.method, r.auth])).toEqual([["GET", "Bearer token-1"], ["POST", "Bearer sharing-token"]]);
+        expect(requests[1]!.body).toEqual({ forwardingEmail: NEW });
+      }
+    });
+
+    it("doesn't add one already listed, nor anything but one plain address", async () => {
+      const { provider, requests } = harness([listing({ forwardingEmail: NEW, verificationStatus: "pending" })], undefined, sharing);
+      expect(await provider.addForwardingAddress(NEW)).toEqual({ address: NEW, accepted: false });
+      await expect(provider.addForwardingAddress(`${NEW}, x@evil.example`)).rejects.toThrow();
+      expect(requests.map((r) => r.method)).toEqual(["GET"]);
+    });
+
+    it("never repeats a create that may have emailed the address, and trusts the list after one", async () => {
+      let posts = 0;
+      const { provider } = harness(
+        [
+          at("GET", "/settings/forwardingAddresses", () => json(posts ? { forwardingAddresses: [{ forwardingEmail: NEW, verificationStatus: "pending" }] } : {})),
+          at("POST", "/settings/forwardingAddresses", () => (posts++, json({ error: { message: "backend" } }, 503))),
+        ],
+        undefined,
+        sharing,
+      );
+      expect(await provider.addForwardingAddress(NEW)).toEqual({ address: NEW, accepted: false });
+      expect(posts).toBe(1);
+      const refused = harness([listing(), at("POST", "/settings/forwardingAddresses", () => json({ error: { message: "no" } }, 403))], undefined, sharing);
+      await expect(refused.provider.addForwardingAddress(NEW)).rejects.toMatchObject({ status: 403 });
+    });
+
+    it("knows whether the admin authorized it, and doesn't take an outage for a refusal", async () => {
+      const can = (tokens?: TokenSource) => harness([], undefined, tokens).provider.canAddForwardingAddress();
+      const failing = (error: Error): TokenSource => ({ getToken: () => Promise.reject(error), invalidate: () => {} });
+      expect(await can()).toBe(false);
+      expect(await can(sharing)).toBe(true);
+      expect(await can(failing(new DelegationRefusedError(401, "unauthorized_client")))).toBe(false);
+      await expect(can(failing(new Error("fetch failed")))).rejects.toThrow("fetch failed");
+    });
+  });
+
   it("returns the existing filter's ID when Gmail says an identical filter already exists", async () => {
     const { provider } = harness([
       labels,
@@ -501,6 +626,7 @@ describe("GmailProvider.send", () => {
     const raw = Buffer.from(body.raw, "base64url").toString("utf8");
     const [head, encodedText] = raw.split("\r\n\r\n");
     expect(head?.split("\r\n")).toEqual([
+      `From: ${ACCOUNT}`,
       `To: ${ACCOUNT}`,
       `Subject: =?UTF-8?B?${Buffer.from("Re: Your café newsletter").toString("base64")}?=`,
       "In-Reply-To: <cmd@example.com>",

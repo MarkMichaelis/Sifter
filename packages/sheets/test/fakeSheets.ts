@@ -56,8 +56,11 @@ export class FakeSheets {
 
     if (method === "GET") {
       // Like the real API: trailing empty cells and rows are left out, and so is `values` when nothing is left.
-      const trimmed = rows.map((r) => {
-        const copy = [...r];
+      // Only the range's columns, and its rows when it names them (A:G or A5:G5).
+      const [, first, last, end] = /^A(\d*):([A-Z])(\d*)$/.exec(cells ?? "") ?? [];
+      if (!last) return json({ error: { message: `Unable to parse range: ${range}` } }, 400);
+      const trimmed = rows.slice(first ? Number(first) - 1 : 0, end ? Number(end) : undefined).map((r) => {
+        const copy = r.slice(0, last.charCodeAt(0) - 64);
         while (copy.length && copy.at(-1) === "") copy.pop();
         return copy;
       });

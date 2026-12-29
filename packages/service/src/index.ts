@@ -1,4 +1,5 @@
 import { loadConfig } from "./config.js";
+import { checkPushoverKeys } from "./pushover.js";
 import { createServer, log, type ServiceHandlers } from "./server.js";
 import { createHandlers, productionDependencies } from "./wiring.js";
 
@@ -28,5 +29,8 @@ const handlers: ServiceHandlers = config
 const server = createServer({ accounts, version }, handlers);
 
 server.listen(port, () => log("INFO", "Sifter service started.", { port, version, accounts: accounts.length }));
+
+// Not awaited: the check only logs, so it must not hold up mail.
+for (const { address, pushover } of config?.accounts ?? []) if (pushover) void checkPushoverKeys(address, pushover);
 
 process.on("SIGTERM", () => server.close(() => process.exit(0)));

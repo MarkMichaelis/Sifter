@@ -2,6 +2,8 @@ import { log as serviceLog } from "./server.js";
 
 /** Pushover's message API (https://pushover.net/api). */
 export const PUSHOVER_URL = "https://api.pushover.net/1/messages.json";
+/** Says whether a user key is valid for an application, without sending anything (https://pushover.net/api#validate). */
+export const PUSHOVER_VALIDATE_URL = "https://api.pushover.net/1/users/validate.json";
 /** Pushover's limits on each field. */
 const LIMITS = { title: 250, message: 1024, url: 512, urlTitle: 100 } as const;
 /** Pushover asks clients to wait at least 5 seconds before retrying a server error. */
@@ -25,7 +27,8 @@ export interface PushNote {
  * notifies reads the answer, so mail it would trash stays put when no push went out.
  */
 export interface Notifier {
-  notify(note: PushNote): Promise<boolean>;
+  /** `failed` is told why Pushover didn't take it, in words that are safe to show: never the keys or the text. */
+  notify(note: PushNote, failed?: (reason: string) => void): Promise<boolean>;
 }
 
 export interface PushoverOptions {
@@ -39,15 +42,15 @@ export interface PushoverOptions {
 /**
  * Sends notifications through Pushover (spec: Notifications, decision 66).
  * A refusal (4xx) isn't retried, as Pushover asks; a server error or no
- * answer is retried once after 5 seconds. Failures are logged by status only,
- * never with the keys or the text, and never thrown.
+ * answer is retried once after 5 seconds. Failures are logged by status and, for a
+ * refusal, Pushover's own reasons, never with the keys or the text, and never thrown.
  */
 export function createPushoverNotifier(options: PushoverOptions): Notifier {
   const fetchFn = options.fetch ?? fetch;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const log = options.log ?? serviceLog;
   return {
-    async notify(note) {
+    async notify(note, failed) {
       const body = new URLSearchParams({
         token: options.appToken,
         user: options.userKey,
@@ -68,19 +71,22 @@ export function createPushoverNotifier(options: PushoverOptions): Notifier {
             body: body.toString(),
             signal: AbortSignal.timeout(PUSHOVER_TIMEOUT_MS),
           });
-          // The answer isn't needed; reading it frees the connection.
-          await response.body?.cancel().catch(() => undefined);
-          if (response.ok) return true;
           if (response.status >= 400 && response.status < 500) {
-            log("WARNING", "Pushover refused a notification; not retried.", { status: response.status });
+            const errors = await refusalReasons(response, [options.appToken, options.userKey, ...[...body].flatMap(([field, value]) => (field === "ttl" ? [] : [value]))]);
+            log("WARNING", "Pushover refused a notification; not retried.", { status: response.status, errors });
+            failed?.(errors.join("; ") || `status ${response.status}`);
             return false;
           }
+          // The answer isn't needed; dropping it frees the connection.
+          await response.body?.cancel().catch(() => undefined);
+          if (response.ok) return true;
           outcome = `status ${response.status}`;
         } catch (error) {
           outcome = error instanceof Error ? error.name : "error";
         }
         if (attempt >= 2) {
           log("WARNING", "Pushover didn't take a notification; dropped.", { outcome });
+          failed?.(outcome);
           return false;
         }
         await sleep(PUSHOVER_RETRY_MS);
@@ -89,10 +95,54 @@ export function createPushoverNotifier(options: PushoverOptions): Notifier {
   };
 }
 
+/**
+ * Asks Pushover whether it accepts an account's keys and logs the answer
+ * (#197): keys it refuses would otherwise show only once a notification is
+ * lost. Sends no notification and never throws.
+ */
+export async function checkPushoverKeys(account: string, options: Omit<PushoverOptions, "sleep">): Promise<void> {
+  const fetchFn = options.fetch ?? fetch;
+  const log = options.log ?? serviceLog;
+  let outcome: string;
+  try {
+    const response = await fetchFn(PUSHOVER_VALIDATE_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token: options.appToken, user: options.userKey }).toString(),
+      signal: AbortSignal.timeout(PUSHOVER_TIMEOUT_MS),
+    });
+    if (response.status >= 400 && response.status < 500) {
+      log("ERROR", "Pushover refused the check of the account's keys; notifications may not arrive.", {
+        account,
+        status: response.status,
+        errors: await refusalReasons(response, [options.appToken, options.userKey]),
+      });
+      return;
+    }
+    await response.body?.cancel().catch(() => undefined);
+    if (response.ok) {
+      log("INFO", "Pushover accepts the account's keys.", { account });
+      return;
+    }
+    outcome = `status ${response.status}`;
+  } catch (error) {
+    outcome = error instanceof Error ? error.name : "error";
+  }
+  log("WARNING", "Couldn't check the account's Pushover keys.", { account, outcome });
+}
+
+/** Pushover's reasons for a refusal (its `errors` list), short, and without any of `secrets`; none when the answer has no such list. */
+async function refusalReasons(response: Response, secrets: readonly string[]): Promise<string[]> {
+  const answer = (await response.json().catch(() => undefined)) as { errors?: unknown } | null | undefined;
+  if (!Array.isArray(answer?.errors)) return [];
+  const reasons = answer.errors.filter((e): e is string => typeof e === "string").slice(0, 5);
+  return reasons.map((reason) => cut(secrets.reduce((text, secret) => (secret ? text.replaceAll(secret, "[hidden]") : text), reason), 200));
+}
+
 /** Every kind of email Sifter sends the owner. */
 export type ReplyKind =
   | "previewed" | "applied" | "undone" | "listed" | "rephrase" | "refused" | "asked"
-  | "not-available" | "not-pending" | "too-late" | "failed" | "import-plan" | "import-refused";
+  | "not-available" | "not-pending" | "waiting" | "too-late" | "failed" | "import-plan" | "import-refused";
 
 /** Sifter's own fixed words for each kind, so no text from anyone's email leaves Google. */
 const MESSAGES: Record<ReplyKind, string> = {
@@ -105,6 +155,7 @@ const MESSAGES: Record<ReplyKind, string> = {
   refused: "Sifter didn't make that change. The reason is in Gmail.",
   "not-available": "Sifter can't do that by email yet. Details are in Gmail.",
   "not-pending": "That change was already decided. Details are in Gmail.",
+  waiting: "Your rule waits for the forwarding address to confirm. Details are in Gmail.",
   "too-late": "That change was already applied, so your reply wasn't used. Details are in Gmail.",
   failed: "Sifter couldn't finish your command. Details are in Gmail.",
   "import-plan": "Sifter has a plan for your existing Gmail filters. Answer it in Gmail.",

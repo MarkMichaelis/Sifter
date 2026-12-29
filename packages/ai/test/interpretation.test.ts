@@ -24,8 +24,8 @@ describe("parseInterpretation", () => {
     expect(result).toEqual({ intent: "list" });
   });
 
-  it("refuses forwarding, permanent deletion or any action core doesn't allow", () => {
-    for (const actions of [{ forward: "x@evil.example" }, { delete: true }, { skipInbox: true, forwardTo: "x@evil.example" }]) {
+  it("refuses a malformed forwarding address, permanent deletion or any action core doesn't allow", () => {
+    for (const actions of [{ forward: "x@evil.example" }, { delete: true }, { forwardTo: "a@b.example, c@d.example" }, { forwardTo: "Books <books@b.example>" }, { forwardTo: "my accountant" }]) {
       expect(() =>
         parseInterpretation({ intent: "create", rule: { name: "x", criteria: { from: ["a@b.example"] }, actions } }),
       ).toThrow(AiOutputError);
@@ -112,7 +112,7 @@ describe("INTERPRETATION_JSON_SCHEMA", () => {
   it("offers the model only the actions core allows", () => {
     const actions = (INTERPRETATION_JSON_SCHEMA as any).properties.rule.properties.actions;
     expect(Object.keys(actions.properties).sort()).toEqual(
-      ["addLabels", "markNotImportant", "markRead", "neverSpam", "notify", "notifyLink", "skipInbox", "star", "trash"].sort(),
+      ["addLabels", "forwardTo", "markNotImportant", "markRead", "neverSpam", "notify", "notifyLink", "skipInbox", "star", "trash"].sort(),
     );
     expect(actions.additionalProperties).toBe(false);
   });

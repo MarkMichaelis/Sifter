@@ -88,7 +88,7 @@ Write the settings file, `sifter-config.json`, on your own machine or in Cloud S
 | `firestoreDatabase` | Optional. The Firestore database ID; default `(default)`. |
 | `ai` | `provider` (`gemini` or `claude`), the Vertex AI `model` ID, and its Vertex AI `location` (such as `us-central1`, or `global`). |
 | `context` | Optional. What the AI is told about you: `accounts`, `organizations` (a name and its domains), `commonSenders` and `notes`. At most 8 KB. |
-| `accounts` | One entry per Workspace mailbox: its `address`, any `aliases` you send from in it (send-as addresses), optionally `pushover` (see the end of this row), and optionally `spreadsheetId`. Leave `spreadsheetId` out: Sifter makes a "Sifter rules" Sheet in the mailbox's Drive the first time it is needed and remembers it. Set it only to point Sifter back at a Sheet it made earlier. `pushover` is `{ "userKey": "...", "appToken": "..." }`: your Pushover user key, and the token of an application you create for Sifter at pushover.net. With it, Sifter pushes verification codes from that mailbox's new mail (add `"codes": false` to stop that). Add `"replies": true` to also get a note for each email Sifter puts in that inbox. The keys also let a rule push matching new mail ("push security alerts to my phone and delete them"), with no other setting. No address may contain `+`. |
+| `accounts` | One entry per Workspace mailbox: its `address`, any `aliases` whose `+sift` and `+sifter` addresses should also take commands (an address you only send commands from needs no entry: Sifter accepts each one Gmail lists as confirmed under "Send mail as"), optionally `pushover` (see the end of this row), and optionally `spreadsheetId`. Leave `spreadsheetId` out: Sifter makes a "Sifter rules" Sheet in the mailbox's Drive the first time it is needed and remembers it. Set it only to point Sifter back at a Sheet it made earlier. `pushover` is `{ "userKey": "...", "appToken": "..." }`: your Pushover user key, and the token of an application you create for Sifter at pushover.net. With it, Sifter pushes verification codes from that mailbox's new mail (add `"codes": false` to stop that). Add `"replies": true` to also get a note for each email Sifter puts in that inbox. The keys also let a rule push matching new mail ("push security alerts to my phone and delete them"), with no other setting. No address may contain `+`. |
 
 Then, in Cloud Shell, from the `Sifter` folder (`cd ~/Sifter` in a new session), with PowerShell installed as in step 2:
 
@@ -116,13 +116,24 @@ Each Workspace domain's admin does this once, in the [Admin console](https://adm
    https://www.googleapis.com/auth/gmail.modify,https://www.googleapis.com/auth/gmail.settings.basic,https://www.googleapis.com/auth/drive.file
    ```
 
+   To let Sifter add forwarding addresses for you, add this one too (see the table):
+
+   ```
+   https://www.googleapis.com/auth/gmail.settings.sharing
+   ```
+
 5. Click **Authorize**.
+
+To add a scope later, choose **Edit** on the client ID's row, add it, and click **Authorize**. A change can take up to 24 hours.
 
 | Scope | Why Sifter needs it |
 | --- | --- |
 | `gmail.modify` | Read headers, apply labels, archive, mark read, move to Trash, and send previews and confirmations. Can't permanently delete. |
-| `gmail.settings.basic` | Create, list and delete filters and labels. Google also allows this scope to create a filter that forwards to an address already verified for forwarding; Sifter's code can't express forwarding at all, and that, not the scope, is the guarantee. |
+| `gmail.settings.basic` | Create, list and delete filters and labels. It also covers reading the addresses the mailbox can send as, reading its forwarding addresses, and creating a filter that forwards to one already accepted there, which a forwarding rule does. It can't add a forwarding address. |
 | `drive.file` | Create and update the rule log Sheet and the filter backups, limited to files Sifter itself creates. |
+| `gmail.settings.sharing` (optional) | Add a forwarding address when you say yes to a rule that forwards to a new one, so Gmail emails it a link to confirm. Without it, you add the address in Gmail's settings yourself. |
+
+> **Weigh `gmail.settings.sharing` first.** Google has no narrower scope for adding a forwarding address. This one also allows forwarding a whole mailbox and giving someone else access to it. Sifter asks for it in a separate token and uses it only to add an address you approved, but the permission itself is wider. Everything else works without it.
 
 > **What domain-wide delegation covers.** Authorizing the client ID lets Sifter's runtime account act on **every mailbox in that domain**, not only the accounts listed in step 5. Sifter's code only touches the configured accounts, but the permission itself is domain-wide. That is fine for a domain where you are the only user. For a domain with other people's mailboxes, weigh it first: the alternative is per-user sign-in (OAuth consent with refresh tokens kept in Secret Manager), which limits access to the mailboxes that signed in.
 

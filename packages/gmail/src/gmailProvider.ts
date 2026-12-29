@@ -1,8 +1,10 @@
 import { randomBytes } from "node:crypto";
-import { Actions, Criteria, toGmailFilterAction, toGmailFilterCriteria, toGmailSearchQuery, type ExistingFilter, type GmailFilterCriteria } from "@sifter/core";
-import type { TokenSource } from "./delegatedTokens.js";
+import { Actions, Criteria, toGmailFilterAction, toGmailFilterCriteria, toGmailSearchQuery, withTrash, type ExistingFilter, type GmailFilterCriteria } from "@sifter/core";
+import { DelegationRefusedError, type TokenSource } from "./delegatedTokens.js";
 import {
   HistoryExpiredError,
+  type ForwardingAddress,
+  type MailboxChanges,
   type MailLink,
   type MailMessage,
   type MailProvider,
@@ -37,6 +39,8 @@ export class GmailApiError extends Error {
 export interface GmailProviderOptions {
   account: string;
   tokens: TokenSource;
+  /** Tokens for the one call that needs `gmail.settings.sharing`, adding a forwarding address; without it, none can be added. */
+  sharingTokens?: TokenSource;
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
 }
@@ -52,16 +56,19 @@ interface Request {
    * so the caller's own repeat-safe path decides instead.
    */
   retryUnsure?: boolean;
+  /** The tokens to call with, when not the usual ones. */
+  tokens?: TokenSource;
 }
 
 /**
  * MailProvider over the Gmail REST API, called with plain `fetch`. Every rule
  * passes through `core`'s schema and compilers here, so nothing reaches Gmail
- * that the schema can't express (no forwarding, no permanent deletion).
+ * that the schema can't express (no permanent deletion).
  */
 export class GmailProvider implements MailProvider {
   readonly account: string;
   private readonly tokens: TokenSource;
+  private readonly sharingTokens: TokenSource | undefined;
   private readonly fetch: typeof fetch;
   private readonly sleep: (ms: number) => Promise<void>;
   private labels: Promise<Map<string, string>> | undefined;
@@ -69,13 +76,15 @@ export class GmailProvider implements MailProvider {
   constructor(options: GmailProviderOptions) {
     this.account = options.account;
     this.tokens = options.tokens;
+    this.sharingTokens = options.sharingTokens;
     this.fetch = options.fetch ?? fetch;
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   }
 
-  async listAddedMessages(startHistoryId: string): Promise<{ messageIds: string[]; historyId: string }> {
+  async listAddedMessages(startHistoryId: string): Promise<MailboxChanges> {
     const messageIds: string[] = [];
     const seen = new Set<string>();
+    const archivedThreadIds = new Set<string>();
     let historyId: string | undefined;
     let pageToken: string | undefined;
     do {
@@ -83,7 +92,7 @@ export class GmailProvider implements MailProvider {
       try {
         page = await this.call<HistoryPage>("history.list", {
           path: "/history",
-          query: { startHistoryId, historyTypes: "messageAdded", maxResults: LIST_PAGE_LIMIT, pageToken },
+          query: { startHistoryId, historyTypes: ["messageAdded", "labelRemoved"], maxResults: LIST_PAGE_LIMIT, pageToken },
         });
       } catch (error) {
         if (error instanceof GmailApiError && error.status === 404) throw new HistoryExpiredError(startHistoryId);
@@ -98,11 +107,16 @@ export class GmailProvider implements MailProvider {
             messageIds.push(id);
           }
         }
+        // A message taken out of the inbox (archived or trashed): its thread may now be archived as a whole (decision 80).
+        for (const removed of record.labelsRemoved ?? []) {
+          const threadId = removed.message?.threadId;
+          if (threadId && removed.labelIds?.includes("INBOX")) archivedThreadIds.add(threadId);
+        }
       }
       pageToken = page.nextPageToken;
     } while (pageToken);
     if (!historyId) throw new GmailApiError(200, "history.list", "the response had no historyId");
-    return { messageIds, historyId };
+    return { messageIds, archivedThreadIds: [...archivedThreadIds], historyId };
   }
 
   async getMessage(id: string, options: { headers?: readonly string[]; body?: boolean } = {}): Promise<MailMessage> {
@@ -124,10 +138,12 @@ export class GmailProvider implements MailProvider {
   }
 
   async search(criteria: Criteria, options: SearchOptions = {}): Promise<{ ids: string[]; estimatedTotal: number }> {
-    const query = toGmailSearchQuery(Criteria.parse(criteria));
+    const search = toGmailSearchQuery(Criteria.parse(criteria));
+    const query = options.includeTrash ? withTrash(search) : search;
     const scopes = [
       ...(options.inboxOnly ? ["in:inbox"] : []),
       ...(options.receivedSince !== undefined ? [`after:${Math.floor(options.receivedSince / 1000)}`] : []),
+      ...(options.receivedBefore !== undefined ? [`before:${Math.ceil(options.receivedBefore / 1000)}`] : []),
     ];
     const q = scopes.length ? `(${query}) ${scopes.join(" ")}` : query;
     const max = options.max ?? 100;
@@ -138,7 +154,7 @@ export class GmailProvider implements MailProvider {
     do {
       const page = await this.call<{ messages?: { id: string }[]; nextPageToken?: string; resultSizeEstimate?: number }>(
         "messages.list",
-        { path: "/messages", query: { q, maxResults: Math.min(max - ids.length, LIST_PAGE_LIMIT), pageToken, ...(options.includeSpamTrash ? { includeSpamTrash: "true" } : {}) } },
+        { path: "/messages", query: { q, maxResults: Math.min(max - ids.length, LIST_PAGE_LIMIT), pageToken, ...(options.includeSpamTrash || options.includeTrash ? { includeSpamTrash: "true" } : {}) } },
       );
       if (!ids.length) estimatedTotal = page.resultSizeEstimate ?? 0;
       ids.push(...(page.messages ?? []).map((m) => m.id));
@@ -151,8 +167,8 @@ export class GmailProvider implements MailProvider {
     if (!ids.length) return;
     const parsed = Actions.parse(actions);
     // Trash goes through the trash call, which Gmail treats as the user's own move to Trash.
-    // A notification is Sifter's own action, never a Gmail change.
-    const { trash, notify: _notify, notifyLink: _link, ...rest } = parsed;
+    // A notification is Sifter's own action, never a Gmail change, and existing mail is never forwarded.
+    const { trash, notify: _notify, notifyLink: _link, forwardTo: _forward, ...rest } = parsed;
     const hasOther = Object.values(rest).some((v) => v !== undefined && v !== false);
     if (hasOther) {
       const labelIds = await this.labelIdsFor(rest.addLabels ?? []);
@@ -247,6 +263,55 @@ export class GmailProvider implements MailProvider {
     }));
   }
 
+  async listForwardingAddresses(): Promise<ForwardingAddress[]> {
+    const listed = await this.call<{ forwardingAddresses?: { forwardingEmail: string; verificationStatus?: string }[] }>(
+      "forwardingAddresses.list",
+      { path: "/settings/forwardingAddresses" },
+    );
+    return (listed.forwardingAddresses ?? []).map((f) => ({ address: f.forwardingEmail.toLowerCase(), accepted: f.verificationStatus === "accepted" }));
+  }
+
+  async listSendAsAddresses(): Promise<string[]> {
+    const listed = await this.call<{ sendAs?: { sendAsEmail: string; isPrimary?: boolean; verificationStatus?: string }[] }>("sendAs.list", { path: "/settings/sendAs" });
+    // Gmail gives the primary address no verification status.
+    return (listed.sendAs ?? []).filter((s) => s.isPrimary || s.verificationStatus === "accepted").map((s) => s.sendAsEmail.toLowerCase());
+  }
+
+  async canAddForwardingAddress(): Promise<boolean> {
+    if (!this.sharingTokens) return false;
+    try {
+      await this.sharingTokens.getToken(this.account);
+      return true;
+    } catch (error) {
+      if (error instanceof DelegationRefusedError) return false;
+      throw error;
+    }
+  }
+
+  async addForwardingAddress(address: string): Promise<ForwardingAddress> {
+    if (!this.sharingTokens) throw new Error("Sifter isn't set up to add forwarding addresses.");
+    // The schema's own check: one plain address, in lower case.
+    const forwardingEmail = Actions.parse({ forwardTo: address }).forwardTo!;
+    const listed = async () => (await this.listForwardingAddresses()).find((f) => f.address === forwardingEmail);
+    const existing = await listed();
+    if (existing) return existing;
+    try {
+      const added = await this.call<{ verificationStatus?: string }>("forwardingAddresses.create", {
+        method: "POST",
+        path: "/settings/forwardingAddresses",
+        body: { forwardingEmail },
+        tokens: this.sharingTokens,
+        // It may have emailed the address before it failed; the list says whether it did.
+        retryUnsure: false,
+      });
+      return { address: forwardingEmail, accepted: added.verificationStatus === "accepted" };
+    } catch (error) {
+      const found = await listed().catch(() => undefined);
+      if (found) return found;
+      throw error;
+    }
+  }
+
   async deleteFilter(id: string): Promise<void> {
     try {
       await this.call("filters.delete", { method: "DELETE", path: `/settings/filters/${encodeURIComponent(id)}` });
@@ -256,7 +321,8 @@ export class GmailProvider implements MailProvider {
   }
 
   async send(message: OutgoingMessage): Promise<{ id: string; threadId: string }> {
-    const raw = Buffer.from(buildMime(message), "utf8").toString("base64url");
+    // Named, because Gmail would otherwise send from the mailbox's default send-as address, which can be another one.
+    const raw = Buffer.from(`From: ${this.account}\r\n${buildMime(message)}`, "utf8").toString("base64url");
     return this.call<{ id: string; threadId: string }>("messages.send", {
       method: "POST",
       path: "/messages/send",
@@ -333,9 +399,10 @@ export class GmailProvider implements MailProvider {
       else url.searchParams.set(key, String(value));
     }
     const retryUnsure = request.retryUnsure ?? true;
+    const tokens = request.tokens ?? this.tokens;
     let refreshedToken = false;
     for (let attempt = 1; ; attempt++) {
-      const token = await this.tokens.getToken(this.account);
+      const token = await tokens.getToken(this.account);
       let res: Response;
       try {
         res = await this.fetch(url, {
@@ -362,7 +429,7 @@ export class GmailProvider implements MailProvider {
       const body = await res.text().catch(() => "");
       if (res.status === 401 && !refreshedToken) {
         refreshedToken = true;
-        this.tokens.invalidate(this.account);
+        tokens.invalidate(this.account);
         attempt--;
         continue;
       }
@@ -413,7 +480,10 @@ export function assertFilterLabels(actions: Actions): void {
 }
 
 interface HistoryPage {
-  history?: { messagesAdded?: { message?: { id?: string } }[] }[];
+  history?: {
+    messagesAdded?: { message?: { id?: string } }[];
+    labelsRemoved?: { message?: { id?: string; threadId?: string }; labelIds?: string[] }[];
+  }[];
   historyId?: string;
   nextPageToken?: string;
 }

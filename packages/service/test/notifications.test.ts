@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   HistoryExpiredError,
   InMemoryProcessingStateStore,
+  MAX_ARCHIVED_THREADS_PER_RUN,
   NotificationProcessor,
   type MailboxHistory,
   type MessageHandler,
@@ -18,6 +19,13 @@ class FakeHistory implements MailboxHistory {
   /** Message IDs reported again in every later range, as overlapping history records can. */
   readonly reReported: string[] = [];
   private readonly added: { id: string; at: bigint }[] = [];
+  private readonly archived: { threadId: string; at: bigint }[] = [];
+
+  archive(threadId: string): string {
+    this.latest += 10n;
+    this.archived.push({ threadId, at: this.latest });
+    return String(this.latest);
+  }
 
   add(id: string): string {
     this.latest += 10n;
@@ -31,6 +39,7 @@ class FakeHistory implements MailboxHistory {
     const start = BigInt(startHistoryId);
     return {
       messageIds: [...this.reReported, ...this.added.filter((m) => m.at > start).map((m) => m.id)],
+      archivedThreadIds: this.archived.filter((t) => t.at > start).map((t) => t.threadId),
       historyId: String(this.latest),
     };
   }
@@ -532,5 +541,75 @@ describe("InMemoryProcessingStateStore", () => {
     const store = new InMemoryProcessingStateStore();
     await expect(store.advanceCursor(ACCOUNT, "abc")).rejects.toThrow(/history ID/);
     expect(await store.getCursor(ACCOUNT)).toBeUndefined();
+  });
+});
+
+describe("NotificationProcessor and archived conversations", () => {
+  function withArchive(onArchived: (account: string, threadId: string) => Promise<void>, now: () => number = () => 1_000) {
+    const history = new FakeHistory();
+    const store = new InMemoryProcessingStateStore();
+    const order: string[] = [];
+    const processor = new NotificationProcessor(history, store, async (_a, m) => void order.push(`message ${m}`), {
+      now,
+      handlerTimeoutMs: 60_000,
+      onArchived: async (account, threadId) => {
+        order.push(`archived ${threadId}`);
+        await onArchived(account, threadId);
+      },
+    });
+    return { history, store, order, processor };
+  }
+
+  it("hands each archived conversation to the archive handler once, after the new messages", async () => {
+    const t = withArchive(async () => undefined);
+    await t.store.advanceCursor(ACCOUNT, t.history.add("old"));
+    t.history.archive("t1");
+    t.history.add("m1");
+    t.history.archive("t2");
+    const latest = t.history.archive("t1");
+    await t.processor.process({ emailAddress: ACCOUNT, historyId: latest });
+    expect(t.order).toEqual(["message m1", "archived t1", "archived t2"]);
+    expect(await t.store.getCursor(ACCOUNT)).toBe(latest);
+  });
+
+  it("logs a failed clean-up and moves on, so it never holds the cursor or later commands", async () => {
+    const t = withArchive(async (_a, threadId) => {
+      if (threadId === "t1") throw new Error("Gmail is busy");
+    });
+    await t.store.advanceCursor(ACCOUNT, t.history.add("old"));
+    t.history.archive("t1");
+    const latest = t.history.archive("t2");
+    await expect(t.processor.process({ emailAddress: ACCOUNT, historyId: latest })).resolves.toMatchObject({ status: "processed" });
+    expect(t.order).toEqual(["archived t1", "archived t2"]);
+    expect(await t.store.getCursor(ACCOUNT)).toBe(latest);
+  });
+
+  it("checks at most the capped number of threads per run and still moves the cursor", async () => {
+    const t = withArchive(async () => undefined);
+    await t.store.advanceCursor(ACCOUNT, t.history.add("old"));
+    let latest = "";
+    for (let i = 0; i < MAX_ARCHIVED_THREADS_PER_RUN + 5; i++) latest = t.history.archive(`t${i}`);
+    await t.processor.process({ emailAddress: ACCOUNT, historyId: latest });
+    expect(t.order).toHaveLength(MAX_ARCHIVED_THREADS_PER_RUN);
+    expect(await t.store.getCursor(ACCOUNT)).toBe(latest);
+  });
+
+  it("skips the remaining threads once the time budget is used, and still moves the cursor", async () => {
+    let clock = 1_000;
+    const t = withArchive(async () => void (clock += 70_000), () => clock);
+    await t.store.advanceCursor(ACCOUNT, t.history.add("old"));
+    t.history.archive("t1");
+    const latest = t.history.archive("t2");
+    await t.processor.process({ emailAddress: ACCOUNT, historyId: latest });
+    expect(t.order).toEqual(["archived t1"]);
+    expect(await t.store.getCursor(ACCOUNT)).toBe(latest);
+  });
+
+  it("ignores archived conversations when no archive handler is set", async () => {
+    const { history, store, processor, handled } = setup();
+    await store.advanceCursor(ACCOUNT, history.add("old"));
+    const latest = history.archive("t1");
+    await expect(processor.process({ emailAddress: ACCOUNT, historyId: latest })).resolves.toMatchObject({ status: "processed", handled: 0 });
+    expect(handled).toEqual([]);
   });
 });

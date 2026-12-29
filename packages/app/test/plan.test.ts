@@ -63,6 +63,34 @@ describe("planRule", () => {
     expect(mail.filters.size).toBe(0);
   });
 
+  it("counts and marks deleted mail still in Trash, but not Spam or Sifter's own trashed mail (#202)", async () => {
+    const { app, mail } = setup();
+    const headers = { From: "Shop <news@shop.example>", To: "user@example.com", Subject: "Sale" };
+    mail.addMessage({ headers, labelIds: ["INBOX"], internalDate: 1 });
+    // Trash wins over any other label the message still has.
+    const trashed = mail.addMessage({ headers: { ...headers, Subject: "Deleted sale" }, labelIds: ["TRASH", "INBOX"], internalDate: 2 });
+    mail.addMessage({ headers, labelIds: ["TRASH", mail.labelId("_sift/commands")], internalDate: 3 });
+    mail.addMessage({ headers, labelIds: ["SPAM"], internalDate: 4 });
+    const change = await app.planRule(ctx, { name: "Shop", criteria: { from: ["news@shop.example"] }, actions: { skipInbox: true } }, { changeId: "cmd-t", processInbox: false });
+    expect(change.preview.total).toBe(2);
+    expect(change.preview.rows.map((r) => [r.subject, r.location])).toEqual([["Deleted sale", "trash"], ["Sale", "inbox"]]);
+    // The filter itself is unchanged.
+    expect(change.preview.query).toBe("from:(news@shop.example)");
+    expect((await mail.getMessage(trashed)).labelIds).toContain("TRASH");
+  });
+
+  it("applying to the inbox leaves deleted mail as it is (#202)", async () => {
+    const { app, mail } = setup();
+    const headers = { From: "Shop <news@shop.example>", To: "user@example.com", Subject: "Sale" };
+    const live = mail.addMessage({ headers, labelIds: ["INBOX"] });
+    const trashed = mail.addMessage({ headers, labelIds: ["TRASH", "UNREAD"] });
+    await app.planRule(ctx, { name: "Shop", criteria: { from: ["news@shop.example"] }, actions: { skipInbox: true, markRead: true, addLabels: ["Shop"] } }, { changeId: "cmd-t", processInbox: true });
+    const applied = await app.apply(ctx, "cmd-t", 1);
+    expect(applied.result?.processed).toBe(1);
+    expect((await mail.getMessage(live)).labelIds).not.toContain("INBOX");
+    expect((await mail.getMessage(trashed)).labelIds).toEqual(["TRASH", "UNREAD"]);
+  });
+
   it("plans one filter per label, since a Gmail filter adds only one", async () => {
     const { app } = setup();
     const change = await app.planRule(

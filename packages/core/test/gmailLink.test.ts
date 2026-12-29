@@ -5,11 +5,17 @@ describe("gmailSearchLink", () => {
   it("opens the rule's Gmail search in the account's own Gmail", () => {
     const link = gmailSearchLink("user@example.com", { listId: ["billing.acme.example"], subjectWords: "March invoice" });
     expect(link).toEqual({
-      url: "https://mail.google.com/mail/?authuser=user%40example.com#search/subject%3A%28March%20invoice%29%20list%3Abilling.acme.example",
-      phoneUrl: "https://mail.google.com/mail/mu/mp/?authuser=user%40example.com#tl/search/subject%3A%28March%20invoice%29%20list%3Abilling.acme.example",
-      query: "subject:(March invoice) list:billing.acme.example",
+      url: "https://mail.google.com/mail/?authuser=user%40example.com#search/%28subject%3A%28March%20invoice%29%20list%3Abilling.acme.example%29%20in%3Aanywhere%20-in%3Aspam%20%7B-in%3Atrash%20-label%3A_sift-commands%7D",
+      phoneUrl: "https://mail.google.com/mail/mu/mp/?authuser=user%40example.com#tl/search/%28subject%3A%28March%20invoice%29%20list%3Abilling.acme.example%29%20in%3Aanywhere%20-in%3Aspam%20%7B-in%3Atrash%20-label%3A_sift-commands%7D",
+      query: "(subject:(March invoice) list:billing.acme.example) in:anywhere -in:spam {-in:trash -label:_sift-commands}",
       withoutHeader: false,
     });
+  });
+
+  it("covers mail in Trash, but not Spam or Sifter's own trashed mail (#202)", () => {
+    const link = gmailSearchLink("user@example.com", { from: ["a@b.example"], hasWords: "x OR y" }) as { query: string };
+    // The rule's search is in brackets, so an OR in it can't widen the places searched.
+    expect(link.query).toBe("(from:(a@b.example) (x OR y)) in:anywhere -in:spam {-in:trash -label:_sift-commands}");
   });
 
   it("gives a phone link in Gmail's mobile web format, which the Gmail app doesn't take over (#148)", () => {
@@ -46,13 +52,13 @@ describe("gmailSearchLink", () => {
   it("searches a header rule's other criteria, since Gmail search can't match the header, and says so", () => {
     const link = gmailSearchLink("user@example.com", { from: ["family@example.org"], header: { name: "X-Original-From", value: "news@shop.example" } });
     expect(link?.withoutHeader).toBe(true);
-    expect(link?.query).toBe("from:(family@example.org)");
+    expect(link?.query).toBe("(from:(family@example.org)) in:anywhere -in:spam {-in:trash -label:_sift-commands}");
     expect(link?.url).not.toMatch(/header/i);
   });
 
   it("encodes the brackets, so a mail app can't drop a trailing ) and cut the search", () => {
     const link = gmailSearchLink("user@example.com", { from: ["news@shop.example"] });
-    expect(link?.url).toBe("https://mail.google.com/mail/?authuser=user%40example.com#search/from%3A%28news%40shop.example%29");
+    expect(link?.url).toBe("https://mail.google.com/mail/?authuser=user%40example.com#search/%28from%3A%28news%40shop.example%29%29%20in%3Aanywhere%20-in%3Aspam%20%7B-in%3Atrash%20-label%3A_sift-commands%7D");
     expect(link?.url).not.toMatch(/[()!'*]/);
   });
 

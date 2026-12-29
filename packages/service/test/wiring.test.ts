@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
-import { FakeMailProvider } from "@sifter/gmail";
+import { describe, expect, it, vi } from "vitest";
+import { FakeMailProvider, GmailApiError } from "@sifter/gmail";
 import type { AiClient, Interpretation } from "@sifter/ai";
-import { InMemoryChangeStore, InMemoryImportPlanStore, InMemoryRuleStore } from "@sifter/app";
+import { InMemoryChangeStore, InMemoryImportPlanStore, InMemoryRuleStore, type StoredRule } from "@sifter/app";
 import { parseConfig } from "../src/config.js";
 import { COMMAND_LABEL } from "../src/cleanup.js";
 import { SIFTER_IMPORT_HEADER } from "../src/commandIntake.js";
@@ -9,7 +9,7 @@ import { FIRST_IMPORT_ID } from "../src/firstRun.js";
 import { InMemoryProcessingStateStore } from "../src/notifications.js";
 import type { PushNote } from "../src/pushover.js";
 import { RetryLaterError } from "../src/server.js";
-import { createHandlers, productionDependencies } from "../src/wiring.js";
+import { createHandlers, productionDependencies, STATUS_WAIT_MS } from "../src/wiring.js";
 
 const ACCOUNT = "user@example.com";
 const NOW = Date.UTC(2026, 11, 7);
@@ -38,7 +38,8 @@ function setup() {
   const listRules = rules.listRules.bind(rules);
   // enforceRules lists the account's rules for every message it checks.
   rules.listRules = async (account) => (enforced.push(account), listRules(account));
-  const ai: AiClient = { interpret: async () => createRule };
+  const script = { interpretation: createRule };
+  const ai: AiClient = { interpret: async () => script.interpretation };
   const processing = new InMemoryProcessingStateStore();
   const providers: string[] = [];
   const prepared: string[] = [];
@@ -60,7 +61,7 @@ function setup() {
       internalDate: NOW,
     });
   }
-  return { mail, topics, changes, rules, enforced, providers, prepared, handlers, command };
+  return Object.assign(script, { mail, topics, changes, rules, enforced, providers, prepared, handlers, command });
 }
 
 describe("the wired service", () => {
@@ -86,6 +87,121 @@ describe("the wired service", () => {
     expect(new Set(t.providers)).toEqual(new Set([ACCOUNT]));
   });
 
+  describe("a command from a group's address set up in Gmail (decision 92)", () => {
+    const GROUP = "household@example.com";
+    const send = (t: ReturnType<typeof setup>, extra: Record<string, string> = {}, text = "Skip the inbox for Acme billing.") =>
+      t.mail.addMessage({
+        threadId: "t1",
+        labelIds: ["SENT"],
+        headers: { From: `The Users <${GROUP}>`, To: "user+sifter@example.com", Subject: "Sifter", "Message-ID": "<cmd-9@mail.example.com>", ...extra },
+        text,
+        internalDate: NOW,
+      });
+    const notify = (t: ReturnType<typeof setup>) => t.handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: t.mail.historyId });
+
+    it("is previewed, applied and cleaned up, with every reply sent to the Sifter address and none to the group", async () => {
+      const t = setup();
+      await t.handlers.onDailyJob();
+      t.mail.sendAsAddresses.push(GROUP);
+      const id = send(t);
+      await notify(t);
+      expect((await t.changes.get(ACCOUNT, id))?.status).toBe("pending");
+      const preview = (await t.mail.getThread("t1", ["Message-ID"])).find((m) => m.id !== id)!;
+      const yes = send(t, { "Message-ID": "<cmd-10@mail.example.com>", "In-Reply-To": preview.headers.find((h) => h.name === "Message-ID")!.value }, "yes");
+      await notify(t);
+      expect((await t.changes.get(ACCOUNT, id))?.status).toBe("applied");
+      expect(t.mail.sent.length).toBe(2);
+      for (const sent of t.mail.sent) expect(sent.to).toEqual(["user+sifter@example.com"]);
+      const labels = new Map((await t.mail.getThread("t1", [])).map((m) => [m.id, m.labelIds]));
+      for (const command of [id, yes]) expect(labels.get(command)).toContain("TRASH");
+    });
+
+    it("goes to Trash with Sifter's reply once you archive the conversation", async () => {
+      const t = setup();
+      await t.handlers.onDailyJob();
+      t.mail.sendAsAddresses.push(GROUP);
+      const id = send(t);
+      await notify(t);
+      t.mail.archiveThread("t1");
+      await notify(t);
+      for (const m of await t.mail.getThread("t1", [])) expect([m.id, m.labelIds]).toEqual([m.id, expect.arrayContaining(["TRASH"])]);
+      expect(id).toBeTruthy();
+    });
+
+    it("gets one reply naming the address to use when Gmail doesn't list the sender, and changes nothing", async () => {
+      const t = setup();
+      await t.handlers.onDailyJob();
+      const id = send(t);
+      await notify(t);
+      await t.handlers.onDailyJob();
+      expect(await t.changes.get(ACCOUNT, id)).toBeUndefined();
+      expect(t.mail.sent).toHaveLength(1);
+      const [sent] = t.mail.sent;
+      expect(sent!.to).toEqual(["user+sifter@example.com"]);
+      expect(sent!.threadId).toBe("t1");
+      expect(sent!.text).toContain(GROUP);
+      expect(sent!.text).toContain(ACCOUNT);
+    });
+
+    it("is told to use the mailbox's own address when Gmail won't list the others", async () => {
+      const t = setup();
+      await t.handlers.onDailyJob();
+      t.mail.listSendAsAddresses = async () => { throw new GmailApiError(403, "sendAs.list", "Insufficient Permission"); };
+      send(t);
+      await notify(t);
+      expect(t.mail.sent.map((m) => m.text)).toEqual([expect.stringContaining(`send the command again from ${ACCOUNT}.`)]);
+      expect(t.mail.sent[0]!.text).not.toContain("Send mail as");
+    });
+
+    it("isn't sent a second reply when the message is handled again", async () => {
+      const t = setup();
+      await t.handlers.onDailyJob();
+      const id = send(t);
+      const reply = t.mail.showInInbox.bind(t.mail);
+      let failed = false;
+      t.mail.showInInbox = async (ids) => {
+        if (!failed) {
+          failed = true;
+          throw new GmailApiError(503, "messages.batchModify", "Unavailable");
+        }
+        return reply(ids);
+      };
+      await expect(notify(t)).rejects.toThrow();
+      await notify(t);
+      expect(t.mail.sent).toHaveLength(1);
+      expect((await t.mail.getThread("t1", [])).find((m) => m.id !== id)!.labelIds).toContain("INBOX");
+    });
+
+    it("is neither obeyed nor answered when it arrived through the group", async () => {
+      const t = setup();
+      await t.handlers.onDailyJob();
+      t.mail.sendAsAddresses.push(GROUP);
+      const id = send(t, { "Delivered-To": ACCOUNT, "X-Original-From": "stranger@else.example" });
+      await notify(t);
+      expect(await t.changes.get(ACCOUNT, id)).toBeUndefined();
+      expect(t.mail.sent).toEqual([]);
+    });
+  });
+
+  it("moves the command and Sifter's reply to Trash once you archive the conversation (decision 80)", async () => {
+    const t = setup();
+    await t.handlers.onDailyJob();
+    const newsletter = t.mail.addMessage({ threadId: "t1", labelIds: ["INBOX"], headers: { From: "news@shop.example", Subject: "Weekly" } });
+    const id = t.command("Label mail from the Acme billing list Receipts and skip the inbox.");
+    await t.handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: t.mail.historyId });
+    const thread = async () => t.mail.getThread("t1", []);
+    const reply = (await thread()).find((m) => m.id !== id && m.id !== newsletter)!;
+    expect(reply.labelIds).toContain("INBOX");
+
+    t.mail.archiveThread("t1");
+    await t.handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: t.mail.historyId });
+
+    const after = new Map((await thread()).map((m) => [m.id, m.labelIds]));
+    expect(after.get(id)).toContain("TRASH");
+    expect(after.get(reply.id)).toContain("TRASH");
+    expect(after.get(newsletter)).not.toContain("TRASH");
+  });
+
   it("handles a message once, however many notifications name it", async () => {
     const t = setup();
     await t.handlers.onDailyJob();
@@ -94,6 +210,50 @@ describe("the wired service", () => {
     await t.handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId });
     await t.handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId });
     expect(t.mail.sent).toHaveLength(1);
+  });
+});
+
+describe("a rule waiting for a forwarding address", () => {
+  it("is finished by the daily job once the address has confirmed", async () => {
+    const t = setup();
+    t.mail.mayAddForwarding = true;
+    t.interpretation = { intent: "create", rule: { name: "Acme", criteria: { from: ["billing@acme.example"] }, actions: { forwardTo: "books@else.example" } } };
+    await t.handlers.onDailyJob();
+    const id = t.command("Forward mail from billing@acme.example to books@else.example.");
+    await t.handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: t.mail.historyId });
+    const change = (await t.changes.get(ACCOUNT, id))!;
+    await t.changes.replace({ ...change, waitingSince: NOW }, 1);
+    await t.changes.setWaiting(ACCOUNT, id, true);
+    t.mail.forwardingAddresses.push({ address: "books@else.example", accepted: true });
+    await t.handlers.onDailyJob();
+    expect((await t.changes.get(ACCOUNT, id))?.status).toBe("applied");
+    expect(await t.changes.listWaiting(ACCOUNT)).toEqual([]);
+  });
+
+  it("asks for the sharing scope in a token of its own, so leaving it unauthorized breaks nothing else", async () => {
+    const scopes: string[] = [];
+    const deps = productionDependencies(config, {
+      fetch: async (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/email")) return new Response("runtime@my-sifter.iam.gserviceaccount.com");
+        if (url.endsWith("/token") && url.startsWith("http://metadata")) return Response.json({ access_token: "runtime", expires_in: 3600 });
+        if (url.endsWith(":signJwt")) {
+          const { payload } = JSON.parse(String(init?.body)) as { payload: string };
+          scopes.push((JSON.parse(payload) as { scope: string }).scope);
+          return Response.json({ signedJwt: scopes.at(-1) });
+        }
+        if (url.startsWith("https://oauth2.googleapis.com/")) {
+          return String(init?.body).includes("sharing") ? Response.json({ error: "unauthorized_client" }, { status: 401 }) : Response.json({ access_token: "mailbox", expires_in: 3600 });
+        }
+        return Response.json({});
+      },
+    });
+    const mail = deps.mailFor(ACCOUNT);
+    expect(await mail.canAddForwardingAddress()).toBe(false);
+    expect(await mail.listForwardingAddresses()).toEqual([]);
+    expect(scopes).toHaveLength(2);
+    expect(scopes[0]).toBe("https://www.googleapis.com/auth/gmail.settings.sharing");
+    expect(scopes[1]).not.toContain("sharing");
   });
 });
 
@@ -139,7 +299,7 @@ describe("two accounts", () => {
     });
     await handlers.onGmailNotification({ emailAddress: "b@example.com", historyId: mails["b@example.com"].historyId });
     expect(await changes.get("b@example.com", other)).toBeUndefined();
-    expect(mails["b@example.com"].sent).toHaveLength(0);
+    expect(mails["b@example.com"].sent.map((m) => m.text)).toEqual([expect.stringContaining("Sifter didn't use this command, because you sent it from a@example.com.")]);
   });
 
   it("still renew the watch of an account that can't be made ready, then report it so the job is retried", async () => {
@@ -394,6 +554,116 @@ describe("Pushover notifications", () => {
     expect(t.notes.map((n) => n.note)).toEqual([{ title: "Code from acme.example", message: "482913", ttl: 900 }]);
   });
 
+  it("put what became of a code email in the account's Status tab, and never fail or wait long for it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const mail = new FakeMailProvider(ACCOUNT);
+      const rules = new InMemoryRuleStore();
+      const handlers = createHandlers(withPushover, {
+        mailFor: () => mail,
+        ai: { interpret: async () => createRule },
+        changes: new InMemoryChangeStore(),
+        rules,
+        processing: new InMemoryProcessingStateStore(),
+        notifierFor: () => ({ notify: async (_note, failed) => (failed?.("user key is invalid"), false) }),
+        now: () => NOW,
+      });
+      await handlers.onDailyJob();
+      const receive = () => {
+        mail.addMessage({
+          labelIds: ["INBOX", "UNREAD"],
+          headers: { From: "no-reply@acme.example", To: ACCOUNT, Subject: "Your verification code", "Authentication-Results": "mx.google.com; dkim=pass header.i=@acme.example" },
+          text: "Your verification code is 482913.",
+          snippet: "Your verification code is 482913.",
+          internalDate: NOW,
+        });
+        return handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: mail.historyId });
+      };
+      await receive();
+      expect(rules.listStatus(ACCOUNT).map((r) => r.status)).toEqual(['Failed: Pushover said "user key is invalid".']);
+      rules.putStatus = async () => {
+        throw new Error("Sheets is down");
+      };
+      await expect(receive()).resolves.toBeUndefined();
+      rules.putStatus = () => {
+        throw new Error("thrown before there is a promise");
+      };
+      await expect(receive()).resolves.toBeUndefined();
+      rules.putStatus = () => new Promise<void>(() => undefined);
+      const slow = receive();
+      await vi.advanceTimersByTimeAsync(STATUS_WAIT_MS);
+      await expect(slow).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("put a rule's notification and forward in the account's Status tab", async () => {
+    const mail = new FakeMailProvider(ACCOUNT);
+    const rules = new InMemoryRuleStore();
+    const criteria = { from: ["billing@acme.example"] };
+    await rules.putRule(ACCOUNT, { id: "r1", name: "Acme to books", criteria, actions: { forwardTo: "books@else.example", notify: true }, enforcement: "sifter", filterIds: ["f1"], adoptedFilterIds: [], changeId: "r1" });
+    const handlers = createHandlers(withPushover, {
+      mailFor: () => mail,
+      ai: { interpret: async () => createRule },
+      changes: new InMemoryChangeStore(),
+      rules,
+      processing: new InMemoryProcessingStateStore(),
+      notifierFor: () => ({ notify: async () => true }),
+      now: () => NOW,
+    });
+    await handlers.onDailyJob();
+    mail.addMessage({ labelIds: ["INBOX", "UNREAD"], headers: { From: "billing@acme.example", To: ACCOUNT, Subject: "Invoice" }, internalDate: NOW });
+    await handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: mail.historyId });
+    expect(rules.listStatus(ACCOUNT).map((r) => r.what)).toEqual(["Forward to books@else.example", "Phone notification"]);
+  });
+
+  it("record statuses only after the notifications and the mailbox changes, a code's push included", async () => {
+    const mail = new FakeMailProvider(ACCOUNT);
+    const rules = new InMemoryRuleStore();
+    const criteria = { from: ["no-reply@acme.example"] };
+    await rules.putRule(ACCOUNT, { id: "r1", name: "Acme", criteria, actions: { forwardTo: "books@else.example", notify: true, skipInbox: true }, enforcement: "sifter", filterIds: ["f1"], adoptedFilterIds: [], changeId: "r1" });
+    const steps: string[] = [];
+    const put = rules.putStatus.bind(rules);
+    rules.putStatus = async (account, row) => (steps.push(row.what), put(account, row));
+    let takes = false;
+    const act = mail.applyActions.bind(mail);
+    mail.applyActions = async (ids, actions) => (steps.push("archive"), act(ids, actions));
+    const handlers = createHandlers(withPushover, {
+      mailFor: () => mail,
+      ai: { interpret: async () => createRule },
+      changes: new InMemoryChangeStore(),
+      rules,
+      processing: new InMemoryProcessingStateStore(),
+      notifierFor: () => ({ notify: async () => (steps.push("push"), takes) }),
+      now: () => NOW,
+    });
+    await handlers.onDailyJob();
+    const receive = async () => {
+      steps.length = 0;
+      mail.addMessage({
+        labelIds: ["INBOX", "UNREAD"],
+        headers: { From: "no-reply@acme.example", To: ACCOUNT, Subject: "Your verification code", "Authentication-Results": "mx.google.com; dkim=pass header.i=@acme.example" },
+        text: "Your verification code is 482913.",
+        snippet: "Your verification code is 482913.",
+        internalDate: NOW,
+      });
+      await handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: mail.historyId });
+      return steps;
+    };
+    // The rule's push fails, so the code check pushes once more; both come before any row.
+    expect(await receive()).toEqual(["push", "push", "Forward to books@else.example", "Phone notification", "Phone notification"]);
+    takes = true;
+    expect(await receive()).toEqual(["push", "archive", "Forward to books@else.example", "Phone notification"]);
+    // Also when the message fails after its push and is left for a retry.
+    mail.applyActions = async () => {
+      steps.push("archive");
+      throw new GmailApiError(503, "messages.batchModify", "down");
+    };
+    await expect(receive()).rejects.toThrow(/503/);
+    expect(steps).toEqual(["push", "archive", "Forward to books@else.example", "Phone notification"]);
+  });
+
   it("let a rule send a notification whenever the account has keys, even with codes and reply notes off", async () => {
     const keysOnly = parseConfig(
       JSON.stringify({ projectId: "my-sifter", ai: { provider: "gemini", model: "gemini-model", location: "us-central1" }, accounts: [{ address: ACCOUNT, pushover: { ...keys, codes: false } }] }),
@@ -414,6 +684,46 @@ describe("Pushover notifications", () => {
     const without = wired(config, notifyRule);
     await without.send();
     expect(without.mail.sent[0]!.text).toContain("Pushover isn't set up");
+  });
+
+  it("send one push with the code alone when a rule that notifies matches a code email, even one it trashes (decision 85)", async () => {
+    const settings = (codes: boolean) =>
+      parseConfig(JSON.stringify({ projectId: "my-sifter", ai: { provider: "gemini", model: "gemini-model", location: "us-central1" }, accounts: [{ address: ACCOUNT, pushover: { ...keys, codes } }] }));
+    const codeRule: Interpretation = { intent: "create", rule: { name: "Codes", criteria: { from: ["no-reply@acme.example"] }, actions: { notify: true, trash: true } } };
+    const run = async (codes: boolean, dkim: string, actions: object = { notify: true, trash: true }) => {
+      const mail = new FakeMailProvider(ACCOUNT);
+      const rules = new InMemoryRuleStore();
+      await rules.putRule(ACCOUNT, { id: "r1", ...codeRule.rule, actions, enforcement: "sifter", filterIds: [], adoptedFilterIds: [], changeId: "r1" } as StoredRule);
+      const notes: PushNote[] = [];
+      const handlers = createHandlers(settings(codes), {
+        mailFor: () => mail, ai: { interpret: async () => codeRule }, changes: new InMemoryChangeStore(), rules, processing: new InMemoryProcessingStateStore(),
+        notifierFor: () => ({ notify: async (note) => (notes.push(note), true) }), now: () => NOW,
+      });
+      await handlers.onDailyJob();
+      mail.addMessage({
+        labelIds: ["INBOX", "UNREAD"],
+        headers: { From: "no-reply@acme.example", To: ACCOUNT, Subject: "Your Acme Account Verification Code", "Message-ID": "<code-1@acme.example>", "Authentication-Results": `mx.google.com; dkim=${dkim} header.d=acme.example` },
+        text: "679817\n\nUse this code to verify your account.", snippet: "679817 Use this code to verify your account.", internalDate: NOW,
+      });
+      await handlers.onDailyJob();
+      return notes;
+    };
+    const lines: string[] = [];
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation((line) => (lines.push(String(line)), true));
+    const [note, ...more] = await run(true, "pass").finally(() => stdout.mockRestore());
+    // The rule's push leaves the same trace in the log as a code pushed on its own (#197).
+    expect(lines.join("")).toMatch(/A verification code was found[\s\S]*Pushover took a verification code\./);
+    expect(lines.join("")).not.toContain("679817");
+    expect(more).toEqual([]);
+    expect(note).toMatchObject({ title: "Code from acme.example", message: "679817", ttl: 900 });
+    expect(note!.url).toContain("rfc822msgid");
+    // The mail stays in the inbox here, where the code check would push it a second time.
+    expect(await run(true, "pass", { notify: true })).toHaveLength(1);
+    // An unsigned sender, or codes turned off: the subject, never the code.
+    for (const notes of [await run(true, "fail"), await run(false, "pass")]) {
+      expect(notes).toHaveLength(1);
+      expect(JSON.stringify(notes)).not.toContain("679817");
+    }
   });
 
   it("push nothing for an account without Pushover keys", async () => {

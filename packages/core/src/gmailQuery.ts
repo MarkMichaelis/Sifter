@@ -13,10 +13,12 @@ export interface GmailFilterCriteria {
   sizeComparison?: "larger" | "smaller";
 }
 
-/** The action object of a Gmail API filter. Sifter never sets `forward`. */
+/** The action object of a Gmail API filter. */
 export interface GmailFilterAction {
   addLabelIds?: string[];
   removeLabelIds?: string[];
+  /** The one address the filter forwards to, from a rule's validated `forwardTo` only. */
+  forward?: string;
 }
 
 /**
@@ -62,6 +64,20 @@ export function toGmailSearchQuery(criteria: Criteria): string {
   return terms.join(" ");
 }
 
+/** The label the command filter puts on Sifter's commands and replies (spec: How you use it). */
+export const COMMAND_LABEL = "_sift/commands";
+
+/**
+ * Widens a Gmail search to mail in Trash (#202), which Gmail leaves out by
+ * default. Spam stays out, and so do Sifter's own commands and replies in
+ * Trash: they often quote a rule's words, so they would crowd out the mail the
+ * owner deleted. The braces mean "either": not in Trash, or not Sifter's.
+ */
+export function withTrash(query: string): string {
+  // Gmail writes a nested label's "/" as "-" in a search.
+  return `(${query}) in:anywhere -in:spam {-in:trash -label:${COMMAND_LABEL.replace("/", "-")}}`;
+}
+
 /**
  * Turns actions into a Gmail API filter action. Label names are resolved to
  * label IDs by the caller-supplied function.
@@ -79,6 +95,7 @@ export function toGmailFilterAction(actions: Actions, labelId: (name: string) =>
   const result: GmailFilterAction = {};
   if (add.size) result.addLabelIds = [...add];
   if (remove.size) result.removeLabelIds = [...remove];
+  if (actions.forwardTo) result.forward = actions.forwardTo;
   return result;
 }
 

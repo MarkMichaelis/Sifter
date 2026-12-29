@@ -38,6 +38,40 @@ export interface UnmanagedFilter {
   filter: ExistingFilter;
 }
 
+/**
+ * What happened to one new email that should have been forwarded or notified
+ * about (spec: The Status tab), for the owner to read. Never a code, a subject
+ * or any other text of the email.
+ */
+export interface StatusRow {
+  /** The message and the kind of row, so recording it again replaces the row. */
+  id: string;
+  /** When the email was received. */
+  received: number;
+  from: string;
+  /** What should have happened, such as "Phone notification". */
+  what: string;
+  /** The rules that asked for it, or "Verification code". */
+  rule: string;
+  /** What Sifter knows of it, in plain words. */
+  status: string;
+  /** Opens the email in Gmail. */
+  link?: string;
+}
+
+/** The status of a notification Pushover took. A later try of the same email never replaces it: the first one went out. */
+export const NOTIFICATION_TAKEN = "Pushover took the notification.";
+
+/** Finds out and records status rows. */
+export type StatusWork = (put: (row: StatusRow) => Promise<void>) => Promise<void>;
+
+/**
+ * Takes work to run once everything else for the message is done, so that
+ * recording never delays a notification. Best effort: it never throws, and a
+ * failure is only logged.
+ */
+export type StatusLog = (work: StatusWork) => void;
+
 /** Rules, groups and the log, per account. A Google Sheet per account in production (`@sifter/sheets`). */
 export interface RuleStore {
   /**
@@ -66,6 +100,8 @@ export interface RuleStore {
   putUnmanaged(account: string, entry: UnmanagedFilter): Promise<void>;
   /** Every filter Sifter leaves alone. */
   listUnmanaged(account: string): Promise<UnmanagedFilter[]>;
+  /** Records what happened to an email; recording the same ID again replaces its row, unless that says NOTIFICATION_TAKEN. */
+  putStatus(account: string, row: StatusRow): Promise<void>;
 }
 
 export class InMemoryRuleStore implements RuleStore {
@@ -74,6 +110,7 @@ export class InMemoryRuleStore implements RuleStore {
   private readonly groups = new Map<string, StoredGroup>();
   private readonly log = new Map<string, LogEntry[]>();
   private readonly unmanaged = new Map<string, UnmanagedFilter>();
+  private readonly statuses = new Map<string, StatusRow>();
 
   /** `maxGroupMembersLength` stands in for a real store's limit in tests. */
   constructor(options: { maxGroupMembersLength?: number } = {}) {
@@ -86,6 +123,16 @@ export class InMemoryRuleStore implements RuleStore {
 
   async listUnmanaged(account: string): Promise<UnmanagedFilter[]> {
     return [...this.unmanaged.entries()].filter(([k]) => k.startsWith(key(account, ""))).map(([, u]) => structuredClone(u));
+  }
+
+  async putStatus(account: string, row: StatusRow): Promise<void> {
+    if (this.statuses.get(key(account, row.id))?.status === NOTIFICATION_TAKEN) return;
+    this.statuses.set(key(account, row.id), structuredClone(row));
+  }
+
+  /** The status rows, for tests; in production only the owner reads them. */
+  listStatus(account: string): StatusRow[] {
+    return [...this.statuses.entries()].filter(([k]) => k.startsWith(key(account, ""))).map(([, r]) => structuredClone(r));
   }
 
   async logChange(account: string, entry: LogEntry): Promise<void> {
