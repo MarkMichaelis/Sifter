@@ -59,7 +59,7 @@ const NOT_THIS_SENDER = /\b(?:not|except|excluding|besides|other\s+than)\s+(?:ju
  * domain to spam" does ask for the domain.
  */
 const REFUSED =
-  /\b(?:not|never|no|without|instead\s+of|rather\s+than|(?:do|does|did)n['\u2019]?t)\s+(?:(?:use|using|match|matching|include|including|cover|covering|for|from|just|all|of|the|its|their|this|that|any|whole|entire|full)\s+)*(?:domain\b|company\b|organi[sz]ation\b|(?:any|every)(?:one|body)\b|others?\b|(?:e-?mail\s+)?address(?:es)?\b|@?[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+)(?:(?!\bbut\b)[^,;!?.]|\.(?=\S))*/giu;
+  /\b(?:not|never|no|without|instead\s+of|rather\s+than|(?:do|does|did)n['\u2019]?t)\s+(?:(?:want|touch|rest|use|using|match|matching|include|including|cover|covering|for|from|just|all|of|the|its|their|this|that|any|whole|entire|full)\s+)*(?:domain\b|company\b|organi[sz]ation\b|(?:any|every)(?:one|body)\b|others?\b|(?:e-?mail\s+)?address(?:es)?\b|@?[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+)(?:(?!\bbut\b)[^,;!?.]|\.(?=\S))*/giu;
 /** "Only this sender", "this sender instead", "this exact sender"; "only" about anything else doesn't count. */
 const ONLY_THIS_SENDER =
   /\b(?:only|just|exactly)\s+(?:(?:e-?)?mails?\s+)?(?:from\s+|for\s+|to\s+)?(?:this|that|the\s+same)\s+(?:[\p{L}-]+\s+)?sender\b|\bsender\s+(?:only|alone|instead)\b(?!\s+(?:if|when))|\bexact\s+sender\b/iu;
@@ -74,7 +74,7 @@ export function asksBeyondSender(texts: readonly string[], identity: SenderIdent
   const said = unquoted(texts).replace(REFUSED, " ").toLowerCase();
   if (MORE_THAN_THIS_SENDER.test(said)) return true;
   // The domain or a parent as a word of its own; in "this sender at shop.example" it only names the sender.
-  const words = said.replace(/\bsender\s+(?:(?:at|from)\s+|\(\s*)@?[\p{L}\p{N}.-]+/gu, " ").split(/[\s,;:!?()<>]+/);
+  const words = said.replace(/\bsender\s+(?:(?:at|from)\s+|\(\s*)[\p{L}\p{N}.@+_-]+/gu, " ").split(/[\s,;:!?()<>]+/);
   const labels = identity.domain?.toLowerCase().split(".") ?? [];
   const domains = new Set(labels.slice(0, -1).map((_, i) => labels.slice(i).join(".")));
   return words.some((w) => domains.has(w.replace(/^\*?@/, "").replace(/(?:['\u2019]s?|\.+)$/, "")));
