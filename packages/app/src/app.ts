@@ -1,4 +1,4 @@
-import { exactSender, namesThisSender, type Actions, type AnalysisFinding, analyzeRules, buildConsolidationPlan, criteriaLength, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, plainSubjectWords, SIFTER_CRITERIA, type Criteria, verifiedSenderDomain, type Enforcement, type GroupMember, type SenderIdentity } from "@sifter/core";
+import { asksBeyondSender, exactSender, insistsOnThisSender, mentionsThisSender, namesThisSender, type Actions, type AnalysisFinding, analyzeRules, buildConsolidationPlan, criteriaLength, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, plainSubjectWords, SIFTER_CRITERIA, type Criteria, verifiedSenderDomain, type Enforcement, type GroupMember, type SenderIdentity } from "@sifter/core";
 import { emailOf, notificationFor, notificationStatus, type RuleCodes, type RuleNotifier } from "./notify.js";
 import type { MailProvider } from "@sifter/gmail";
 import { applyChange, checkGroupFits, groupMembers, mergeMembers, ruleFilters, sameMember } from "./apply.js";
@@ -164,6 +164,7 @@ export function createApp(deps: AppDependencies) {
       enforcement,
       filters: ruleFilters(rule.criteria, rule.actions, enforcement),
       preview,
+      ...(evidence && senderWords && asksBeyondSender(senderWords, evidence) ? { beyondSender: true as const } : {}),
       ...(forwarding ? { forwarding } : {}),
       ...(missesRepliedTo ? { missesRepliedTo } : {}),
     };
@@ -229,7 +230,8 @@ export function createApp(deps: AppDependencies) {
       const ownWords = options.ownWords ?? [];
       const { input: asked, droppedTo } = withoutEchoedRecipients(ctx, input, options);
       const asGiven = await plan(ctx, asked, options.messageId, ownWords, options.senderWords);
-      const planned = (options.subjectIsGuess ? await movedFromSubject(ctx, asGiven, options.messageId, ownWords) : undefined) ?? asGiven;
+      const moved = options.subjectIsGuess ? await movedFromSubject(ctx, asGiven, options.messageId, ownWords) : undefined;
+      const planned = moved ? { ...moved, ...(asGiven.beyondSender ? { beyondSender: true as const } : {}) } : asGiven;
       const unusedWords = options.commandWords ? unusedQuotes(planned.rule, options.commandWords) : [];
       const created = now();
       return deps.changes.createIfAbsent({
@@ -254,17 +256,21 @@ export function createApp(deps: AppDependencies) {
       const change = await this.getPending(ctx, changeId);
       if (change.kind !== "rule") throw new PlanError("Only a new rule can be changed this way. Send a new command instead.");
       const evidenceMessageId = options.messageId ?? change.evidenceMessageId;
+      const words = options.senderWords ?? [];
+      // A domain asked for before stays through a mere mention of the sender (#208).
+      const staysWide = change.beyondSender && !insistsOnThisSender(words);
       const planned = await plan(ctx, input, evidenceMessageId, [
         ...(options.ownWords ?? []),
         // The address the pending rule already forwards to came from the owner's words when it was planned.
         ...(change.rule.actions.forwardTo ? [change.rule.actions.forwardTo] : []),
-      ], options.senderWords);
+      ], staysWide ? undefined : words);
       // A revised rule needs a new yes, so it no longer waits on the old one; what was found wrong with the old rule goes with it.
-      const { forwarding: _forwarding, waitingSince: _waiting, missesRepliedTo: _misses, movedFromSubject: _moved, droppedTo: _dropped, unusedWords: _unused, ...rest } = change;
+      const { forwarding: _forwarding, waitingSince: _waiting, missesRepliedTo: _misses, movedFromSubject: _moved, droppedTo: _dropped, unusedWords: _unused, beyondSender: _beyond, ...rest } = change;
       const revised: Change = {
         ...rest,
         ...(evidenceMessageId ? { evidenceMessageId } : {}),
         ...planned,
+        ...(staysWide ? { beyondSender: true as const } : {}),
         version: change.version + 1,
       };
       // Only while still pending: an apply that took the change meanwhile keeps it.
@@ -571,7 +577,7 @@ export function createApp(deps: AppDependencies) {
       const group = await deps.rules.getGroup(ctx.account, groupName);
       if (!group) throw new PlanError(`There is no group named "${groupName}".`);
       const wanted = normalMember(member);
-      const evidence = options.senderWords?.length ? await evidenceFor(ctx, options.messageId) : undefined;
+      const evidence = mentionsThisSender(options.senderWords ?? []) ? await evidenceFor(ctx, options.messageId) : undefined;
       // "This sender" may have joined by its List-ID or domain, so what the group holds for it is taken out, narrowest first (#208).
       const candidates = evidence && namesThisSender(options.senderWords!, evidence) && isSender(wanted, evidence) ? membersFor(evidence) : [];
       const found = [...candidates, wanted].map((c) => group.members.find((m) => sameMember(m, c))).find((m) => m !== undefined);

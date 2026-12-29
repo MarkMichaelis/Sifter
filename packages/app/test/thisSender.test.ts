@@ -14,7 +14,7 @@ function setup(headers: Record<string, string> = {}) {
   });
   const rules = new InMemoryRuleStore();
   const app = createApp({ mail, changes: new InMemoryChangeStore(), rules });
-  return { app, rules, messageId, options: { changeId: "c1", messageId, processInbox: false } };
+  return { mail, app, rules, messageId, options: { changeId: "c1", messageId, processInbox: false } };
 }
 
 describe('a rule for "this sender" (#208)', () => {
@@ -40,9 +40,33 @@ describe('a rule for "this sender" (#208)', () => {
     expect((await t.app.revise(ctx, "c1", input, { senderWords: ["Use the whole domain"] })).rule.criteria.from).toEqual(["@shop.example"]);
   });
 
+  it("keeps a domain the owner asked for when a revision only mentions this sender, until it says only this sender", async () => {
+    const t = setup();
+    const from = async (words: string) => (await t.app.revise(ctx, "c1", input, { senderWords: [words] })).rule.criteria.from;
+    await t.app.planRule(ctx, input, { ...t.options, senderWords: ["Archive this domain"] });
+    expect(await from("Also label this sender's mail Shop")).toEqual(["@shop.example"]);
+    expect(await from("And mark this sender's mail read")).toEqual(["@shop.example"]);
+    expect(await from("No, only this sender")).toEqual(["no-reply@shop.example"]);
+    expect(await from("Star this sender's mail")).toEqual(["no-reply@shop.example"]);
+    expect(await from("Use all of shop.example")).toEqual(["@shop.example"]);
+    expect(await from("Star this sender's mail")).toEqual(["@shop.example"]);
+  });
+
   it("leaves an invalid rule for validation to refuse", async () => {
     const t = setup();
     await expect(t.app.planRule(ctx, { nonsense: true }, { ...t.options, senderWords: words })).rejects.toThrow(PlanError);
+  });
+
+  it("reads the email for a removal only when the words say this sender", async () => {
+    const t = setup();
+    const member: GroupMember = { kind: "address", value: "a@b.example" };
+    await t.rules.putGroup(ctx.account, { name: "Later", actions: { skipInbox: true }, members: [member], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] });
+    t.mail.getMessage = async () => {
+      throw new Error("read");
+    };
+    const plan = (changeId: string, words: string) => t.app.planRemoveMember(ctx, "Later", member, { changeId, messageId: t.messageId, senderWords: [words] });
+    expect((await plan("r1", "Take a@b.example out of Later")).member).toEqual(member);
+    await expect(plan("r2", "Take this sender out of Later")).rejects.toThrow("read");
   });
 
   it("takes this sender out of a group however an older command added it", async () => {

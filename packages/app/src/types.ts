@@ -95,6 +95,8 @@ export interface Change {
   movedFromSubject?: string;
   /** Recipients Sifter left out of the rule because they only repeated its sender (#205). */
   droppedTo?: string[];
+  /** The owner asked for more than this sender, such as its domain, so a later mention of "this sender" doesn't narrow the rule (#208). */
+  beyondSender?: true;
   /** Words the owner's command has in quotes that the rule uses nowhere (#205). */
   unusedWords?: string[];
   channel: CallerContext["channel"];

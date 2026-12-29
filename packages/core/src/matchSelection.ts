@@ -45,26 +45,49 @@ export function isAutomatedAddress(address: string): boolean {
   return AUTOMATED_LOCAL_PART.test(address.slice(0, address.lastIndexOf("@")));
 }
 
-const THIS_SENDER = /\b(?:this|that|same)\s+sender\b/i;
-/** Words that make the request about more than one address. */
-const MORE_THAN_THIS_SENDER = /\b(?:domains?|compan(?:y|ies)|organi[sz]ations?|(?:any|every)(?:one|body)|(?:any|every)thing\s+else|(?:any|all|every|other)\s+(?:e-?mail\s+)?address(?:es)?|others|other\s+senders?)\b/i;
+/** "This sender", also "this exact sender" and the like. */
+const THIS_SENDER = /\b(?:this|that|same)\s+(?:[\p{L}-]+\s+)?sender\b/iu;
+/** Words that ask for more than one address; a bare "Company" or "Others" may be a label or a group. */
+const MORE_THAN_THIS_SENDER =
+  /\bdomain\b|\b(?:this|that|the|their|whole|entire|same|sender['\u2019]s)\s+(?:(?:whole|entire)\s+)?(?:company|organi[sz]ation)\b|\b(?:any|every)(?:one|body)\s+(?:else|at|from|in|there)\b|\b(?:any|every)thing\s+else\b|\b(?:any|all|every|other)\s+(?:e-?mail\s+)?address(?:es)?\b|\b(?:and|plus)\s+(?:all\s+)?(?:the\s+)?others\b|\bother\s+senders?\b|\b(?:whole|entire)\s+(?:mailing\s+)?list\b/i;
 /** Words that leave this sender out. */
-const NOT_THIS_SENDER = /\b(?:not|except|excluding|besides|other\s+than)\s+(?:just\s+|only\s+|for\s+)?(?:(?:e-?)?mails?\s+)?(?:from\s+)?(?:this|that|the\s+same)\s+sender\b/i;
+const NOT_THIS_SENDER = /\b(?:not|except|excluding|besides|other\s+than)\s+(?:just\s+|only\s+|for\s+)?(?:(?:e-?)?mails?\s+)?(?:from\s+)?(?:this|that|the\s+same)\s+(?:[\p{L}-]+\s+)?sender\b/iu;
 /** "Not the whole domain" only stresses this sender. */
-const NOT_THE_DOMAIN = /\bnot\s+(?:from\s+)?(?:(?:the|its|their|this|that)\s+)?(?:(?:whole|entire|full)\s+)?domain\b/gi;
+const NOT_THE_DOMAIN = /\b(?:not|never|without|instead\s+of|rather\s+than)\s+(?:from\s+)?(?:(?:the|its|their|this|that)\s+)?(?:(?:whole|entire|full)\s+)?domain\b/gi;
+const ONLY_THIS_SENDER = /\b(?:only|just|exact(?:ly)?|instead)\b/i;
+
+/** The owner's words, without those in quotes, which are something to match or a name. */
+function unquoted(texts: readonly string[]): string {
+  return texts.join("\n").replace(/["\u201c\u201d][^"\u201c\u201d]*["\u201c\u201d]/g, " ").replace(NOT_THE_DOMAIN, " ").toLowerCase();
+}
+
+/** Whether the owner's words speak of the sender's domain, by that word or its name, or of others there (#208). */
+export function asksBeyondSender(texts: readonly string[], identity: SenderIdentity): boolean {
+  const said = unquoted(texts);
+  if (MORE_THAN_THIS_SENDER.test(said)) return true;
+  // The domain or a parent on its own; in an address, or in "this sender at shop.example", it only names the sender.
+  const rest = said.replace(/[^\s@<>()]+@[^\s@<>()]+/g, " ").replace(/\bsender\s+(?:(?:at|from)\s+|\(\s*)@?[\p{L}\p{N}.-]+/gu, " ");
+  const labels = identity.domain?.toLowerCase().split(".") ?? [];
+  return labels.slice(0, -1).some((_, i) => rest.includes(labels.slice(i).join(".")));
+}
+
+/** Whether the words say "this sender" at all, before the sender is known. */
+export function mentionsThisSender(texts: readonly string[]): boolean {
+  const said = unquoted(texts);
+  return THIS_SENDER.test(said) && !NOT_THIS_SENDER.test(said);
+}
 
 /**
  * Whether the owner's words say "this sender", which means the exact address
- * (#208). Words in quotes are something to match. A request that also speaks
- * of the domain, by that word or by its name, or of more than this sender,
- * doesn't count.
+ * (#208), and ask for nothing beyond it.
  */
 export function namesThisSender(texts: readonly string[], identity: SenderIdentity): boolean {
-  const said = texts.join("\n").replace(/["\u201c\u201d][^"\u201c\u201d]*["\u201c\u201d]/g, " ").replace(NOT_THE_DOMAIN, " ").toLowerCase();
-  if (!THIS_SENDER.test(said) || MORE_THAN_THIS_SENDER.test(said) || NOT_THIS_SENDER.test(said)) return false;
-  // The domain on its own; inside the sender's address it is only that address.
-  const withoutAddresses = said.replace(/[^\s@<>()]+@[^\s@<>()]+/g, " ");
-  return !identity.domain || !withoutAddresses.includes(identity.domain.toLowerCase());
+  return mentionsThisSender(texts) && !asksBeyondSender(texts, identity);
+}
+
+/** Whether a later request for "this sender" replaces a domain asked for before ("no, only this sender"). */
+export function insistsOnThisSender(texts: readonly string[]): boolean {
+  return mentionsThisSender(texts) && ONLY_THIS_SENDER.test(unquoted(texts));
 }
 
 /**

@@ -15,6 +15,13 @@ describe('a command that says "this sender" (#208)', () => {
     "Archive anything from this sender",
     "Archive everything from this sender except receipts",
     "Only this sender, not the whole domain",
+    "Archive this sender, never the domain",
+    "Archive this exact sender",
+    "Archive this sender at shop.example",
+    "Label this sender Company News",
+    "Label this sender Domains",
+    "Add this sender to Everyone",
+    "Add this sender to Others",
   ])("is recognised in %j", (text) => {
     expect(namesThisSender([text], automated)).toBe(true);
   });
@@ -25,6 +32,9 @@ describe('a command that says "this sender" (#208)', () => {
     "Archive this sender's whole domain",
     "Archive this sender and anything else from shop.example",
     "Archive this sender and everyone else there",
+    "Archive this sender and everyone at the company",
+    "Archive this sender and the others",
+    "Archive this sender, the whole mailing list",
     "Archive this sender and everything else they send from other addresses",
     "Archive Shop's mail, not from this sender",
     "Archive this company, not just this sender",
@@ -38,6 +48,12 @@ describe('a command that says "this sender" (#208)', () => {
   it("reads several commands as one request", () => {
     expect(namesThisSender(["Receipts", "Label this sender."], automated)).toBe(true);
     expect(namesThisSender(["The whole domain", "Label this sender."], automated)).toBe(false);
+  });
+
+  it("knows the sender's parent domain by its name", () => {
+    const sub = { ...automated, address: "no-reply@mail.shop.example", domain: "mail.shop.example" };
+    expect(namesThisSender(["Archive this sender and all of shop.example"], sub)).toBe(false);
+    expect(namesThisSender(["Archive this sender"], sub)).toBe(true);
   });
 
   it("suggests the exact address for an automated sender and for a mailing list", () => {
