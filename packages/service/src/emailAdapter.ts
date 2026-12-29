@@ -4,6 +4,7 @@ import {
   headersFromList,
   identifySender,
   readPlanApproval,
+  mentionsThisSender,
   namesThisSender,
   suggestMatch,
   toGmailSearchQuery,
@@ -557,7 +558,9 @@ function summarise(command: Command, ctx: CallerContext, senderWords: readonly s
   const identity = identifySender(headers, { addresses: ctx.ownerAddresses });
   if (identity.listId) summary.listId = identity.listId;
   try {
-    summary.suggestedMatch = toGmailSearchQuery(suggestMatch(identity, { thisSender: namesThisSender(senderWords, identity) }).criteria);
+    // Speaking of this sender and of more, the words alone decide: a suggestion would pull the AI to one of them (#208).
+    const unclear = !identity.appearsFromOwner && mentionsThisSender(senderWords) && !namesThisSender(senderWords, identity);
+    if (!unclear) summary.suggestedMatch = toGmailSearchQuery(suggestMatch(identity, { thisSender: namesThisSender(senderWords, identity) }).criteria);
   } catch {
     // No identifiable sender: the AI chooses from the headers alone.
   }

@@ -17,6 +17,17 @@ describe('a command that says "this sender" (#208)', () => {
     "Only this sender, not the whole domain",
     "Archive this sender, never the domain",
     "Archive this exact sender",
+    "Archive this sender, don't use the domain",
+    "Archive this sender, don\u2019t use\nthe domain.",
+    "Archive this sender, no domain",
+    "Archive this sender, not @shop.example",
+    "Archive this sender, not all of shop.example",
+    "Archive this sender, not everyone at shop.example",
+    "Archive this sender, not the whole company",
+    "Archive this sender only, not the other senders",
+    "Archive only this sender, not other addresses there",
+    "Archive this sender. See https://shop.example/unsubscribe",
+    "Label this sender myshop.example",
     "Archive this sender at shop.example",
     "Label this sender Company News",
     "Label this sender Domains",
@@ -34,6 +45,8 @@ describe('a command that says "this sender" (#208)', () => {
     "Archive this sender and everyone else there",
     "Archive this sender and everyone at the company",
     "Archive this sender and the others",
+    "Archive not just this sender but the whole domain",
+    "Archive this sender and shop.example's other mail",
     "Archive this sender, the whole mailing list",
     "Archive this sender and everything else they send from other addresses",
     "Archive Shop's mail, not from this sender",
@@ -48,6 +61,16 @@ describe('a command that says "this sender" (#208)', () => {
   it("reads several commands as one request", () => {
     expect(namesThisSender(["Receipts", "Label this sender."], automated)).toBe(true);
     expect(namesThisSender(["The whole domain", "Label this sender."], automated)).toBe(false);
+  });
+
+  it("reads each command's quotes on their own", () => {
+    expect(namesThisSender(['Label it 5" wide', 'This sender 5" too'], automated)).toBe(true);
+  });
+
+  it("stays fast on a long unbroken word", () => {
+    const started = Date.now();
+    namesThisSender([`Archive this sender ${"a".repeat(200_000)}`, "not ".repeat(50_000)], automated);
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 
   it("knows the sender's parent domain by its name", () => {

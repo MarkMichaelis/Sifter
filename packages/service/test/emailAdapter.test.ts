@@ -1947,6 +1947,13 @@ describe('a command about "this sender" (#208)', () => {
     }
   });
 
+  it("suggests nothing when a command speaks of both the sender and more, so the words decide", async () => {
+    const t = shop([byDomain]);
+    await t.run(t.ask("Archive this sender and everyone else there"));
+    expect(t.requests[0]?.repliedTo).toBeDefined();
+    expect(t.requests[0]?.repliedTo?.suggestedMatch).toBeUndefined();
+  });
+
   it("holds through an answer to Sifter's question, and in a revision", async () => {
     const t = shop([{ intent: "unclear", question: "Which label?" }, byDomain, byDomain]);
     const asked = await t.run(t.ask("Label this sender."));
