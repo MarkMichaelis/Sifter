@@ -80,6 +80,7 @@ export const AI_CASES: AiCase[] = [
   },
   { id: "attachments", request: { command: "Label anything from scanner@office.example with an attachment as Scans" }, intent: "create", check: (i) => need(rule(i)?.criteria.hasAttachment === true, "hasAttachment") },
   { id: "notify", request: { command: "Send me a notification for these", repliedTo: bank }, intent: "create", check: (i) => need(rule(i)?.actions.notify === true, "notify") },
+  { id: "notify-details", request: { command: "Notify me about these, with the total amount and the date", repliedTo: bank }, intent: "create", check: (i) => need(rule(i)?.actions.notify === true && ["amount", "date"].every((d) => rule(i)?.actions.notifyDetails?.includes(d as "amount")), "notify with amount and date") },
   { id: "group-join", request: { command: "Add this sender to my Auto-archive group", repliedTo: shop }, intent: "add_to_group", check: (i) => need(i.intent === "add_to_group" && /auto-archive/i.test(i.group), "group Auto-archive") },
   { id: "group-join-list", request: { command: "Put this newsletter in the Reading group", repliedTo: news }, intent: "add_to_group", check: (i) => need(i.intent === "add_to_group" && /reading/i.test(i.group), "group Reading") },
   { id: "group-join-fresh", request: { command: "Add deals@shop.example to Auto-archive" }, intent: "add_to_group", check: (i) => need(i.intent === "add_to_group" && i.member.value.toLowerCase().includes("shop.example"), "member shop.example") },

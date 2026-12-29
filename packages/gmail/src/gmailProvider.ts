@@ -168,7 +168,7 @@ export class GmailProvider implements MailProvider {
     const parsed = Actions.parse(actions);
     // Trash goes through the trash call, which Gmail treats as the user's own move to Trash.
     // A notification is Sifter's own action, never a Gmail change, and existing mail is never forwarded.
-    const { trash, notify: _notify, notifyLink: _link, forwardTo: _forward, ...rest } = parsed;
+    const { trash, notify: _notify, notifyLink: _link, notifyDetails: _details, forwardTo: _forward, ...rest } = parsed;
     const hasOther = Object.values(rest).some((v) => v !== undefined && v !== false);
     if (hasOther) {
       const labelIds = await this.labelIdsFor(rest.addLabels ?? []);

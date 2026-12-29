@@ -12,3 +12,4 @@ export * from "./filterAnalysis.js";
 export * from "./consolidationPlan.js";
 export * from "./gmailLink.js";
 export * from "./verificationCode.js";
+export * from "./paymentDetails.js";

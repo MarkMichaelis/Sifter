@@ -1,4 +1,4 @@
-import { asksBeyondSender, exactSender, insistsOnThisSender, mentionsThisSender, namesThisSender, type Actions, type AnalysisFinding, analyzeRules, buildConsolidationPlan, criteriaLength, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, headersFromList, identifySender, matchesHeaders, plainSubjectWords, SIFTER_CRITERIA, type Criteria, verifiedSenderDomain, type Enforcement, type GroupMember, type SenderIdentity } from "@sifter/core";
+import { asksBeyondSender, exactSender, insistsOnThisSender, mentionsThisSender, namesThisSender, type Actions, type AnalysisFinding, analyzeRules, buildConsolidationPlan, criteriaLength, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, findPaymentDetail, NotifyDetail, headersFromList, identifySender, matchesHeaders, plainSubjectWords, SIFTER_CRITERIA, type Criteria, verifiedSenderDomain, type Enforcement, type GroupMember, type SenderIdentity } from "@sifter/core";
 import { emailOf, notificationFor, notificationStatus, type RuleCodes, type RuleNotifier } from "./notify.js";
 import type { MailProvider } from "@sifter/gmail";
 import { applyChange, checkGroupFits, groupMembers, mergeMembers, ruleFilters, sameMember } from "./apply.js";
@@ -197,6 +197,17 @@ export function createApp(deps: AppDependencies) {
    * it, so the row only says that the message matches. Headers decide where
    * they can, at no cost; any other condition is left to Gmail's own search.
    */
+  /**
+   * The amount and date lines a notification shows (decision 93), read from
+   * the message's text by code. A value that isn't found, or a body that can't
+   * be read, says so: the alert matters more than its details.
+   */
+  async function detailsFor(messageId: string, wanted: readonly NotifyDetail[]): Promise<string[]> {
+    if (!wanted.length) return [];
+    const text = (await getIfExists(deps.mail, messageId, [], true).catch(() => undefined))?.text ?? "";
+    return NotifyDetail.options.filter((d) => wanted.includes(d)).map((d) => `${d === "amount" ? "Amount" : "Date"}: ${findPaymentDetail(d, text) ?? "not found"}`);
+  }
+
   function recordForwards(ctx: CallerContext, rules: readonly StoredRule[], messageId: string): void {
     const forwarding = rules.filter((r) => r.actions.forwardTo);
     if (!forwarding.length) return;
@@ -288,9 +299,11 @@ export function createApp(deps: AppDependencies) {
     /**
      * Applies the rules Sifter enforces itself to one new message (spec:
      * Sifter-enforced rules): when the message is in the inbox, each such rule
-     * whose criteria its headers meet has its actions applied. Returns the IDs
-     * of the rules that acted. Safe to run twice: a message the actions took
-     * out of the inbox is left alone, and the other actions repeat harmlessly.
+     * whose criteria its headers meet has its actions applied. A rule that
+     * notifies also acts on received mail outside the inbox, which a Gmail
+     * filter archived (decision 93). Returns the IDs of the rules that acted.
+     * The caller runs it once per new message; a repeat after a crash can
+     * only push again, and the other actions repeat harmlessly.
      */
     async enforceRules(ctx: CallerContext, messageId: string): Promise<string[]> {
       const all = await deps.rules.listRules(ctx.account);
@@ -299,16 +312,19 @@ export function createApp(deps: AppDependencies) {
       if (!rules.length) return [];
       const names = rules.flatMap((r) => (r.criteria.header ? [r.criteria.header.name] : []));
       const message = await getIfExists(deps.mail, messageId, [...new Set([...SIFTER_HEADERS, ...names])]);
-      if (!message || !message.labelIds.includes("INBOX")) return [];
+      if (!message) return [];
+      const inInbox = message.labelIds.includes("INBOX");
+      // Outside the inbox, only received mail that a filter archived: not the owner's own, Spam or Trash.
+      if (!inInbox && message.labelIds.some((l) => l === "SENT" || l === "DRAFT" || l === "SPAM" || l === "TRASH")) return [];
       const headers = headersFromList(message.headers);
-      const matching = rules.filter((r) => matchesHeaders(r.criteria, headers));
+      const matching = rules.filter((r) => (inInbox || r.actions.notify) && matchesHeaders(r.criteria, headers));
       if (!matching.length) return [];
       // Everything but taking the message out of the inbox first, rule by rule; one failing doesn't stop the others.
       // With a notification due, marking it read waits for the push too, so an alert nobody was told of stays unread.
       const notifies = matching.some((r) => r.actions.notify);
       const failures: unknown[] = [];
       for (const rule of matching) {
-        const { skipInbox: _skip, trash: _trash, notify: _notify, notifyLink: _link, forwardTo: _forward, ...rest } = rule.actions;
+        const { skipInbox: _skip, trash: _trash, notify: _notify, notifyLink: _link, notifyDetails: _details, forwardTo: _forward, ...rest } = rule.actions;
         if (notifies) delete rest.markRead;
         if (!Object.values(rest).some((v) => v === true || (Array.isArray(v) && v.length > 0))) continue;
         try {
@@ -330,7 +346,8 @@ export function createApp(deps: AppDependencies) {
         const links = words.length && verifiedSenderDomain(headers) ? ((await getIfExists(deps.mail, messageId, [], true).catch(() => undefined))?.links ?? []) : [];
         // A code email's push shows the code alone, which copies in one step, in place of the subject (decision 85).
         const code = await deps.codes?.find(messageId);
-        const note = { ...notificationFor(ctx.account, headers, matching.some((r) => r.actions.trash), words.length ? { words, links } : undefined, ctx.ownerAddresses), ...code };
+        const details = code ? [] : await detailsFor(messageId, matching.flatMap((r) => (r.actions.notify ? (r.actions.notifyDetails ?? []) : [])));
+        const note = { ...notificationFor(ctx.account, headers, matching.some((r) => r.actions.trash), words.length ? { words, links } : undefined, ctx.ownerAddresses, details), ...code };
         let reason: string | undefined;
         const sent = deps.notifier ? await deps.notifier.notify(note, (why) => void (reason = why)).catch(() => false) : false;
         deps.status?.((put) =>

@@ -79,6 +79,7 @@ const MESSAGE_ID = /^[A-Za-z0-9._%+=$#-]+@[A-Za-z0-9._-]+$/;
  * and a link that opens that message in Gmail web, in Trash too. A link
  * from the message's body is pushed instead only when the rule names it and
  * it passes verifiedLink (decision 69): an alert is a classic phishing form.
+ * `details` are lines Sifter made itself, such as "Amount: 96.51".
  */
 export function notificationFor(
   account: string,
@@ -86,6 +87,7 @@ export function notificationFor(
   trashed: boolean,
   wanted?: { words: readonly string[]; links: readonly MailLink[] },
   owners: readonly string[] = [],
+  details: readonly string[] = [],
 ): RuleNote {
   const verified = verifiedSenderDomain(headers);
   const from = parseAddress(firstHeader(headers, "From"))?.address;
@@ -100,11 +102,12 @@ export function notificationFor(
   const own = wanted && verified ? verifiedLink(verified, wanted.words, wanted.links) : undefined;
   // Who it was sent to, so mail for each of the owner's accounts can be told apart (decision 70).
   const to = recipientOf(headers, !!verified, owners);
-  const toLine = to ? `\nTo: ${to}` : "";
-  const subject = cleanSubject(firstHeader(headers, "Subject") ?? "", !!verified, MAX_MESSAGE - toLine.length) || "(no subject)";
+  // The values the rule asks for, which Sifter's own code read from the text (decision 93), then the recipient.
+  const lastLines = [...details, ...(to ? [`To: ${to}`] : [])].map((line) => `\n${line}`).join("");
+  const subject = cleanSubject(firstHeader(headers, "Subject") ?? "", !!verified, MAX_MESSAGE - lastLines.length) || "(no subject)";
   return {
     title,
-    message: subject + toLine,
+    message: subject + lastLines,
     ...(own ? { url: own.url, urlTitle: own.text } : url ? { url, urlTitle: "Open this email in Gmail" } : {}),
   };
 }

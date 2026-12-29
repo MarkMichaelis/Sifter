@@ -82,6 +82,8 @@ function withoutNulls(value: unknown): unknown {
   return Object.fromEntries(
     Object.entries(value)
       // A model may send "" for an optional field it means to leave out.
+      // [] means none only for the notification's details; an empty list of senders must stay an error, or the rule would widen.
+      .filter(([k, v]) => !(k === "notifyDetails" && Array.isArray(v) && !v.length))
       .filter(([, v]) => v !== null && v !== undefined && !(typeof v === "string" && !v.trim()))
       .map(([k, v]) => [k, withoutNulls(v)]),
   );
@@ -139,7 +141,7 @@ export const INTERPRETATION_JSON_SCHEMA = {
           additionalProperties: false,
           // Claude's structured output allows at most 24 optional properties in
           // a schema, so the yes/no actions are required (false when unused).
-          required: ["skipInbox", "markRead", "star", "neverSpam", "markNotImportant", "trash", "notify", "notifyLink", "forwardTo"],
+          required: ["skipInbox", "markRead", "star", "neverSpam", "markNotImportant", "trash", "notify", "notifyLink", "notifyDetails", "forwardTo"],
           properties: {
             addLabels: tokenList,
             skipInbox: { type: "boolean" },
@@ -150,6 +152,7 @@ export const INTERPRETATION_JSON_SCHEMA = {
             trash: { type: "boolean" },
             notify: { type: "boolean", description: "Send the person a Pushover notification for each matching new message." },
             notifyLink: { type: "string", description: 'With notify: the words on a link in the email to put in the notification, such as "Check activity"; "" for none.' },
+            notifyDetails: { type: "array", items: { type: "string", enum: ["amount", "date"] }, description: "With notify: the payment's amount, its date or both, to show in the notification; [] for none." },
             forwardTo: { type: "string", description: 'The one address to forward to, exactly as the person wrote it in their command; "" for none.' },
           },
         },

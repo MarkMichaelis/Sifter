@@ -122,6 +122,10 @@ const ForwardAddress = z
   .max(254)
   .regex(/^[a-z0-9_%+'.-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/, "Forwarding needs one plain email address.");
 
+/** What a notification can show from the email's text (decision 93). */
+export const NotifyDetail = z.enum(["amount", "date"]);
+export type NotifyDetail = z.infer<typeof NotifyDetail>;
+
 /**
  * What a rule does. The schema is strict, so permanent deletion or any other
  * action not listed here can never be expressed.
@@ -151,6 +155,8 @@ export const Actions = z
      * "Check activity"; pushed only from a DKIM-verified sender, to its own domain (decision 69).
      */
     notifyLink: z.string().trim().min(1).max(80).optional(),
+    /** With notify: values Sifter's own code reads from the email's text and adds to the push (decision 93). */
+    notifyDetails: z.array(NotifyDetail).min(1).max(NotifyDetail.options.length).optional(),
     /**
      * Forward each new matching message to this one address, by the Gmail filter itself (decision 81).
      * The schema only shapes it: the application API also requires the owner's own words to hold the
