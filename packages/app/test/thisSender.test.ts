@@ -46,7 +46,7 @@ describe('a rule for "this sender" (#208)', () => {
     await t.app.planRule(ctx, input, { ...t.options, senderWords: ["Archive this domain"] });
     expect(await from("Also label this sender's mail Shop")).toEqual(["@shop.example"]);
     expect(await from("And mark this sender's mail read")).toEqual(["@shop.example"]);
-    for (const words of ["Label this sender's mail Shop instead", "Just mark this sender's mail read too", "Only label this sender's mail, don't archive it"]) {
+    for (const words of ["Label this sender's mail Shop instead", "Just mark this sender's mail read too", "Only label this sender's mail, don't archive it", "Star this sender only if the subject says sale"]) {
       expect(await from(words), words).toEqual(["@shop.example"]);
     }
     expect(await from("No, only this sender")).toEqual(["no-reply@shop.example"]);
