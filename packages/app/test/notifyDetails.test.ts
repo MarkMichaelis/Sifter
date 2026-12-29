@@ -109,6 +109,13 @@ describe("a notification with the amount and date from the email", () => {
     expect(t.bodies).toEqual([]);
   });
 
+  it("reads the body once for both a link and the details", async () => {
+    const t = await setup({ ...rule.actions, notifyLink: "View" });
+    await t.app.enforceRules(ctx, t.receive(["INBOX"], BODY, { "Authentication-Results": "mx.google.com; dkim=pass header.i=@pay.example header.s=s1" }));
+    expect(t.bodies).toHaveLength(1);
+    expect(t.notes[0]!.message).toContain("Amount: 96.51");
+  });
+
   it("is refused without a notification", async () => {
     const t = await setup();
     await expect(t.app.planRule(ctx, { ...rule, actions: { trash: true, notifyDetails: ["amount"] } }, { changeId: "c2", processInbox: false })).rejects.toThrow(PlanError);

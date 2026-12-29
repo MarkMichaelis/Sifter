@@ -84,6 +84,11 @@ export interface PlanOptions {
   senderWords?: readonly string[];
 }
 
+/** The lines a notification shows for the values a rule asks for; one that isn't in the text says so. */
+function detailLines(wanted: readonly NotifyDetail[], text: string): string[] {
+  return NotifyDetail.options.filter((d) => wanted.includes(d)).map((d) => `${d === "amount" ? "Amount" : "Date"}: ${findPaymentDetail(d, text) ?? "not found"}`);
+}
+
 /** The rule with the sender's exact address, when the owner's words say "this sender" (#208). Anything invalid is left for validation to refuse. */
 function forThisSender(input: unknown, words: readonly string[] | undefined, evidence: SenderIdentity | undefined): unknown {
   if (!words || !evidence?.address || !namesThisSender(words, evidence)) return input;
@@ -197,17 +202,6 @@ export function createApp(deps: AppDependencies) {
    * it, so the row only says that the message matches. Headers decide where
    * they can, at no cost; any other condition is left to Gmail's own search.
    */
-  /**
-   * The amount and date lines a notification shows (decision 93), read from
-   * the message's text by code. A value that isn't found, or a body that can't
-   * be read, says so: the alert matters more than its details.
-   */
-  async function detailsFor(messageId: string, wanted: readonly NotifyDetail[]): Promise<string[]> {
-    if (!wanted.length) return [];
-    const text = (await getIfExists(deps.mail, messageId, [], true).catch(() => undefined))?.text ?? "";
-    return NotifyDetail.options.filter((d) => wanted.includes(d)).map((d) => `${d === "amount" ? "Amount" : "Date"}: ${findPaymentDetail(d, text) ?? "not found"}`);
-  }
-
   function recordForwards(ctx: CallerContext, rules: readonly StoredRule[], messageId: string): void {
     const forwarding = rules.filter((r) => r.actions.forwardTo);
     if (!forwarding.length) return;
@@ -333,20 +327,24 @@ export function createApp(deps: AppDependencies) {
           failures.push(error);
         }
       }
-      // While anything failed the message stays in the inbox, so a retry runs every matching rule again.
+      // While anything failed the message stays where it is, so a retry runs every matching rule again.
       if (failures.length === 1) throw failures[0];
       if (failures.length > 1) throw new AggregateError(failures, `${failures.length} of Sifter's rules failed on message ${messageId}.`);
-      // Then one notification, however many rules ask. If it didn't go through, the message stays in the
-      // inbox, so an alert is never trashed unseen (decision 68).
+      // Then one notification, however many rules ask. If it didn't go through, the message stays where
+      // it is, so an alert is never trashed unseen (decision 68).
       if (notifies) {
         // A notifier that throws counts as not sent.
-        // A rule that names a link has the body's links read, once, and only from a verified sender, the only
+        // The body is read at most once. A rule that names a link has its links used only from a verified sender, the only
         // mail whose link can be pushed. A failed read pushes the Gmail link: the alert matters more than its button.
         const words = matching.flatMap((r) => (r.actions.notify && r.actions.notifyLink ? [r.actions.notifyLink] : []));
-        const links = words.length && verifiedSenderDomain(headers) ? ((await getIfExists(deps.mail, messageId, [], true).catch(() => undefined))?.links ?? []) : [];
+        const linked = words.length > 0 && !!verifiedSenderDomain(headers);
         // A code email's push shows the code alone, which copies in one step, in place of the subject (decision 85).
         const code = await deps.codes?.find(messageId);
-        const details = code ? [] : await detailsFor(messageId, matching.flatMap((r) => (r.actions.notify ? (r.actions.notifyDetails ?? []) : [])));
+        // The amount and date a rule asks for, from any sender, since only the values themselves are pushed (decision 93).
+        const wanted = code ? [] : matching.flatMap((r) => (r.actions.notify ? (r.actions.notifyDetails ?? []) : []));
+        const body = linked || wanted.length ? await getIfExists(deps.mail, messageId, [], true).catch(() => undefined) : undefined;
+        const links = linked ? (body?.links ?? []) : [];
+        const details = detailLines(wanted, body?.text ?? "");
         const note = { ...notificationFor(ctx.account, headers, matching.some((r) => r.actions.trash), words.length ? { words, links } : undefined, ctx.ownerAddresses, details), ...code };
         let reason: string | undefined;
         const sent = deps.notifier ? await deps.notifier.notify(note, (why) => void (reason = why)).catch(() => false) : false;
