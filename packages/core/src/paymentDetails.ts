@@ -13,11 +13,17 @@ const MAX_TEXT = 20_000;
 /** What may stand between a label and its value: "is", punctuation and layout. */
 const GAP = String.raw`(?: (?:is|was|of))?[ \n:*|]{1,6}`;
 
+/** A word that changes what the label on the next line names, when a line break splits the two ("Your next\npayment date"). */
+const SPLIT = String.raw`\b(?:min(?:imum)?|max(?:imum)?|next|prev(?:ious)?|last|past|future|est(?:imated)?|approx(?:imate)?|sched(?:uled)?|upcoming|statement|stmt|exp(?:iration|iry)?|due|sub|tax|shipping|discount|fees?|savings|remaining|outstanding|original)[.-]?\n`;
+
 /**
  * What may stand before a label: a new line, punctuation, a number, or a word that doesn't change what it names.
  * Any other word does ("tax total", "min. total", "next payment date", "due-date"), so the label isn't read.
  */
-const BEFORE = String.raw`(?<=^|(?:[\n:;,|*(]| [-\u2013\u2014]) ?|\d\.? |(?<![\p{L}\p{N}-])(?:your|the|this|our|an?|and|for|with|you|is|was|were|been) )`;
+const BEFORE = String.raw`(?<=^|(?:[\n:;,|*(]| [-\u2013\u2014]) ?|\d\.? |(?<![\p{L}\p{N}-])(?:your|the|this|our|an?|and|for|with|you|is|was|were|been) )(?<!${SPLIT})`;
+
+/** What may follow a value, so nothing a phone hides can cut one short. */
+const END = String.raw`(?=$|[ \n.,;:!?)|*])`;
 
 const MONTH = "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?";
 const DAY = "(?:3[01]|[12]\\d|0?[1-9])";
@@ -27,8 +33,8 @@ const MONTH_NUMBER = "(?:1[0-2]|0?[1-9])";
 /** Money: digits with cents, or whole money with a currency; never a percentage or part of a longer number ("$1 234.50"). */
 const MONEY = "(?:\\d{1,3}(?:,\\d{3})+|\\d{1,9})";
 const VALUES: Record<NotifyDetail, string> = {
-  amount: String.raw`((?:(?:US|CA|AU)?[$€£]|(?:USD|EUR|GBP|CAD|AUD)) ?${MONEY}(?:\.\d\d)?|${MONEY}(?:\.\d\d)?(?: ?(?:USD|EUR|GBP|CAD|AUD)\b)|${MONEY}\.\d\d)(?![\d%]|[.,]\d)(?!(?<!\.\d\d) \d{3}(?!\d))`,
-  date: String.raw`(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?,? )?(${MONTH} ${DAY},? ${YEAR}|${DAY} ${MONTH},? ${YEAR}|${MONTH_NUMBER}/${DAY}/${YEAR}|${DAY}/${MONTH_NUMBER}/${YEAR}|${YEAR}-(?:1[0-2]|0[1-9])-(?:3[01]|[12]\d|0[1-9]))(?![\d/-])`,
+  amount: String.raw`((?:(?:US|CA|AU)?[$€£]|(?:USD|EUR|GBP|CAD|AUD)) ?${MONEY}(?:\.\d\d)?|${MONEY}(?:\.\d\d)?(?: ?(?:USD|EUR|GBP|CAD|AUD)\b)|${MONEY}\.\d\d)(?![\d%]|[.,]\d)(?!(?<!\.\d\d) \d{2,3}(?!\d))${END}`,
+  date: String.raw`(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?,? )?(${MONTH} ${DAY},? ${YEAR}|${DAY} ${MONTH},? ${YEAR}|${MONTH_NUMBER}/${DAY}/${YEAR}|${DAY}/${MONTH_NUMBER}/${YEAR}|${YEAR}-(?:1[0-2]|0[1-9])-(?:3[01]|[12]\d|0[1-9]))(?![\d/-])${END}`,
 };
 
 /** The labels that name each value, the most exact first. */

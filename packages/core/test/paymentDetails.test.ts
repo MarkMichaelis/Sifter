@@ -28,10 +28,10 @@ describe("findPaymentDetail", () => {
   });
 
   it("finds nothing rather than take another number", () => {
-    for (const text of ["", "Total items: 3", "Total 3 items", "Amount: 50%", "Subtotal: 12.00", "Sub-total: 12.00", "Total: 1.234,50", "Total: 96.515", "Amounts: 5.00", "Total saved: 5.00", "Total: $1 234.50", "Total: EUR 1 234,50", "Total: CAD 1\u00a0234,50", "Total: $ 1 000", "Tax total: $1.00", "Discount total: $5.00", "Minimum payment amount: $25.00", "Min. payment amount: $25.00", "Prev. total: $4.00", "% of total: 12.50"]) {
+    for (const text of ["", "Total items: 3", "Total 3 items", "Amount: 50%", "Subtotal: 12.00", "Sub-total: 12.00", "Total: 1.234,50", "Total: 96.515", "Amounts: 5.00", "Total saved: 5.00", "Total: $1 234.50", "Total: EUR 1 234,50", "Total: CAD 1\u00a0234,50", "Total: $ 1 000", "Tax total: $1.00", "Discount total: $5.00", "Minimum payment amount: $25.00", "Min. payment amount: $25.00", "Prev. total: $4.00", "% of total: 12.50", "Your minimum\npayment amount is $25.00", "The estimated\n total: $120.00", "Total: $9\u034f651.00", "Total: $9\u2800651.00", "Total: $96 51"]) {
       expect(amount(text), text).toBeUndefined();
     }
-    for (const text of ["", "Due date: Dec 21, 2026", "Date of birth: 01/02/2003", "Date: 99/99/2026", "Update: 12/21/2026", "Date: Dec 21, 20267", "Next payment date: Jan 21, 2027", "Statement date: Dec 1, 2026", "Expiration date: 12/31/2027", "Due-date: Dec 30, 2026", "Sched. payment date: 1/5/2027", "Date: Dec 21, 2026 - Jan 20, 2027"]) {
+    for (const text of ["", "Due date: Dec 21, 2026", "Date of birth: 01/02/2003", "Date: 99/99/2026", "Update: 12/21/2026", "Date: Dec 21, 20267", "Next payment date: Jan 21, 2027", "Statement date: Dec 1, 2026", "Expiration date: 12/31/2027", "Due-date: Dec 30, 2026", "Sched. payment date: 1/5/2027", "Date: Dec 21, 2026 - Jan 20, 2027", "Your next\npayment date is January 21, 2027.", "Statement\ndate: 12/01/2026"]) {
       expect(date(text), text).toBeUndefined();
     }
   });
@@ -55,6 +55,8 @@ describe("findPaymentDetail", () => {
     expect(amount("Payment amount: $95.00\nFee: $1.51\nTotal: $96.51")).toBe("$96.51");
     expect(amount("Amount: $95.00\nTotal: $96.51")).toBe("$96.51");
     expect(amount("Subtotal: $10.00\nTax total: $1.00\nTotal due: $11.00")).toBe("$11.00");
+    expect(amount("Order summary\nTotal: $45.00")).toBe("$45.00");
+    expect(amount("Tax\n\n$1.00\n\nTotal\n\n$45.00")).toBe("$45.00");
     expect(amount("Fee $1.51 Total $96.51")).toBe("$96.51");
     expect(date("Payment date: Dec 21, 2026\nNext payment date: Jan 21, 2027")).toBe("Dec 21, 2026");
     expect(amount("Paid on Dec 21, 2026. Total: $96.51")).toBe("$96.51");
