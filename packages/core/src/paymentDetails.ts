@@ -14,7 +14,7 @@ const MAX_TEXT = 20_000;
 const GAP = String.raw`(?: (?:is|was|of))?[ \n:*|]{1,6}`;
 
 /** A word that changes what the label on the next line names, when a line break splits them ("Your next\npayment date", "your next payment\ndate"). */
-const SPLIT = String.raw`\b(?:min(?:imum)?|max(?:imum)?|next|prev(?:ious)?|last|past|future|est(?:imated)?|approx(?:imate)?|sched(?:uled)?|upcoming|statement|stmt|exp(?:iration|iry)?|due|sub|tax|shipping|discount|fees?|savings|remaining|outstanding|original|(?:min|max|est|approx|sched|stmt|exp|prev)\.|sub-)(?: \p{L}+)?\n`;
+const SPLIT = String.raw`\b(?:min(?:imum)?|max(?:imum)?|next|prev(?:ious)?|last|past|future|est(?:imated)?|approx(?:imate)?|sched(?:uled)?|upcoming|statement|stmt|exp(?:iration|iry)?|due|sub|tax|shipping|discount|fees?|savings|remaining|outstanding|original|(?:min|max|est|approx|sched|stmt|exp|prev)\.|sub-)(?: [\p{L}\p{N}'\u2019-]+)?\n`;
 
 /**
  * What may stand before a label: a new line, punctuation, a number, or a word that doesn't change what it names.
