@@ -51,6 +51,15 @@ describe("pushing verification codes", () => {
     expect(t.logs.join("\n")).not.toContain("482913");
   });
 
+  it("doesn't push a code from a name on a platform that only the platform signed (#231)", async () => {
+    const t = setup();
+    const from = (signer: string) => t.add({ headers: { From: "Shop <login@shop.myshopify.com>", "Authentication-Results": `mx.google.com; dkim=pass header.d=${signer}` } });
+    expect(await pushVerificationCode(t.deps, from("myshopify.com"))).toBe("skipped");
+    expect(t.notes).toEqual([]);
+    expect(await pushVerificationCode(t.deps, from("shop.myshopify.com"))).toBe("pushed");
+    expect(t.notes).toMatchObject([{ title: "Code from shop.myshopify.com" }]);
+  });
+
   it("doesn't push an old message, the owner's own mail or ordinary mail", async () => {
     const t = setup();
     expect(await pushVerificationCode(t.deps, t.add({ internalDate: NOW - CODE_MAX_AGE_MS - 1 }))).toBe("skipped");
