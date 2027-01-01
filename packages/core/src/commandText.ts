@@ -11,9 +11,10 @@ const DATE_OR_ADDRESS = /[\p{N}@]|\b(?:mon|tue|wed|thu|fri|sat|sun)/iu;
 /** Where the quoted original's attribution starts, or -1. */
 function findAttribution(text: string): number {
   for (const { 0: match, index } of text.matchAll(ATTRIBUTION)) {
-    // The user's own line can start with "On" just above it: after a blank line, the later start counts.
+    // The user's own line can start with "On" just above it. Then a blank line stands between, and only the later
+    // start has the date or address: a date above it means an attribution whose sender's name holds line breaks.
     const later = match.search(/(?<=\n[^\S\n]*\n)On /);
-    if (later >= 0 && DATE_OR_ADDRESS.test(match.slice(later))) return index + later;
+    if (later >= 0 && !DATE_OR_ADDRESS.test(match.slice(0, later)) && DATE_OR_ADDRESS.test(match.slice(later))) return index + later;
     if (DATE_OR_ADDRESS.test(match)) return index;
   }
   return -1;
@@ -46,6 +47,7 @@ export function extractCommand(body: string): ExtractedCommand {
     const match = marker.exec(text);
     if (match && (cut < 0 || match.index < cut)) cut = match.index;
   }
+  // [^\S\n], not \s, which would try every run of blank lines again from each of its lines.
   const hasQuoteLines = /^[^\S\n]*>/m.test(text);
   if (cut >= 0) text = text.slice(0, cut);
   const signature = text.search(/^-- ?$/m);
