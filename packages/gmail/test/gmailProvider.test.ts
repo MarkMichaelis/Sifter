@@ -940,3 +940,37 @@ describe("GmailProvider errors and retries", () => {
     expect(requests.map((r) => r.auth)).toEqual(["Bearer token-1", "Bearer token-2"]);
   });
 });
+
+describe("the calls a rewrite makes", () => {
+  it("reads a message's raw form", async () => {
+    const { provider, requests } = harness([
+      at("GET", "/messages/m1", () => json({ id: "m1", threadId: "t1", labelIds: ["INBOX"], internalDate: "1700000000000", raw: Buffer.from("From: a\r\n\r\n\xff", "latin1").toString("base64url") })),
+    ]);
+    const message = await provider.getRawMessage("m1");
+    expect(requests[0]!.url.searchParams.get("format")).toBe("raw");
+    expect(message).toMatchObject({ id: "m1", labelIds: ["INBOX"], internalDate: 1_700_000_000_000 });
+    expect(message.raw.toString("latin1")).toBe("From: a\r\n\r\n\xff");
+  });
+
+  it("inserts a copy dated from its Date header, with its labels and no thread, and never tries again when it may have gone in", async () => {
+    let status = 200;
+    const { provider, requests } = harness([at("POST", "/messages", () => json({ id: "c1", threadId: "t2" }, status))]);
+    await expect(provider.insertMessage(Buffer.from("Date: x\r\n\r\n"), ["INBOX", "Label_1"])).resolves.toEqual({ id: "c1", threadId: "t2" });
+    expect(requests[0]!.url.searchParams.get("internalDateSource")).toBe("dateHeader");
+    expect(requests[0]!.body).toEqual({ raw: Buffer.from("Date: x\r\n\r\n").toString("base64url"), labelIds: ["INBOX", "Label_1"] });
+    status = 503;
+    await expect(provider.insertMessage(Buffer.from("x"), [])).rejects.toMatchObject({ status: 503 });
+    expect(requests).toHaveLength(2);
+  });
+
+  it("restores a message from Trash to the inbox, and says when it is gone", async () => {
+    const { provider, requests } = harness([
+      at("POST", "/messages/m1/untrash", () => json({ id: "m1" })),
+      at("POST", "/messages/m1/modify", () => json({ id: "m1" })),
+      at("POST", "/messages/gone/untrash", () => json({ error: { message: "Not Found" } }, 404)),
+    ]);
+    await expect(provider.restore("m1")).resolves.toBe(true);
+    expect(requests[1]!.body).toEqual({ addLabelIds: ["INBOX"] });
+    await expect(provider.restore("gone")).resolves.toBe(false);
+  });
+});

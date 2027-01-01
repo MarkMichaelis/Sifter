@@ -11,6 +11,7 @@ import {
   type MailProvider,
   type MessageHeader,
   type OutgoingMessage,
+  type RawMessage,
   type SearchOptions,
 } from "./mailProvider.js";
 
@@ -184,6 +185,39 @@ export class GmailProvider implements MailProvider {
       }
     }
     if (trash) await this.trash(ids);
+  }
+
+  async getRawMessage(id: string): Promise<RawMessage> {
+    const message = await this.call<GmailMessage & { raw?: string }>("messages.get", { path: `/messages/${encodeURIComponent(id)}`, query: { format: "raw" } });
+    return {
+      id: message.id,
+      threadId: message.threadId,
+      labelIds: message.labelIds ?? [],
+      internalDate: Number(message.internalDate ?? 0),
+      raw: Buffer.from(message.raw ?? "", "base64url"),
+    };
+  }
+
+  async insertMessage(raw: Uint8Array, labelIds: readonly string[]): Promise<{ id: string; threadId: string }> {
+    return this.call<{ id: string; threadId: string }>("messages.insert", {
+      method: "POST",
+      path: "/messages",
+      query: { internalDateSource: "dateHeader" },
+      body: { raw: Buffer.from(raw).toString("base64url"), labelIds },
+      // One that failed on the server may still have gone in.
+      retryUnsure: false,
+    });
+  }
+
+  async restore(id: string): Promise<boolean> {
+    try {
+      await this.call("messages.untrash", { method: "POST", path: `/messages/${encodeURIComponent(id)}/untrash` });
+      await this.call("messages.modify", { method: "POST", path: `/messages/${encodeURIComponent(id)}/modify`, body: { addLabelIds: ["INBOX"] } });
+      return true;
+    } catch (error) {
+      if (error instanceof GmailApiError && error.status === 404) return false;
+      throw error;
+    }
   }
 
   async showInInbox(ids: readonly string[]): Promise<void> {
