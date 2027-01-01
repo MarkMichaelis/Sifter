@@ -398,6 +398,29 @@ describe("SheetsRuleStore retries", () => {
 });
 
 describe("rate-limit waits", () => {
+  it("end as soon as the work they belong to is told to stop, with the rate limit as the failure", async () => {
+    for (const when of ["before the wait", "during it"] as const) {
+      const controller = new AbortController();
+      let calls = 0;
+      let waits = 0;
+      const store = new SheetsRuleStore({
+        tokens,
+        fetch: async () => (calls++, when === "before the wait" && controller.abort(), new Response("{}", { status: 429 })),
+        sleep: () => (waits++, setImmediate(() => controller.abort()), new Promise(() => undefined)),
+        signal: () => controller.signal,
+        spreadsheetFor: () => "sheet",
+      });
+      await expect(store.listRules(ACCOUNT)).rejects.toMatchObject({ status: 429, rateLimited: true });
+      expect([when, calls, waits]).toEqual([when, 1, when === "during it" ? 1 : 0]);
+    }
+  });
+
+  it("go on as usual while the work may", async () => {
+    const answers = [new Response("{}", { status: 429 }), new Response("{}", { status: 200 })];
+    const store = new SheetsRuleStore({ tokens, fetch: async () => answers.shift()!, sleep: async () => undefined, signal: () => new AbortController().signal, spreadsheetFor: () => "sheet" });
+    expect(await store.listRules(ACCOUNT)).toEqual([]);
+  });
+
   it("waits at least a second for Retry-After: 0, and at most about 30 seconds for a long one", async () => {
     const sheets = new FakeSheets();
     const id = await createRuleSpreadsheet({ account: ACCOUNT, tokens, fetch: sheets.fetch, title: "Sifter rules" });

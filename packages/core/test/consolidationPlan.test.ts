@@ -116,4 +116,21 @@ describe("building a consolidation plan", () => {
     expect(buildConsolidationPlan(rules, findings, [], 0, { maxGroupMembersLength: length }).items).toHaveLength(1);
     expect(buildConsolidationPlan(rules, findings, [], 0, { maxGroupMembersLength: length - 1 }).items).toEqual([]);
   });
+
+  it("shares a merge too big for one group out over several, each rule whole in one of them", () => {
+    const rules = Array.from({ length: 7 }, (_, i) => rule(`r${i}`, [`f${i}`], { from: [`a${i}@x.example`, `b${i}@x.example`, "shared@x.example"] }, { skipInbox: true }));
+    // Too big for any group by itself, so it is left as it is.
+    rules.splice(1, 0, rule("big", ["fb"], { from: Array.from({ length: 9 }, (_, i) => `big${i}@x.example`) }, { skipInbox: true }));
+    // Alone in the last group, so it merges with nothing, though a group would need one filter fewer.
+    rules[7] = rule("r6", ["f6", "f6b"], { from: ["a6@x.example", "b6@x.example", "shared@x.example"] }, { skipInbox: true });
+    const senders = (ids: number[]) => ["shared@x.example", ...ids.flatMap((i) => [`a${i}@x.example`, `b${i}@x.example`])].sort();
+    const max = groupMembersLength(senders([0, 1, 2]).map((value) => ({ kind: "address" as const, value })));
+    const plan = buildConsolidationPlan(rules, [{ kind: "merge", ruleIds: rules.map((r) => r.id), actions: { skipInbox: true }, senders: [] }], [], 0, { maxGroupMembersLength: max });
+    expect(plan.items.map((i) => [i.number, i.group!.name, i.remove, i.group!.members.map((m) => m.value)])).toEqual([
+      [1, "Imported: skip inbox", ["r0", "r1", "r2"], senders([0, 1, 2])],
+      [2, "Imported: skip inbox 2", ["r3", "r4", "r5"], senders([3, 4, 5])],
+    ]);
+    for (const item of plan.items) expect(groupMembersLength(item.group!.members)).toBe(max);
+    expect(plan).toMatchObject({ before: 9, after: 5 });
+  });
 });

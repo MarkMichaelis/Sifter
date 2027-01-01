@@ -32,7 +32,7 @@ describe("planning the takeover of existing filters", () => {
       status: "pending",
       version: 1,
       backupFileIds: ["file-1", "file-2"],
-      unmanaged: [{ filterId: fwd, reason: "It forwards mail, which Sifter never changes." }],
+      unmanaged: [{ filterId: fwd, reason: "It forwards mail, which Sifter never changes.", search: "from:(x@two.example)" }],
       plan: { before: 3, after: 2, items: [{ number: 1, kind: "duplicate", remove: [`import-${dup}`], related: [`import-${keep}`], approvable: true }] },
       ruleNames: { [`import-${keep}`]: "Imported filter: from:(a@one.example)", [`import-${dup}`]: "Imported filter: from:(a@one.example)" },
       expiresAt: t.now() + 7 * DAY,

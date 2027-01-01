@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { Actions, GroupActions, Criteria, Enforcement, GroupMember } from "@sifter/core";
 import { NOTIFICATION_TAKEN, type LogEntry, type RuleStore, type StatusRow, type StoredGroup, type StoredRule, type UnmanagedFilter } from "@sifter/app";
-import type { TokenSource } from "@sifter/gmail";
+import { isRateLimit, type TokenSource } from "@sifter/gmail";
 
 const BASE = "https://sheets.googleapis.com/v4/spreadsheets";
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -40,6 +40,8 @@ export class SheetsApiError extends Error {
     readonly status: number,
     readonly operation: string,
     detail: string,
+    /** Refused for a limit that clears with time (a 429, or Drive's 403 with a limit as its reason): a later try may pass. */
+    readonly rateLimited = false,
   ) {
     super(`Sheets ${operation} failed (${status})${detail ? `: ${detail}` : ""}.`);
     this.name = "SheetsApiError";
@@ -58,6 +60,8 @@ export interface ClientOptions {
   tokens: TokenSource;
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
+  /** The signal of the work a call belongs to, read when a call has to wait: once it aborts, the call fails instead of waiting to try again. */
+  signal?: () => AbortSignal | undefined;
 }
 
 export interface SheetsRuleStoreOptions extends ClientOptions {
@@ -489,10 +493,7 @@ export class SheetsClient {
           signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         });
       } catch (error) {
-        if (retryUnsure && attempt < MAX_ATTEMPTS) {
-          await this.sleep(backoff(attempt));
-          continue;
-        }
+        if (retryUnsure && attempt < MAX_ATTEMPTS && (await this.wait(backoff(attempt)))) continue;
         throw error;
       }
       if (res.ok) {
@@ -507,13 +508,27 @@ export class SheetsClient {
         continue;
       }
       // A rate limit means nothing happened; a server error may have, so only retry it when that is safe.
-      const retryable = res.status === 429 || (res.status >= 500 && retryUnsure);
-      if (retryable && attempt < MAX_ATTEMPTS) {
-        await this.sleep(res.status === 429 ? rateLimitWait(attempt, res.headers.get("retry-after")) : backoff(attempt));
-        continue;
-      }
-      throw new SheetsApiError(res.status, operation, errorMessage(body));
+      const rateLimited = isRateLimit(res.status, body);
+      const retryable = rateLimited || (res.status >= 500 && retryUnsure);
+      if (retryable && attempt < MAX_ATTEMPTS && (await this.wait(rateLimited ? rateLimitWait(attempt, res.headers.get("retry-after")) : backoff(attempt)))) continue;
+      throw new SheetsApiError(res.status, operation, errorMessage(body), rateLimited);
     }
+  }
+
+  /** Waits before another try; false as soon as the work the call belongs to is told to stop. */
+  private async wait(ms: number): Promise<boolean> {
+    const signal = this.options.signal?.();
+    if (!signal) {
+      await this.sleep(ms);
+      return true;
+    }
+    if (signal.aborted) return false;
+    let stop!: () => void;
+    const stopped = new Promise<void>((resolve) => (stop = resolve));
+    signal.addEventListener("abort", stop, { once: true });
+    await Promise.race([this.sleep(ms), stopped]);
+    signal.removeEventListener("abort", stop);
+    return !signal.aborted;
   }
 }
 

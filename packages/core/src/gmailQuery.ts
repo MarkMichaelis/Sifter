@@ -52,13 +52,17 @@ export function toGmailFilterCriteria(criteria: Criteria): GmailFilterCriteria {
  * compiled fields as the filter, so the preview can't diverge from it.
  */
 export function toGmailSearchQuery(criteria: Criteria): string {
-  const filter = toGmailFilterCriteria(criteria);
+  return filterSearchQuery(toGmailFilterCriteria(criteria));
+}
+
+/** A Gmail filter's criteria as the equivalent Gmail search. */
+export function filterSearchQuery(filter: GmailFilterCriteria): string {
   const terms: string[] = [];
   if (filter.from) terms.push(`from:(${filter.from})`);
   if (filter.to) terms.push(`to:(${filter.to})`);
   if (filter.subject) terms.push(`subject:(${filter.subject})`);
   if (filter.hasAttachment) terms.push("has:attachment");
-  if (filter.size && filter.sizeComparison) terms.push(`${filter.sizeComparison}:${filter.size}`);
+  if (filter.size !== undefined && filter.sizeComparison) terms.push(`${filter.sizeComparison}:${filter.size}`);
   if (filter.query) terms.push(filter.query);
   if (filter.negatedQuery) terms.push(`-(${filter.negatedQuery})`);
   return terms.join(" ");

@@ -18,8 +18,8 @@ export interface ImportPlan {
   expiresAt: number;
   /** The JSON and XML backup files in the account's Drive. */
   backupFileIds: string[];
-  /** Filters left alone, with why. */
-  unmanaged: Array<{ filterId: string; reason: string }>;
+  /** Filters left alone, with why, and the Gmail search of the first UNMANAGED_LISTED, which the plan's email lists. */
+  unmanaged: Array<{ filterId: string; reason: string; search?: string }>;
   plan: ConsolidationPlan;
   /** The names of the rules the items name, as they were when planned. */
   ruleNames: Record<string, string>;
@@ -32,6 +32,9 @@ export interface ImportPlan {
   /** The attempt applying or undoing it now: no other takes it before `leaseUntil`. Gone once the attempt ends. */
   attempt?: { id: string; leaseUntil: number };
 }
+
+/** How many of the filters left alone the plan's email lists. */
+export const UNMANAGED_LISTED = 20;
 
 /** What an apply or an undo records about the Gmail filters it makes. */
 export interface FilterRecord {
