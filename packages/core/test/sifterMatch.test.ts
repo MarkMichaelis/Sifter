@@ -12,8 +12,15 @@ const viaGroup = headers({
 });
 
 describe("deciding who enforces a rule", () => {
-  it("leaves a rule with a header condition to Sifter, and everything else to Gmail", () => {
-    expect(enforcementFor({ from: ["family@example.org"], header: { name: "X-Original-From", value: "news@shop.example" } })).toBe("sifter");
+  it.each(["news@shop.example", "<news@shop.example>", "@shop.example", "news.shop.example", "spring-sale_2026", "a+b@shop.example", "7"])("leaves a header with the plain value %s to a Gmail filter (#33)", (value) => {
+    expect(enforcementFor({ header: { name: "X-Original-From", value } })).toBe("gmail");
+  });
+
+  it.each(["a|b", "sale*", "a,b", "a:b", "<<a@b.example>>", "o'b@shop.example", "caf\u00e9", "OR", "AND", "NOT", "AROUND", "a/b", "a;b", "[a]", "-a", "a-", "\uff4f\uff52", "a\u200bb"])("leaves a header value Gmail might not read as text to Sifter: %j", (value) => {
+    expect(enforcementFor({ from: ["family@example.org"], header: { name: "X-Original-From", value } })).toBe("sifter");
+  });
+
+  it("leaves everything else to Gmail", () => {
     expect(enforcementFor({ from: ["news@shop.example"] })).toBe("gmail");
   });
 

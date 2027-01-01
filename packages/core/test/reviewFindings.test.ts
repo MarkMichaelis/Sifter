@@ -450,7 +450,7 @@ describe("re-review R1: a rule never keys on the original sender alone", () => {
       OWNER,
     );
     const suggestion = suggestMatch(identity);
-    expect(suggestion.enforcement).toBe("sifter");
+    expect(suggestion.enforcement).toBe("gmail");
     expect(suggestion.criteria).toEqual({
       from: ["promo@spam.example"],
       header: { name: "X-Original-From", value: "boss@corp.example" },
@@ -462,13 +462,13 @@ describe("re-review: a name with no letters or digits never stands in for the re
   it.each([
     ["a quote", 'X-Original-From: "\\"" <news@corp.example>'],
     ["punctuation", "X-Original-From: *** <news@corp.example>"],
-  ])("falls back to the Sifter-enforced match when the name is %s", (_label, original) => {
+  ])("falls back to the original sender's header when the name is %s", (_label, original) => {
     const identity = identifySender(
       headers("From: group@example.com", "Delivered-To: user@example.com", original),
       OWNER,
     );
     const suggestion = suggestMatch(identity);
-    expect(suggestion.enforcement).toBe("sifter");
+    expect(suggestion.enforcement).toBe("gmail");
     expect(suggestion.criteria).toEqual({
       from: ["group@example.com"],
       header: { name: "X-Original-From", value: "news@corp.example" },

@@ -3,9 +3,10 @@ import { FakeMailProvider } from "@sifter/gmail";
 import { createApp, InMemoryChangeStore, InMemoryRuleStore, PlanError, type CallerContext } from "../src/index.js";
 
 const ctx: CallerContext = { account: "user@example.com", ownerAddresses: ["user@example.com"], channel: "email" };
+// Gmail's search might not read an apostrophe as text, so Sifter checks this header itself (decision 113).
 const rule = {
   name: "Shop news through the family group",
-  criteria: { from: ["family@example.org"], header: { name: "X-Original-From", value: "news@shop.example" } },
+  criteria: { from: ["family@example.org"], header: { name: "X-Original-From", value: "o'news@shop.example" } },
   actions: { skipInbox: true, addLabels: ["Shop"] },
 };
 
@@ -22,7 +23,7 @@ function setup() {
 describe("rules Sifter enforces itself", () => {
   it("plans a header rule with no Gmail filter, previewing only the mail the header picks out", async () => {
     const t = setup();
-    t.viaGroup("Shop <news@shop.example>", "Sale");
+    t.viaGroup("Shop <o'news@shop.example>", "Sale");
     t.viaGroup("Aunt <aunt@example.net>", "Photos");
     const change = await t.app.planRule(ctx, rule, { changeId: "c1", processInbox: true });
     expect(change.enforcement).toBe("sifter");
@@ -33,7 +34,7 @@ describe("rules Sifter enforces itself", () => {
 
   it("previews deleted mail the header picks out too, and leaves it alone on apply (#202)", async () => {
     const t = setup();
-    const sale = t.viaGroup("news@shop.example", "Sale");
+    const sale = t.viaGroup("o'news@shop.example", "Sale");
     await t.mail.trash([sale]);
     const change = await t.app.planRule(ctx, rule, { changeId: "c1", processInbox: true });
     expect(change.preview.rows.map((r) => [r.subject, r.location])).toEqual([["Sale", "trash"]]);
@@ -42,7 +43,7 @@ describe("rules Sifter enforces itself", () => {
 
   it("applies it to the inbox and records it without creating a filter", async () => {
     const t = setup();
-    const sale = t.viaGroup("news@shop.example", "Sale");
+    const sale = t.viaGroup("o'news@shop.example", "Sale");
     const photos = t.viaGroup("aunt@example.net", "Photos");
     await t.app.planRule(ctx, rule, { changeId: "c1", processInbox: true });
     const applied = await t.app.apply(ctx, "c1", 1);
@@ -53,11 +54,24 @@ describe("rules Sifter enforces itself", () => {
     expect((await t.mail.getMessage(photos)).labelIds).toContain("INBOX");
   });
 
+  it("keeps a rule stored before Gmail filters matched headers as it is: run, deleted and brought back (#33)", async () => {
+    const t = setup();
+    const plain = { from: ["family@example.org"], header: { name: "X-Original-From", value: "news@shop.example" } };
+    await t.rules.putRule(ctx.account, { id: "old", name: "Old", criteria: plain, actions: { star: true }, enforcement: "sifter", filterIds: [], adoptedFilterIds: [], changeId: "old" });
+    expect(await t.app.enforceRules(ctx, t.viaGroup("Shop <news@shop.example>", "Sale"))).toEqual(["old"]);
+    expect(await t.app.enforceRules(ctx, t.viaGroup("more-news@shop.example", "Other"))).toEqual([]);
+    expect(await t.app.planDelete(ctx, "old", { changeId: "d1" })).toMatchObject({ enforcement: "sifter", filters: [], preview: { total: 1 } });
+    await t.app.apply(ctx, "d1", 1);
+    await t.app.undo(ctx, "d1");
+    expect((await t.rules.getRule(ctx.account, "old"))?.enforcement).toBe("sifter");
+    expect(t.mail.filters.size).toBe(0);
+  });
+
   it("acts on a new inbox message that matches, once, and leaves others alone", async () => {
     const t = setup();
     await t.app.planRule(ctx, rule, { changeId: "c1", processInbox: false });
     await t.app.apply(ctx, "c1", 1);
-    const sale = t.viaGroup("news@shop.example", "Sale");
+    const sale = t.viaGroup("o'news@shop.example", "Sale");
     const photos = t.viaGroup("aunt@example.net", "Photos");
     expect(await t.app.enforceRules(ctx, sale)).toEqual(["c1"]);
     expect((await t.mail.getMessage(sale)).labelIds).not.toContain("INBOX");
@@ -69,13 +83,13 @@ describe("rules Sifter enforces itself", () => {
   it("refuses a header rule with criteria it can't check from headers, or with nothing but the header", async () => {
     const t = setup();
     await expect(t.app.planRule(ctx, { ...rule, criteria: { ...rule.criteria, hasWords: "sale" } }, { changeId: "c1", processInbox: false })).rejects.toThrow(PlanError);
-    await expect(t.app.planRule(ctx, { ...rule, criteria: { header: { name: "X-Campaign", value: "spring" } } }, { changeId: "c2", processInbox: false })).rejects.toThrow(PlanError);
+    await expect(t.app.planRule(ctx, { ...rule, criteria: { header: { name: "X-Campaign", value: "spring*" } } }, { changeId: "c2", processInbox: false })).rejects.toThrow(PlanError);
   });
 
   it("a revision that drops the header goes back to a Gmail filter", async () => {
     const t = setup();
     await t.app.planRule(ctx, rule, { changeId: "c1", processInbox: false });
-    const revised = await t.app.revise(ctx, "c1", { ...rule, criteria: { from: ["news@shop.example"] } });
+    const revised = await t.app.revise(ctx, "c1", { ...rule, criteria: { from: ["o'news@shop.example"] } });
     expect(revised.enforcement).toBe("gmail");
     expect(revised.filters).toHaveLength(1);
   });
@@ -86,7 +100,7 @@ describe("rules Sifter enforces itself", () => {
       headers: {
         From: "'Shop News' via Family <family@example.org>",
         To: "family@example.org",
-        "X-Original-From": "Shop News <news@shop.example>",
+        "X-Original-From": "Shop News <o'news@shop.example>",
         Subject: "Sale",
       },
       labelIds: ["INBOX"],
@@ -95,7 +109,7 @@ describe("rules Sifter enforces itself", () => {
     expect(change.enforcement).toBe("sifter");
     // Matching the forgeable original sender alone is still refused.
     await expect(
-      t.app.planRule(ctx, { ...rule, criteria: { from: ["news@shop.example"] } }, { changeId: "c2", messageId: evidence, processInbox: false }),
+      t.app.planRule(ctx, { ...rule, criteria: { from: ["o'news@shop.example"] } }, { changeId: "c2", messageId: evidence, processInbox: false }),
     ).rejects.toThrow(PlanError);
   });
 
@@ -107,7 +121,7 @@ describe("rules Sifter enforces itself", () => {
 
   it("says when the preview's count stopped at the newest messages it checked", async () => {
     const t = setup();
-    for (let i = 0; i < 201; i++) t.viaGroup("news@shop.example", `Sale ${i}`);
+    for (let i = 0; i < 201; i++) t.viaGroup("o'news@shop.example", `Sale ${i}`);
     const change = await t.app.planRule(ctx, rule, { changeId: "c1", processInbox: false });
     expect(change.preview.total).toBe(200);
     expect(change.preview.checkedNewest).toBe(200);
@@ -128,7 +142,7 @@ describe("rules Sifter enforces itself", () => {
       headers: {
         From: "'Shop' via Family <family@example.org>",
         To: "family@example.org",
-        "X-Original-From": "news@shop.example",
+        "X-Original-From": "o'news@shop.example",
         Subject: "Sale",
         "Authentication-Results": "mx.google.com; dkim=pass header.i=@shop.example header.s=s1 header.b=abc",
       },
@@ -151,7 +165,7 @@ describe("rules Sifter enforces itself", () => {
     await t.app.apply(ctx, "c1", 1);
     await t.app.planRule(ctx, { ...rule, name: "Star it", actions: { star: true } }, { changeId: "c2", processInbox: false });
     await t.app.apply(ctx, "c2", 1);
-    const sale = t.viaGroup("news@shop.example", "Sale");
+    const sale = t.viaGroup("o'news@shop.example", "Sale");
     const real = t.mail.applyActions.bind(t.mail);
     let first = true;
     t.mail.applyActions = async (ids, actions) => {
@@ -177,11 +191,11 @@ describe("rules Sifter enforces itself", () => {
   it("reads a header value in angle brackets as the address inside", async () => {
     const t = setup();
     const evidence = t.mail.addMessage({
-      headers: { From: "'Shop' via Family <family@example.org>", To: "family@example.org", "X-Original-From": "news@shop.example", Subject: "Sale" },
+      headers: { From: "'Shop' via Family <family@example.org>", To: "family@example.org", "X-Original-From": "o'news@shop.example", Subject: "Sale" },
       labelIds: ["INBOX"],
     });
     await expect(
-      t.app.planRule(ctx, { ...rule, criteria: { to: ["user@example.com"], header: { name: "Resent-Reply-To", value: "<news@shop.example>" } } }, { changeId: "c1", messageId: evidence, processInbox: false }),
+      t.app.planRule(ctx, { ...rule, criteria: { to: ["user@example.com"], header: { name: "Resent-Reply-To", value: "<o'news@shop.example>" } } }, { changeId: "c1", messageId: evidence, processInbox: false }),
     ).rejects.toThrow(/came through the group/);
   });
 
@@ -191,7 +205,7 @@ describe("rules Sifter enforces itself", () => {
     await t.app.apply(ctx, "c1", 1);
     await t.app.planRule(ctx, { ...rule, name: "Star it", actions: { star: true } }, { changeId: "c2", processInbox: false });
     await t.app.apply(ctx, "c2", 1);
-    const sale = t.viaGroup("news@shop.example", "Sale");
+    const sale = t.viaGroup("o'news@shop.example", "Sale");
     const real = t.mail.applyActions.bind(t.mail);
     let failStar = true;
     t.mail.applyActions = async (ids, actions) => {
@@ -213,7 +227,7 @@ describe("rules Sifter enforces itself", () => {
     const t = setup();
     await t.app.planRule(ctx, { ...rule, actions: { skipInbox: true, trash: true } }, { changeId: "c1", processInbox: false });
     await t.app.apply(ctx, "c1", 1);
-    const sale = t.viaGroup("news@shop.example", "Sale");
+    const sale = t.viaGroup("o'news@shop.example", "Sale");
     const calls: unknown[] = [];
     const real = t.mail.applyActions.bind(t.mail);
     t.mail.applyActions = async (ids, actions) => {
@@ -227,7 +241,7 @@ describe("rules Sifter enforces itself", () => {
   it("narrows your own From only by the original sender of the message it came through", async () => {
     const t = setup();
     const evidence = t.mail.addMessage({
-      headers: { From: "'Shop' via Family <family@example.org>", To: "family@example.org", "X-Original-From": "news@shop.example", Subject: "Sale" },
+      headers: { From: "'Shop' via Family <family@example.org>", To: "family@example.org", "X-Original-From": "o'news@shop.example", Subject: "Sale" },
       labelIds: ["INBOX"],
     });
     const viaCtx = { ...ctx, ownerAddresses: [...ctx.ownerAddresses, "family@example.org"] };
@@ -238,9 +252,9 @@ describe("rules Sifter enforces itself", () => {
 
   it("matches a bracketed header value as the address inside, display name or not", async () => {
     const t = setup();
-    await t.app.planRule(ctx, { ...rule, criteria: { from: ["family@example.org"], header: { name: "X-Original-From", value: "<news@shop.example>" } } }, { changeId: "c1", processInbox: false });
+    await t.app.planRule(ctx, { ...rule, criteria: { from: ["family@example.org"], header: { name: "X-Original-From", value: "<o'news@shop.example>" } } }, { changeId: "c1", processInbox: false });
     await t.app.apply(ctx, "c1", 1);
-    const sale = t.viaGroup("Shop <news@shop.example>", "Sale");
+    const sale = t.viaGroup("Shop <o'news@shop.example>", "Sale");
     expect(await t.app.enforceRules(ctx, sale)).toEqual(["c1"]);
   });
 });

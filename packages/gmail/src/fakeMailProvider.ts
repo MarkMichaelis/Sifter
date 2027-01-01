@@ -1,4 +1,4 @@
-import { Actions, COMMAND_LABEL, Criteria, firstHeader, headersFromList, parseAddress, parseHeaderBlock, parseListId, toGmailFilterAction, toGmailFilterCriteria, type ExistingFilter } from "@sifter/core";
+import { Actions, allHeaders, COMMAND_LABEL, Criteria, firstHeader, headersFromList, parseAddress, parseHeaderBlock, parseListId, toGmailFilterAction, toGmailFilterCriteria, type ExistingFilter } from "@sifter/core";
 import { assertFilterLabels, buildMime, GmailApiError, htmlTexts, linksIn } from "./gmailProvider.js";
 import { readMimeParts } from "./mimeCopy.js";
 import {
@@ -182,7 +182,7 @@ export class FakeMailProvider implements MailProvider {
 
   async search(criteria: Criteria, options: SearchOptions = {}): Promise<{ ids: string[]; estimatedTotal: number }> {
     const parsed = Criteria.parse(criteria);
-    const supported = new Set(["from", "to", "listId", "subjectWords", "hasWords"]);
+    const supported = new Set(["from", "to", "listId", "subjectWords", "hasWords", "header"]);
     for (const key of Object.keys(parsed)) {
       if (!supported.has(key)) throw new Error(`FakeMailProvider can't evaluate the ${key} criterion.`);
     }
@@ -358,6 +358,8 @@ function matches(message: StoredMessage, criteria: Criteria): boolean {
     const listId = parseListId(firstHeader(headers, "List-Id")) ?? "";
     if (!criteria.listId.some((l) => listId.toLowerCase() === l.toLowerCase())) return false;
   }
+  // As the live check showed for a word (#33); a longer value is taken to match anywhere in the header.
+  if (criteria.header && !allHeaders(headers, criteria.header.name).some((v) => contains(v, criteria.header!.value.replace(/^<(.*)>$/, "$1")))) return false;
   if (criteria.subjectWords && !contains(firstHeader(headers, "Subject"), criteria.subjectWords)) return false;
   if (criteria.hasWords && !contains(`${message.snippet} ${message.text ?? ""}`, criteria.hasWords)) return false;
   return true;

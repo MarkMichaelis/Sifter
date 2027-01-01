@@ -27,9 +27,9 @@ async function setup(input: object, push: { taken: boolean; reason?: string } = 
   });
   await app.planRule(ctx, input, { changeId: "c1", processInbox: false, ownWords: [`Forward it to ${BOOKS}`] });
   await app.apply(ctx, "c1", 1);
-  const receive = async (extra: { from?: string; labelIds?: string[]; subject?: string; id?: string } = {}) => {
+  const receive = async (extra: { headers?: Record<string, string>; from?: string; labelIds?: string[]; subject?: string; id?: string } = {}) => {
     const id = mail.addMessage({
-      headers: { From: `Acme <${extra.from ?? "billing@acme.example"}>`, To: ACCOUNT, Subject: extra.subject ?? "Private 482913", "Message-ID": extra.id ?? "<m-1@acme.example>" },
+      headers: { From: `Acme <${extra.from ?? "billing@acme.example"}>`, To: ACCOUNT, Subject: extra.subject ?? "Private 482913", "Message-ID": extra.id ?? "<m-1@acme.example>", ...extra.headers },
       labelIds: extra.labelIds ?? ["INBOX", "UNREAD"],
       text: extra.subject ?? "Private 482913",
       internalDate: 1_000_000,
@@ -116,6 +116,14 @@ describe("the status of an email", () => {
     const t = await setup({ ...forward, criteria: { from: [from] } });
     await t.receive({ from });
     expect(t.rows[0]!.from).toHaveLength(254);
+  });
+
+  it("lets Gmail's search judge a rule's own header, as its filter does (#33)", async () => {
+    const t = await setup({ ...forward, criteria: { ...forward.criteria, header: { name: "X-Kind", value: "invoice" } } });
+    await t.receive({ headers: { "X-Kind": "offer" } });
+    expect(t.rows).toEqual([]);
+    await t.receive({ headers: { "X-Kind": "monthly invoice" }, id: "<m-2@acme.example>" });
+    expect(t.rows.map((r) => r.what)).toEqual([`Forward to ${BOOKS}`]);
   });
 
   it("never fails the message when it can't find out, and says so to the log", async () => {

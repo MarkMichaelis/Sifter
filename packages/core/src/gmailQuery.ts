@@ -99,6 +99,22 @@ export function toGmailFilterAction(actions: Actions, labelId: (name: string) =>
   return result;
 }
 
+/** A header value Gmail's search reads as text, with nothing in it that is search syntax: an address, a domain, a list ID or a plain word. */
+const PLAIN_HEADER_VALUE = /^@?[A-Za-z0-9](?:[A-Za-z0-9._@+-]*[A-Za-z0-9])?$/;
+/** Words Gmail's search reads as operators when they stand alone. */
+const SEARCH_WORD = /^(?:OR|AND|NOT|AROUND)$/;
+
+/**
+ * The Gmail search term for a header condition, which filters honor too
+ * (#33, decision 113), or undefined for a value Gmail might read as
+ * something other than text. Angle brackets around the value are left out,
+ * as Sifter's own check leaves them out.
+ */
+export function gmailHeaderTerm(header: NonNullable<Criteria["header"]>): string | undefined {
+  const value = header.value.replace(/^<(.*)>$/, "$1");
+  return PLAIN_HEADER_VALUE.test(value) && !SEARCH_WORD.test(value) ? `header:${header.name}:${value}` : undefined;
+}
+
 function queryTerms(criteria: Criteria): string[] {
   const terms: string[] = [];
   if (criteria.listId) terms.push(`list:${group(criteria.listId)}`);
@@ -107,7 +123,7 @@ function queryTerms(criteria: Criteria): string[] {
   if (criteria.filename) terms.push(`filename:${quoteIfNeeded(criteria.filename)}`);
   if (criteria.category) terms.push(`category:${criteria.category}`);
   if (criteria.hasLinked) terms.push(`has:${criteria.hasLinked}`);
-  if (criteria.header) terms.push(`header:${criteria.header.name}:${quoteIfNeeded(criteria.header.value)}`);
+  if (criteria.header) terms.push(gmailHeaderTerm(criteria.header) ?? `header:${criteria.header.name}:${quoteIfNeeded(criteria.header.value)}`);
   // Free text is grouped so an OR inside it can't change the precedence of the other terms.
   if (criteria.hasWords) terms.push(`(${criteria.hasWords})`);
   return terms;

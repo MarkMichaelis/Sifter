@@ -491,7 +491,7 @@ describe("planRule", () => {
 
 describe("rule validation without false refusals", () => {
   const groupCtx: CallerContext = { ...ctx, ownerAddresses: ["user@example.com", "family@example.com"] };
-  const rule = (criteria: object, c: CallerContext = ctx) => () => validateRuleInput({ name: "R", criteria, actions: { skipInbox: true } }, c);
+  const rule = (criteria: object, c: CallerContext = ctx, actions: object = { skipInbox: true }) => () => validateRuleInput({ name: "R", criteria, actions }, c);
 
   it("doesn't take a dotted version or campaign number in a header for a sender domain", () => {
     for (const header of [{ name: "X-Mailer", value: "6.9.1" }, { name: "X-Campaign", value: "news-1.2" }]) {
@@ -551,10 +551,10 @@ describe("rule validation without false refusals", () => {
     expect(rule({ from: ["billing@acme.example"], header: { name: "X-Original-To", value: "family@example.com" } }, groupCtx)()).toBeTruthy();
     expect(rule({ from: ["billing@acme.example"], to: ["family@example.com"] }, groupCtx)()).toBeTruthy();
     expect(rule({ from: ["billing@acme.example"], header: { name: "X-Original-To", value: "*@example.com" } }, groupCtx)).toThrow(PlanError);
-    // Alone, a header still needs a sender, recipient or list for Sifter to find the mail to check.
-    expect(rule({ header: { name: "X-Original-To", value: "family@example.com" } }, groupCtx)).toThrow(/needs a sender/);
+    // A header Sifter checks itself still needs a sender, recipient or list for Sifter to find the mail to check.
+    expect(rule({ header: { name: "X-Original-To", value: "fam'ily@example.com" } }, groupCtx)).toThrow(/needs a sender/);
     // Sifter matches a whole domain only as @domain, as in To.
-    expect(rule({ from: ["billing@acme.example"], header: { name: "X-Original-To", value: "example.com" } }, groupCtx)).toThrow(/@example\.com/);
+    expect(rule({ from: ["billing@acme.example"], header: { name: "X-Original-To", value: "example.com" } }, groupCtx, { notify: true })).toThrow(/@example\.com/);
     // An own address in a recipient header is no narrower than your own address.
     expect(rule({ from: ["family@example.com"], header: { name: "X-Delivered-To", value: "family@example.com" } }, groupCtx)).toThrow(/your own address/);
   });

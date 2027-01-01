@@ -1,13 +1,14 @@
 import { isPublicSuffix } from "./publicSuffix.js";
 import type { Criteria, Enforcement } from "./rules.js";
 import type { SenderIdentity } from "./senderIdentity.js";
+import { enforcementFor } from "./sifterMatch.js";
 
 export type MatchBasis =
   | "list-id"
   | "sender-domain"
   | "sender-address"
   | "owner-address-and-name"
-  | "sifter-enforced";
+  | "owner-address-and-original-sender";
 
 export interface MatchSuggestion {
   criteria: Criteria;
@@ -132,8 +133,8 @@ export function exactSender(criteria: Criteria, identity: SenderIdentity): Crite
  * owner's words were "this sender", which is the exact address (#208).
  *
  * Never returns a plain "from: owner" filter: for mail that only appears to
- * come from the owner it adds the newsletter's name, or falls back to a rule
- * Sifter enforces itself using the real sender.
+ * come from the owner it adds the newsletter's name, or else the header that
+ * holds the real sender.
  */
 export function suggestMatch(identity: SenderIdentity, options: { thisSender?: boolean } = {}): MatchSuggestion {
   const exact = options.thisSender === true && identity.address !== undefined && !identity.appearsFromOwner;
@@ -161,9 +162,9 @@ export function suggestMatch(identity: SenderIdentity, options: { thisSender?: b
       const header = ORIGINAL_SENDER_HEADER[identity.source ?? "x-original-from"] ?? "X-Original-From";
       return {
         criteria: { from: [identity.via.address], header: { name: header, value: identity.address } },
-        enforcement: "sifter",
-        basis: "sifter-enforced",
-        explanation: `It arrives from your own address ${identity.via.address}, so Sifter matches that address together with the original sender ${identity.address} itself rather than with a Gmail filter.`,
+        enforcement: enforcementFor({ header: { name: header, value: identity.address } }),
+        basis: "owner-address-and-original-sender",
+        explanation: `It arrives from your own address ${identity.via.address}, so this matches that address together with the original sender ${identity.address}.`,
       };
     }
   }

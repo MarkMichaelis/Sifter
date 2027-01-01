@@ -1002,18 +1002,33 @@ describe("respondToCommand", () => {
     const t = setup([]);
     const rule = {
       name: "Shop news through the family group",
-      criteria: { from: ["family@example.org"], header: { name: "X-Original-From", value: "news@shop.example" } },
+      criteria: { from: ["family@example.org"], header: { name: "X-Original-From", value: "o'news@shop.example" } },
       actions: { skipInbox: true },
     };
     const change = await t.app.planRule(ctx, rule, { changeId: "s1", processInbox: false });
     const preview = renderPreview(change);
-    expect(preview).toMatch(/Sifter checks this rule itself, with no Gmail filter/);
+    expect(preview).toMatch(/Sifter checks this rule itself, with no Gmail filter, since a Gmail filter may not find this header/);
     expect(preview).not.toMatch(/^Filter:/m);
     const capped = renderPreview({ ...change, preview: { ...change.preview, total: 7, checkedNewest: 200 } });
     expect(capped).toMatch(/This matches at least 7 messages among the newest 200 Sifter checked/);
     const applied = renderApplied(await t.app.apply(ctx, "s1", 1));
     expect(applied).toMatch(/Sifter checks it itself; no Gmail filter/);
     expect(renderRules(ctx.account, await t.app.listRules(ctx), []).text).toMatch(/checked by Sifter/);
+  });
+
+  it("previews a rule that matches little but a header, even on a confirm (#33)", async () => {
+    const header = { name: "MIME-Version", value: "1.0" };
+    const byHeader = (criteria: object): Interpretation => ({ intent: "create", rule: { name: "All", criteria, actions: { trash: true } } }) as Interpretation;
+    const t = setup([byHeader({ header }), byHeader({ to: ["user@example.com"], header }), byHeader({ from: ["a@b.example"], header })]);
+    for (const kind of ["previewed", "previewed", "applied"]) expect((await t.run(t.command("Trash these. Confirm.", FRESH))).kind).toBe(kind);
+    expect(t.mail.sent[0]!.text).toContain("Some headers are on nearly all mail");
+
+    // The group an email came through narrows nothing either, so its rule isn't applied unseen.
+    const viaGroup = setup([byHeader({ from: ["family@example.org"], header: { name: "X-Original-From", value: "news@shop.example" } })]);
+    viaGroup.mail.addMessage({ threadId: "t1", headers: { From: "'Shop' via Family <family@example.org>", To: "family@example.org", "X-Original-From": "news@shop.example", "Message-ID": "<g1@shop.example>", Subject: "Sale" }, labelIds: ["INBOX"] });
+    const command = viaGroup.command("Trash these. Confirm.\n\nOn Mon, Shop <family@example.org> wrote:\n> Sale\n", { inReplyTo: "<g1@shop.example>" });
+    expect((await viaGroup.run(command)).kind).toBe("previewed");
+    expect(viaGroup.mail.sent[0]!.text).toContain("Some headers are on nearly all mail");
   });
 
   it("notifies once per reply, after the reply is in the inbox, and not for a confirmation that goes straight to Trash", async () => {
@@ -1196,9 +1211,14 @@ describe("respondToCommand", () => {
     const linkText = (c: Change) => />(Open [^<]*)<\/a>/.exec(renderPreviewHtml(c))?.[1];
     const withCriteria = (criteria: Change["rule"]["criteria"]): Change => ({ ...change, rule: { ...change.rule, criteria } });
     const header = { name: "X-Mailer", value: "shop" };
-    // A header rule: the link leaves the header out, so its text has no count, and doesn't say "this rule matches".
-    expect(linkText(withCriteria({ from: ["it's@x.example"], header }))).toBe("Open the messages from it&#39;s@x.example in Gmail");
-    expect(linkText(withCriteria({ hasAttachment: true, header }))).toBe("Open the messages the rest of this rule matches in Gmail");
+    // A filter that matches the header: the link searches it too.
+    expect(linkText(withCriteria({ from: ["it's@x.example"], header }))).toBe("Open the 1 message from it&#39;s@x.example with &quot;shop&quot; in the X-Mailer header in Gmail");
+    const confirmed = { ...withCriteria({ from: ["a@b.example"], header }), enforcement: "sifter" as const, status: "applied" as const, result: { filterIds: [], adoptedFilterIds: [], processed: 0 } };
+    expect(renderApplied(confirmed)).toContain("Sifter checks the header itself, so the link leaves it out");
+    // A header Sifter checks: the link leaves it out, so its text has no count, and doesn't say "this rule matches".
+    const bySifter = (criteria: Change["rule"]["criteria"]): Change => ({ ...withCriteria(criteria), enforcement: "sifter" });
+    expect(linkText(bySifter({ from: ["it's@x.example"], header }))).toBe("Open the messages from it&#39;s@x.example in Gmail");
+    expect(linkText(bySifter({ hasAttachment: true, header }))).toBe("Open the messages the rest of this rule matches in Gmail");
     expect(linkText(withCriteria({ hasAttachment: true }))).toBe("Open the 1 message this rule matches in Gmail");
     // No count when nothing matches, or when Sifter checked only the newest.
     expect(linkText({ ...change, preview: { ...change.preview, total: 0 } })).toBe("Open the messages from the list billing.acme.example in Gmail");
@@ -1271,12 +1291,12 @@ describe("respondToCommand", () => {
     expect(renderPreview(await t.app.planRemoveMember(ctx, "News", member, { changeId: "tr4" }))).toContain("2 of the messages listed below are deleted (in Trash). Sifter leaves them there.");
   });
 
-  it("says a header rule's link leaves the header out, and that it can show more mail", async () => {
+  it("says when a link leaves out a header Sifter checks itself, and that it can show more mail", async () => {
     const t = setup([]);
-    const rule = { name: "Shop news", criteria: { from: ["family@example.org"], header: { name: "X-Original-From", value: "news@shop.example" } }, actions: { skipInbox: true } };
+    const rule = { name: "Shop news", criteria: { from: ["family@example.org"], header: { name: "X-Original-From", value: "o'news@shop.example" } }, actions: { skipInbox: true } };
     const preview = renderPreview(await t.app.planRule(ctx, rule, { changeId: "h1", processInbox: false }));
     expect(preview).toContain("#search/%28from%3A%28family%40example.org%29%29");
-    expect(preview).toMatch(/Gmail can't search the header, so the link shows the mail the rest of the rule matches/);
+    expect(preview).toMatch(/Sifter checks the header itself, so the link leaves it out and shows the mail the rest of the rule matches/);
     expect(preview).not.toMatch(/#search\/[^\s]*header/i);
   });
 
@@ -1296,11 +1316,11 @@ describe("respondToCommand", () => {
   it("gives a header-only rule no link and the real reason, and an odd account no link at all", async () => {
     const t = setup([]);
     const change = await t.app.planRule(ctx, createRule.intent === "create" ? createRule.rule : never(), { changeId: "o1", processInbox: false });
-    const headerOnly = renderPreview({ ...change, rule: { ...change.rule, criteria: { header: { name: "X-Mailer", value: "shop" } } } });
-    expect(headerOnly).toMatch(/No Gmail link for these messages: Gmail can't search a header/);
+    const headerOnly = renderPreview({ ...change, enforcement: "sifter", rule: { ...change.rule, criteria: { header: { name: "X-Mailer", value: "shop" } } } });
+    expect(headerOnly).toMatch(/No Gmail link for these messages: Sifter checks its header itself/);
     expect(headerOnly).not.toMatch(/too long/);
     const stored = { id: "h", name: "Header only", criteria: { header: { name: "X-Mailer", value: "shop" } }, actions: { skipInbox: true }, enforcement: "sifter", filterIds: [] };
-    expect(renderRules(ctx.account, [stored as never], []).text).toContain("Gmail: no link, Gmail can't search a header.");
+    expect(renderRules(ctx.account, [stored as never], []).text).toContain("Gmail: no link, Sifter checks its header itself.");
     const odd = renderPreview({ ...change, account: "user@example.com/x" });
     expect(odd).not.toMatch(/mail\.google\.com|No Gmail link/);
   });

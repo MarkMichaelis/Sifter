@@ -1,4 +1,4 @@
-import { canonicalAddress, type Actions, type Criteria, type ExistingFilter } from "@sifter/core";
+import { canonicalAddress, gmailHeaderTerm, type Actions, type Criteria, type ExistingFilter } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
 import type { ChangeStore } from "./changeStore.js";
 import type { RuleStore } from "./ruleStore.js";
@@ -17,14 +17,15 @@ export const FORWARDING_WAIT_MS = 14 * 24 * 60 * 60 * 1000;
  * email's. Returns what is still to do before Gmail forwards to it, which
  * the preview says: nothing (undefined), Sifter adding the address on the
  * owner's yes, or the address confirming (decision 82). Adds nothing itself.
+ * `via` is the group the replied-to email came through, when there was one.
  */
-export async function checkForwarding(mail: MailProvider, ctx: CallerContext, rule: RuleInput, ownWords: readonly string[]): Promise<Change["forwarding"]> {
+export async function checkForwarding(mail: MailProvider, ctx: CallerContext, rule: RuleInput, ownWords: readonly string[], via?: string): Promise<Change["forwarding"]> {
   const address = rule.actions.forwardTo;
   if (!address) return undefined;
   if (!ownWords.some((text) => holdsAddress(text, address))) {
     throw new PlanError(`Sifter forwards only to an address you write yourself, and it can't be sure you wrote ${address}. Send a new email, not a reply, with the full address in its first paragraph, in a sentence without a colon.`);
   }
-  checkForwardingRule(ctx, rule);
+  checkForwardingRule(ctx, rule, via);
   const known = await findForwarding(mail, address);
   if (known) return known.accepted ? undefined : "unconfirmed";
   if (!(await mail.canAddForwardingAddress())) throw addItYourself(address);
@@ -66,17 +67,19 @@ export async function settleForwarding(deps: { mail: MailProvider; changes: Chan
 }
 
 /** The checks on the rule itself, which hold however it is made: planned, or brought back by undoing a delete. */
-export function checkForwardingRule(ctx: CallerContext, rule: RuleInput): void {
+export function checkForwardingRule(ctx: CallerContext, rule: RuleInput, via?: string): void {
   const address = rule.actions.forwardTo;
   if (!address) return;
   if (ctx.ownerAddresses.some((own) => canonicalAddress(own) === canonicalAddress(address))) {
     throw new PlanError(`${address} is this mailbox's own address, so there is nowhere to forward to.`);
   }
   if (rule.group) throw new PlanError("A rule that forwards can't join a group, since every sender added to the group later would be forwarded too. Send it as a rule of its own.");
-  if (rule.criteria.header) {
-    throw new PlanError("Gmail does the forwarding, and Sifter can't yet rely on a Gmail filter to check a header, so a rule that forwards can't match one. Match the sender, the mailing list, a recipient or words in the subject instead.");
+  // Gmail does the forwarding, so its filter must be able to check the header: left to Sifter, the filter would forward too much.
+  if (rule.criteria.header && !gmailHeaderTerm(rule.criteria.header)) {
+    throw new PlanError(`Gmail does the forwarding, and a Gmail filter can't reliably check the header value "${rule.criteria.header.value}". Match the sender, the mailing list, a recipient or words in the email instead.`);
   }
-  if (!narrowed(rule.criteria, ctx)) {
+  if (!narrowed(rule.criteria, ctx, via)) {
+    if (rule.criteria.header) throw new PlanError("A header alone isn't enough for a rule that forwards, since some headers are on nearly all your mail. Also name a sender, a mailing list, words in the email, or a recipient other than you.");
     throw new PlanError("That would forward nearly all your mail. Name a sender, a mailing list, words in the email, or a recipient other than you.");
   }
 }
@@ -105,10 +108,14 @@ export function holdsAddress(text: string, address: string): boolean {
   return new RegExp(`(?<![\\p{L}\\p{N}\\p{M}.!#$%&*+/=?^_\`{|}~@-])(?<![\\p{L}\\p{N}]')${literal}(?![\\p{L}\\p{N}\\p{M}_@-]|\\.[\\p{L}\\p{N}])`, "iu").test(text);
 }
 
-/** Whether something narrows the rule to part of the mail: your own address as the recipient, a size or an attachment doesn't. */
-function narrowed(criteria: Criteria, ctx: CallerContext): boolean {
-  if (criteria.from || criteria.listId || criteria.subjectWords || criteria.hasWords || criteria.filename) return true;
-  const own = new Set(ctx.ownerAddresses.map((a) => a.toLowerCase()));
+/**
+ * Whether something besides a header narrows the rule to part of the mail:
+ * your own address as the sender or the recipient, the group `via` a message
+ * came through, a size or an attachment doesn't.
+ */
+export function narrowed(criteria: Criteria, ctx: CallerContext, via?: string): boolean {
+  if (criteria.listId || criteria.subjectWords || criteria.hasWords || criteria.filename) return true;
+  const own = new Set([...ctx.ownerAddresses, ...(via ? [via] : [])].map((a) => a.toLowerCase()));
   const ownDomains = new Set([...own].map((a) => a.slice(a.lastIndexOf("@") + 1)));
   // Any one entry is enough to match, so every entry must be someone else's (or one of your plus addresses).
   const others = (entries: readonly string[] | undefined) =>
@@ -116,7 +123,10 @@ function narrowed(criteria: Criteria, ctx: CallerContext): boolean {
       const entry = e.toLowerCase();
       return !own.has(entry) && (/^[^@]+@/.test(entry) || !ownDomains.has(entry.replace(/^@/, "")));
     });
-  return others(criteria.to) || others(criteria.cc) || others(criteria.deliveredTo);
+  // Your own plus addresses are still you as the sender.
+  const ownSenders = new Set([...own].map(canonicalAddress));
+  const otherSenders = others(criteria.from) && criteria.from!.every((f) => !ownSenders.has(canonicalAddress(f)));
+  return otherSenders || others(criteria.to) || others(criteria.cc) || others(criteria.deliveredTo);
 }
 
 /** A Gmail filter that forwards: the Sifter rule it belongs to, or else what it matches, as Gmail holds it. */

@@ -49,8 +49,8 @@ describe("gmailSearchLink", () => {
     }
   });
 
-  it("searches a header rule's other criteria, since Gmail search can't match the header, and says so", () => {
-    const link = gmailSearchLink("user@example.com", { from: ["family@example.org"], header: { name: "X-Original-From", value: "news@shop.example" } });
+  it("leaves out a header Sifter checks itself, and says so", () => {
+    const link = gmailSearchLink("user@example.com", { from: ["family@example.org"], header: { name: "X-Original-From", value: "news@shop.example" } }, "sifter");
     expect(link?.withoutHeader).toBe(true);
     expect(link?.query).toBe("(from:(family@example.org)) in:anywhere -in:spam {-in:trash -label:_sift-commands}");
     expect(link?.url).not.toMatch(/header/i);
@@ -62,8 +62,15 @@ describe("gmailSearchLink", () => {
     expect(link?.url).not.toMatch(/[()!'*]/);
   });
 
+  it("searches the header too when a Gmail filter matches it, but never one Gmail might misread (#33)", () => {
+    const criteria = (value: string) => ({ from: ["family@example.org"], header: { name: "X-Original-From", value } });
+    const link = gmailSearchLink("user@example.com", criteria("news@shop.example"));
+    expect(link).toMatchObject({ withoutHeader: false, query: expect.stringContaining("(from:(family@example.org) header:X-Original-From:news@shop.example) in:anywhere") });
+    expect(gmailSearchLink("user@example.com", criteria("a|b"))).toMatchObject({ withoutHeader: true });
+  });
+
   it("gives no link when nothing but a header is left to search", () => {
-    expect(gmailSearchLink("user@example.com", { header: { name: "X-Mailer", value: "shop" } })).toEqual({ missing: "header-only" });
+    expect(gmailSearchLink("user@example.com", { header: { name: "X-Mailer", value: "shop" } }, "sifter")).toEqual({ missing: "header-only" });
   });
 
   it("still links a search holding a lone surrogate, instead of throwing", () => {

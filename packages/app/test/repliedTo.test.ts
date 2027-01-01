@@ -65,6 +65,23 @@ describe("a rule made from a replied-to email (#204)", () => {
     expect(fits).not.toHaveProperty("missesRepliedTo");
   });
 
+  it("lets Sifter enforce a header rule when only Sifter's own check finds that email, if it can (#33)", async () => {
+    const t = setup();
+    const repliedTo = t.mail.addMessage({ headers: { ...t.headers, "X-Kind": "offer", Subject: "Sale" } });
+    const header = { name: "X-Kind", value: "offer" };
+    const plan = (criteria: object, changeId: string) => t.plan(criteria, { messageId: repliedTo, changeId });
+    expect((await plan({ from: ["news@air.example"], header }, "found")).enforcement).toBe("gmail");
+
+    const search = t.mail.search.bind(t.mail);
+    t.mail.search = async (c, o) => (c.header ? { ids: [], estimatedTotal: 0 } : search(c, o));
+    const missed = await plan({ from: ["news@air.example"], header }, "missed");
+    expect(missed).toMatchObject({ enforcement: "sifter", filters: [], preview: { total: 1 } });
+    expect(missed).not.toHaveProperty("missesRepliedTo");
+    // Sifter can't check words in the body, and a header that isn't there is missed by both.
+    expect(await plan({ from: ["news@air.example"], hasWords: "seat", header }, "words")).toMatchObject({ enforcement: "gmail", missesRepliedTo: expect.arrayContaining(["header"]) });
+    expect(await plan({ from: ["news@air.example"], header: { name: "X-Kind", value: "bill" } }, "absent")).toMatchObject({ enforcement: "gmail", missesRepliedTo: ["header"] });
+  });
+
   it("finds the email however much newer mail matches, and in Trash or Spam", async () => {
     for (const labelIds of [["INBOX"], ["TRASH"], ["SPAM"]]) {
       const t = setup({ labelIds });

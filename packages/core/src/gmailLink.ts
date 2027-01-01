@@ -1,5 +1,5 @@
-import { toGmailSearchQuery, withTrash } from "./gmailQuery.js";
-import type { Criteria } from "./rules.js";
+import { gmailHeaderTerm, toGmailSearchQuery, withTrash } from "./gmailQuery.js";
+import type { Criteria, Enforcement } from "./rules.js";
 
 /**
  * The longest link Sifter puts in an email. Gmail web takes longer ones, but
@@ -8,7 +8,7 @@ import type { Criteria } from "./rules.js";
  */
 export const MAX_GMAIL_LINK_LENGTH = 2000;
 
-/** Why there is no link: too long to use, only a header to search (Gmail search can't), or an account that isn't a plain address. */
+/** Why there is no link: too long to use, only a header Sifter checks itself to search, or an account that isn't a plain address. */
 export type NoGmailLink = { missing: "too-long" | "header-only" | "account" };
 
 export interface GmailSearchLink {
@@ -22,7 +22,7 @@ export interface GmailSearchLink {
   phoneUrl: string;
   /** The Gmail search both links run. */
   query: string;
-  /** True when the rule matches a header, which Gmail search can't, so the link shows more mail than the rule matches. */
+  /** True when Sifter checks the rule's header itself, so the search leaves it out and the link can show more mail than the rule matches. */
   withoutHeader: boolean;
 }
 
@@ -61,10 +61,14 @@ const encodeSearch = (query: string) => encodeURIComponent(query).replace(/[!'()
  * address, not an index, picks the mailbox when several are signed in.
  * The search is fully percent-encoded, ( ) ! ' * included, so a mail app
  * that makes the link from plain text can't drop a trailing ")" and cut it.
+ * `matchedBy` says whose matching the link stands for: for Sifter's own, a
+ * header is left out, since Gmail may not find it the way Sifter does.
  */
-export function gmailSearchLink(account: string, criteria: Criteria): GmailSearchLink | NoGmailLink {
+export function gmailSearchLink(account: string, criteria: Criteria, matchedBy: Enforcement = "gmail"): GmailSearchLink | NoGmailLink {
   if (!ACCOUNT.test(account)) return { missing: "account" };
-  const { header, ...rest } = criteria;
+  const { header, ...others } = criteria;
+  const withoutHeader = header !== undefined && (matchedBy === "sifter" || !gmailHeaderTerm(header));
+  const rest = withoutHeader ? others : criteria;
   // A lone surrogate can't be encoded; replacing it keeps one odd rule from failing a whole list.
   const search = toGmailSearchQuery(rest as Criteria).replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
   if (!search.trim()) return { missing: "header-only" };
@@ -73,5 +77,5 @@ export function gmailSearchLink(account: string, criteria: Criteria): GmailSearc
   const phoneUrl = gmailPhoneSearchUrl(account, query);
   if (!url || !phoneUrl) return { missing: "account" };
   if (Math.max(url.length, phoneUrl.length) > MAX_GMAIL_LINK_LENGTH) return { missing: "too-long" };
-  return { url, phoneUrl, query, withoutHeader: header !== undefined };
+  return { url, phoneUrl, query, withoutHeader };
 }

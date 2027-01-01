@@ -179,13 +179,13 @@ describe("the criteria suggested for a message", () => {
     });
   });
 
-  it.each(['"', "- -", "A", "é"])("does not count %j as a name, and lets Sifter match the original sender", (displayName) => {
+  it.each(['"', "- -", "A", "é"])("does not count %j as a name, and matches the original sender's header", (displayName) => {
     expect(suggestMatch({ ...base, appearsFromOwner: true, via, displayName, address: "n@real.example", source: "sender" })).toEqual({
       criteria: { from: ["group@example.com"], header: { name: "Sender", value: "n@real.example" } },
-      enforcement: "sifter",
-      basis: "sifter-enforced",
+      enforcement: "gmail",
+      basis: "owner-address-and-original-sender",
       explanation:
-        "It arrives from your own address group@example.com, so Sifter matches that address together with the original sender n@real.example itself rather than with a Gmail filter.",
+        "It arrives from your own address group@example.com, so this matches that address together with the original sender n@real.example.",
     });
   });
 

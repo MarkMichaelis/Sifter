@@ -129,7 +129,7 @@ describe("suggestMatch", () => {
     ).toEqual({ from: ["dan@tldrnewsletter.com"] });
   });
 
-  it("falls back to a Sifter-enforced rule when mail appears to come from the owner with no name to match", () => {
+  it("falls back to the original sender's header when mail appears to come from the owner with no name to match", () => {
     const suggestion = suggestMatch({
       address: "news@sender.example",
       domain: "sender.example",
@@ -138,7 +138,7 @@ describe("suggestMatch", () => {
       source: "reply-to",
       signingDomains: [],
     });
-    expect(suggestion.enforcement).toBe("sifter");
+    expect(suggestion.enforcement).toBe("gmail");
     expect(suggestion.criteria).toEqual({
       from: ["group@example.com"],
       header: { name: "Reply-To", value: "news@sender.example" },
