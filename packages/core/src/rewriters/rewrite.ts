@@ -149,13 +149,13 @@ const BELONGS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
     option: [], optgroup: [], rb: [], rt: [], rtc: [], rp: [],
   }).map(([name, parents]) => [name, new Set(parents)]),
 );
-/** Whether an element closes the one it is written straight inside, as a list item does a list item with no end tag. */
-export function closesParent(name: string, parent: string): boolean {
-  return ["li", "dt", "dd", "tr", "td", "th"].includes(parent) && BELONGS.get(name)?.has(parent) === false;
-}
 /** Elements that close an open one of the same name, wherever it is. */
 const NEVER_NESTED = ["a", "nobr", "button"];
+/** A form in a form isn't one, but its end is the end of the form around it. */
+const isFormInForm = (name: string, counts: ReadonlyMap<string, number>) => name === "form" && !!counts.get(name);
 const HEADING = /^h[1-6]$/;
+/** What stands straight in these and doesn't belong there, a browser moves out of the table, and reads by rules of its own. */
+const TABLE_PARTS = new Set(["table", "thead", "tbody", "tfoot", "tr", "colgroup"]);
 /** Elements that end the search for an open paragraph. */
 const SCOPES = new Set(["td", "th", "table", "caption"]);
 
@@ -167,7 +167,7 @@ const SCOPES = new Set(["td", "th", "table", "caption"]);
  */
 export function unsafePlaces(document: HtmlDocument): ReadonlySet<number> {
   const places = new Set<number>();
-  const open: { name: string; start: number; inParagraph: boolean }[] = [];
+  const open: { name: string; start: number; inParagraph: boolean; misplaced: boolean }[] = [];
   const counts = new Map<string, number>();
   /** The open elements up to this depth hold something that closes what is open around it. */
   let closing = 0;
@@ -178,11 +178,13 @@ export function unsafePlaces(document: HtmlDocument): ReadonlySet<number> {
       const parent = open.at(-1);
       const around = parent?.name ?? "";
       const belongs = BELONGS.get(token.name);
-      const closes = belongs ? !belongs.has(around) : (HEADING.test(token.name) && HEADING.test(around)) || (NEVER_NESTED.includes(token.name) && !!counts.get(token.name));
+      const closes = belongs ? !belongs.has(around) : (HEADING.test(token.name) && HEADING.test(around)) || (NEVER_NESTED.includes(token.name) && !!counts.get(token.name)) || isFormInForm(token.name, counts);
       if (closes) closing = open.length;
-      if (closes || reopens || parent?.inParagraph || (!belongs && NO_TABLE_INSIDE.has(around)) || NEVER_NESTED.some((name) => counts.get(name))) places.add(token.start);
+      // A browser ignores, moves or closes such a tag, so what it holds isn't where it seems to be: none of that may go.
+      const misplaced = !!parent?.misplaced || (belongs ? !belongs.has(around) : TABLE_PARTS.has(around)) || isFormInForm(token.name, counts);
+      if (misplaced || closes || reopens || parent?.inParagraph || (!belongs && NO_TABLE_INSIDE.has(around)) || NEVER_NESTED.some((name) => counts.get(name))) places.add(token.start);
       if (VOID_ELEMENTS.has(token.name)) continue;
-      open.push({ name: token.name, start: token.start, inParagraph: token.name === "p" || (!SCOPES.has(token.name) && !!parent?.inParagraph) });
+      open.push({ name: token.name, start: token.start, inParagraph: token.name === "p" || (!SCOPES.has(token.name) && !!parent?.inParagraph), misplaced });
       counts.set(token.name, (counts.get(token.name) ?? 0) + 1);
     } else if (token.kind === "close" && counts.get(token.name)) {
       for (;;) {
@@ -341,10 +343,10 @@ function checkCopy(
 
   const kept = blocks.filter((_, i) => !gone.has(i));
   const again = findChecked(rewriter, copied, copy.text, kept.map((b) => original.html.slice(b.html.start, b.html.end)));
+  const sourceOf = (of: RewriteParts, part: "html" | "text", block: RewriteBlock) => (of[part] ?? "").slice(block[part]?.start, block[part]?.end ?? 0);
   // The blank line before the note can count to the last block; the text as a whole was compared above.
-  const same = (part: "html" | "text", a: RewriteBlock, b: RewriteBlock) =>
-    (original[part] ?? "").slice(a[part]?.start, a[part]?.end ?? 0).trimEnd() === (copy[part] ?? "").slice(b[part]?.start, b[part]?.end ?? 0).trimEnd();
-  if (again.length !== kept.length || kept.some((b, i) => b.item !== again[i]!.item || !same("html", b, again[i]!) || !same("text", b, again[i]!))) {
+  const isSame = (a: RewriteBlock, b: RewriteBlock) => a.item === b.item && sourceOf(original, "html", a) === sourceOf(copy, "html", b) && sourceOf(original, "text", a).trimEnd() === sourceOf(copy, "text", b).trimEnd();
+  if (again.length !== kept.length || kept.some((b, i) => !isSame(b, again[i]!))) {
     throw new LayoutError("copy-blocks");
   }
 }

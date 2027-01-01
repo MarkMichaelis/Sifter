@@ -1,5 +1,5 @@
 import { addressOf, LayoutError, VOID_ELEMENTS, type HtmlDocument, type HtmlToken } from "./html.js";
-import { closesParent, MAX_REWRITE_BLOCKS, unsafePlaces, type Range, type RewriteBlock, type Rewriter } from "./rewrite.js";
+import { MAX_REWRITE_BLOCKS, unsafePlaces, type Range, type RewriteBlock, type Rewriter } from "./rewrite.js";
 
 /**
  * A person's own rewriter, as data (spec: Custom rewriters for each user;
@@ -412,8 +412,6 @@ function refuseGrids<T>(page: Page, parts: readonly Element[], holds: Held<T>): 
   const grids = new Set<Element>();
   for (const part of parts) {
     for (let e = part.parent; e; e = e.parent) {
-      // A list item or cell with no end tag: where it ends isn't where its element does.
-      if (e.children.some((c) => closesParent(c.name, e!.name))) throw new LayoutError("part-not-whole");
       if (e.name === "tr" && e.children.filter((c) => holds.has(c)).length > 1) grids.add(e);
     }
   }
