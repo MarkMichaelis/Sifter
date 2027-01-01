@@ -202,8 +202,8 @@ const NEW_MAIL_ONLY = [
   new RegExp(String.raw`${ONLY}\s+(for\s+|to\s+|on\s+)?(the\s+)?${NEW_MAIL}\b`),
   new RegExp(String.raw`${ONLY}\s+appl(y|ies)\s+((it|this|them|that)\s+)?(to|on|for)\s+(the\s+)?${NEW_MAIL}\b`),
   // With a noun object or "affects", only "only" counts ("just apply the label to new mail" softens an ordinary command), and an object
-  // (up to eight words without punctuation, none of which starts a condition) needs "to", "on" or "for" after it.
-  new RegExp(String.raw`\b(?<!${NEGATED})only\s+(appl(y|ies)\s+((?!(if|when|unless)\s)[^\s.,;:!?]+\s+){0,8}(to|on|for)\s+|affects?\s+)(the\s+)?${NEW_MAIL}\b`),
+  // (up to eight words without punctuation, none of which starts a condition or speaks of existing mail) needs "to", "on" or "for" after it.
+  new RegExp(String.raw`\b(?<!${NEGATED})only\s+(appl(y|ies)\s+((?!(if|when|unless|not|never|inbox|existing|old\s+(mail|e-?mails?|messages?))\s)[^\s.,;:!?]+\s+){0,8}(to|on|for)\s+|affects?\s+)(the\s+)?${NEW_MAIL}\b`),
   new RegExp(String.raw`\b(?<!${NEGATED})only\s+apply\s+${NEW_MAIL}\b${CLAUSE_END}`),
   new RegExp(String.raw`\b(?<!${NEGATED}${FILLER})${FROM_NOW}\s+only\b${CLAUSE_END}`),
   new RegExp(String.raw`${ONLY}\s+${FROM_NOW}\b${CLAUSE_END}`),
