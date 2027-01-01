@@ -75,4 +75,4 @@ Development uses the IntelliSDLC.ai process tools, installed on the development 
 
 ## License
 
-Sifter is available under the [MIT License](LICENSE).
+Sifter is available under the [MIT License](LICENSE). Files that come from other projects, such as the shared AI instructions and skills under `.github` and `.claude`, keep the terms of those projects.
