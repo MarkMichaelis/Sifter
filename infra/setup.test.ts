@@ -90,5 +90,11 @@ describe("Setup-GoogleCloud.ps1", { timeout: 30_000 }, () => {
     }
     expect(output).toContain("https://mcp.example/mcp");
     expect(output).not.toContain("the-client-secret");
+    expect(commands.join("\n")).not.toContain("services delete");
+  });
+
+  it("removes the MCP service once the settings no longer name its address, since it couldn't start", () => {
+    const { commands } = run({ afterDeploy: true, signInVersion: "1" });
+    expect(commands.filter((c) => c.includes(" delete "))).toEqual([expect.stringMatching(/^run services delete sifter-mcp /)]);
   });
 });

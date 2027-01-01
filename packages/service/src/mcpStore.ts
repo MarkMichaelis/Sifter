@@ -26,6 +26,8 @@ export interface McpCode {
   redirectUri: string;
   challenge: string;
   scopes: string[];
+  /** When the person allowed it; what ends access after this ends the code's too. */
+  allowedAt: number;
   expiresAt: number;
 }
 

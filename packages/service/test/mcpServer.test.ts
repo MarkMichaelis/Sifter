@@ -233,9 +233,20 @@ describe("connecting an app", () => {
     const used = await code();
     expect((await trade(used)).status).toBe(200);
     expect((await trade(used)).body.error).toBe("invalid_grant");
+    const raced = await code();
+    expect((await Promise.all([trade(raced), trade(raced)])).map((r) => r.status).sort()).toEqual([200, 400]);
     const late = await code();
     now += CODE_LIFETIME_MS;
     expect((await trade(late)).body.error).toBe("invalid_grant");
+  });
+
+  it("lets the owner switch to another account, and no site frame the page", async () => {
+    const browser = new Browser();
+    const page = await browser.open(authorizePath());
+    expect(page.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    const link = /href="([^"]*switch=1[^"]*)"/.exec(page.html)![1]!.replace(/&(?:amp|#38);/g, "&");
+    google.email = OTHER;
+    expect((await browser.open(link)).html).toContain(OTHER);
   });
 
   it("has the browser sign in again after an hour", async () => {
@@ -293,6 +304,27 @@ describe("an app's access", () => {
     expect((await probe((await connect(browser)).access)).status).toBe(200);
   });
 
+  it("isn't given by a code from before the owner ended all of it", async () => {
+    const browser = new Browser();
+    const { sentTo } = await browser.press((await browser.open(authorizePath())).html, { answer: "allow" });
+    now += 1;
+    await browser.press((await browser.open("/access")).html);
+    now += 1;
+    const { body } = await trade(sentTo!.searchParams.get("code")!);
+    expect((await probe(body.access_token)).status).toBe(401);
+    expect((await refresh(body.refresh_token!)).body.error).toBe("invalid_grant");
+  });
+
+  it("goes on with one of two refreshes at once, and ends when the other is used after that", async () => {
+    const first = await connect();
+    const one = (await refresh(first.refresh)).body;
+    const two = (await refresh(first.refresh)).body;
+    const next = (await refresh(two.refresh_token!)).body;
+    expect((await probe(next.access_token)).status).toBe(200);
+    expect((await refresh(one.refresh_token!)).body.error).toBe("invalid_grant");
+    expect((await probe(next.access_token)).status).toBe(401);
+  });
+
   it("ends with the mailbox's disconnection, and connecting it again doesn't bring it back", async () => {
     const { access } = await connect();
     connected.set(PERSON, { address: PERSON, status: "disconnected" });
@@ -324,6 +356,7 @@ describe("confirming a change", () => {
     const shown: string[] = [];
     const client = await mcpClient(access, async (url) => {
       const page = await browser.open(path(url));
+      expect(page.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
       shown.push(page.html);
       expect((await browser.press(page.html)).html).toContain("Go back to the app");
     });
