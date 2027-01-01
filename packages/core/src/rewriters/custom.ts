@@ -59,10 +59,11 @@ export function customRewriter(name: string, definition: CustomDefinition, optio
   const { operation } = definition;
   const once = operation.kind === "once";
   const trashesEmpty = once && options.trashesEmpty === true;
+  const sender = definition.listId ?? definition.domain;
   return {
     name,
-    title: once ? `Show each item from ${definition.domain} once` : `Remove marked parts from ${definition.domain}`,
-    sender: definition.domain,
+    title: once ? `Show each item from ${sender} once` : `Remove marked parts from ${sender}`,
+    sender,
     senderDomains: [definition.domain],
     templates: [`those that say ${definition.markers.map((m) => `"${m}"`).join(" and ")}`],
     removes: removesOf(definition),

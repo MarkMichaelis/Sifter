@@ -9,6 +9,8 @@ export interface RawEmail {
   messageId?: string;
   subject?: string;
   signer?: string;
+  /** The headers the signature covers. */
+  covers?: string;
   /** Headers added at the top, or a header's line to leave out (by name). */
   extra?: string[];
   without?: string[];
@@ -40,7 +42,7 @@ export function rawEmail(email: RawEmail): Buffer {
     "ARC-Authentication-Results: i=1; mx.google.com; dkim=pass",
     "Received-SPF: pass (google.com: domain of bounce@example.net)",
     `Authentication-Results: mx.google.com;\r\n       dkim=pass header.i=@${signer} header.s=s1 header.b=AbCd1234;\r\n       spf=pass`,
-    `DKIM-Signature: v=1; a=rsa-sha256; d=${signer};\r\n\ts=s1; h=To:Message-ID:Date:Subject:From;\r\n\tb=AbCd1234EfGh\r\n\t IjKl==`,
+    `DKIM-Signature: v=1; a=rsa-sha256; d=${signer};\r\n\ts=s1; h=${email.covers ?? "To:Message-ID:Date:Subject:From"};\r\n\tb=AbCd1234EfGh\r\n\t IjKl==`,
     `To: ${email.to ?? "owner@example.com"}`,
     `Message-ID: ${email.messageId ?? "<original-1@mail.zillow.com>"}`,
     `Date: ${email.date ?? "Fri, 01 Jan 2027 10:00:00 +0000"}`,

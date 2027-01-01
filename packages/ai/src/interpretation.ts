@@ -62,8 +62,8 @@ export class AiOutputError extends Error {
   }
 }
 
-/** Parses and validates the AI's answer, given as JSON text or an already parsed value. */
-export function parseInterpretation(raw: unknown): Interpretation {
+/** The AI's answer as an object, given as JSON text or an already parsed value. */
+export function parseObject(raw: unknown): Record<string, unknown> {
   let value = raw;
   if (typeof raw === "string") {
     try {
@@ -75,8 +75,13 @@ export function parseInterpretation(raw: unknown): Interpretation {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new AiOutputError("The AI's answer wasn't a JSON object.");
   }
+  return value as Record<string, unknown>;
+}
+
+/** Parses and validates the AI's answer, given as JSON text or an already parsed value. */
+export function parseInterpretation(raw: unknown): Interpretation {
   // Models often send every field, with null for those that don't apply.
-  const given = withoutNulls(value) as Record<string, unknown>;
+  const given = withoutNulls(parseObject(raw)) as Record<string, unknown>;
   // Only this intent uses it, but a model may fill it in for another, such as "none", or the rule to delete.
   if (given["intent"] !== "rewrite") delete given["rewriter"];
   const result = Interpretation.safeParse(given);

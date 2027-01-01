@@ -113,6 +113,18 @@ for (const [kind, make] of [
       expect(await store.listRewrites(ACCOUNT)).toEqual([]);
     });
 
+    it("keeps what a personal rewrite rule does beside it", async () => {
+      const { store } = await make();
+      const definition = { domain: "news.example", markers: ["The Daily Example"], blocks: { kind: "headings" as const }, operation: { kind: "marked" as const, marker: "(Sponsor)" } };
+      const rewrite = { id: "rewrite-custom-1", name: "Remove marked parts from news.example", rewriter: "custom-1", senderDomains: ["news.example"], changeId: "cmd-1", definition };
+      await store.putRewrite(ACCOUNT, rewrite);
+      const changed = { ...rewrite, definition: { ...definition, operation: { kind: "marked" as const, marker: "(Advert)" } } };
+      await store.putRewrite(ACCOUNT, changed);
+      expect(await store.listRewrites(ACCOUNT)).toEqual([changed]);
+      await store.deleteRewrite(ACCOUNT, rewrite.id);
+      expect(await store.listRewrites(ACCOUNT)).toEqual([]);
+    });
+
     it("records unmanaged filters by filter ID, replacing one recorded again", async () => {
       const { store } = await make();
       const filter = { id: "f7", criteria: { from: "a@b.example" }, addLabels: [], removeLabels: [], forward: "x@y.example" };
@@ -257,6 +269,18 @@ describe("SheetsRuleStore", () => {
     await store.putUnmanaged(ACCOUNT, { filterId: "f7", reason: "It forwards mail.", filter: { id: "f7", criteria: {}, addLabels: [], removeLabels: [] } });
     sheets.tab(id, "Unmanaged")[1]![2] = JSON.stringify({ id: "f7" });
     await expect(store.listUnmanaged(ACCOUNT)).rejects.toThrow(/Unmanaged row 2/);
+  });
+
+  it("lists a personal rewrite rule without what it does when its cell holds no definition, and the others as they are", async () => {
+    const { sheets, id, store } = await sheetsStore();
+    const catalog = { id: "rewrite-zillow-listings", name: "Zillow", rewriter: "zillow-listings", senderDomains: ["mail.zillow.com"], changeId: "cmd-1" };
+    const personal = { id: "rewrite-custom-1", name: "News", rewriter: "custom-1", senderDomains: ["news.example"], changeId: "cmd-2" };
+    await store.putRewrite(ACCOUNT, catalog);
+    await store.putRewrite(ACCOUNT, { ...personal, definition: { domain: "news.example", markers: ["The Daily Example"], blocks: { kind: "headings" }, operation: { kind: "marked", marker: "(Sponsor)" } } });
+    for (const cell of ["", "{", `{"domain":"news.example"}`, "null"]) {
+      sheets.tab(id, "Rewriters")[1]![1] = cell;
+      expect(await store.listRewrites(ACCOUNT)).toEqual([catalog, personal]);
+    }
   });
 
   it("uses the per-file Drive scope that the setup already authorizes", () => {

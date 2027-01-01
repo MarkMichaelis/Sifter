@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { Actions, GroupActions, Criteria, Enforcement, GroupMember } from "@sifter/core";
-import { NOTIFICATION_TAKEN, type LogEntry, type RuleStore, type StatusRow, type StoredGroup, type StoredRewrite, type StoredRule, type UnmanagedFilter } from "@sifter/app";
+import { Actions, canonicalDefinition, GroupActions, Criteria, Enforcement, GroupMember, RewriteDefinition } from "@sifter/core";
+import { isPersonalRewrite, NOTIFICATION_TAKEN, type LogEntry, type RuleStore, type StatusRow, type StoredGroup, type StoredRewrite, type StoredRule, type UnmanagedFilter } from "@sifter/app";
 import { isRateLimit, type TokenSource } from "@sifter/gmail";
 
 const BASE = "https://sheets.googleapis.com/v4/spreadsheets";
@@ -25,6 +25,7 @@ export const SHEET_TABS = {
   Log: ["Change ID", "Action", "Time", "Rule ID", "Name", "Group", "Criteria", "Actions", "Filter IDs"],
   Unmanaged: ["Filter ID", "Reason", "Filter"],
   Rewrites: ["ID", "Name", "Rewriter", "Sender domains", "Change ID"],
+  Rewriters: ["ID", "Definition"],
   Status: ["ID", "Received (UTC)", "From", "What", "Rule", "Status", "Email"],
 } as const;
 type Tab = keyof typeof SHEET_TABS;
@@ -33,7 +34,7 @@ type Tab = keyof typeof SHEET_TABS;
  * spreadsheet is added, with its header row, when first used. The first tabs
  * are never re-added: a missing Rules tab is an error, not an empty list.
  */
-const ADDED_LATER: ReadonlySet<Tab> = new Set<Tab>(["Unmanaged", "Rewrites", "Status"]);
+const ADDED_LATER: ReadonlySet<Tab> = new Set<Tab>(["Unmanaged", "Rewrites", "Rewriters", "Status"]);
 
 /** A Sheets API call failed. */
 export class SheetsApiError extends Error {
@@ -167,14 +168,23 @@ export class SheetsRuleStore implements RuleStore {
   }
 
   async listRewrites(account: string): Promise<StoredRewrite[]> {
-    return this.parseAll(account, "Rewrites", rewriteFromRow);
+    const rules = await this.parseAll(account, "Rewrites", rewriteFromRow);
+    if (!rules.some((r) => isPersonalRewrite(r.rewriter))) return rules;
+    const definitions = new Map((await this.rows(account, "Rewriters")).slice(1).map((r) => [r[0], definitionFrom(r[1])]));
+    return rules.map((rule) => {
+      const definition = definitions.get(rule.id);
+      return definition && isPersonalRewrite(rule.rewriter) ? { ...rule, definition } : rule;
+    });
   }
 
   async putRewrite(account: string, rule: StoredRewrite): Promise<void> {
+    // First what it does: a rule without it doesn't run.
+    if (rule.definition) await this.upsertAll(account, "Rewriters", [[rule.id, canonicalDefinition(rule.definition)]]);
     await this.upsertAll(account, "Rewrites", [[rule.id, rule.name, rule.rewriter, rule.senderDomains.join(","), rule.changeId]]);
   }
 
   async deleteRewrite(account: string, id: string): Promise<void> {
+    if (isPersonalRewrite(id.replace(/^rewrite-/, ""))) await this.clearRow(account, "Rewriters", id);
     await this.clearRow(account, "Rewrites", id);
   }
 
@@ -409,6 +419,15 @@ function unmanagedFromRow(r: string[]): UnmanagedFilter {
 const RewriteRow = z
   .object({ id: z.string().min(1), name: z.string().min(1), rewriter: z.string().min(1), senderDomains: z.array(z.string()).min(1), changeId: z.string().min(1) })
   .strict();
+
+/** A personal rule's definition; undefined for a cell that holds none, so the rule is off and the others still run. */
+function definitionFrom(cell: string | undefined): RewriteDefinition | undefined {
+  try {
+    return RewriteDefinition.safeParse(JSON.parse(cell ?? "")).data;
+  } catch {
+    return undefined;
+  }
+}
 
 function rewriteFromRow(r: string[]): StoredRewrite {
   return RewriteRow.parse({ id: r[0], name: r[1], rewriter: r[2], senderDomains: ids(r[3]), changeId: r[4] });
