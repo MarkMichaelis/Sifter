@@ -153,3 +153,42 @@ describe("undoing a rule that joined a group", () => {
     expect(await t.rules.getRule(ctx.account, "c1")).toBeUndefined();
   });
 });
+
+describe("a filter handed over while another undo runs", () => {
+  /** Runs `meanwhile` once, just after an undo has read the rules and groups. */
+  const afterReading = (t: ReturnType<typeof setup>, meanwhile: () => Promise<unknown>) => {
+    const listGroups = t.rules.listGroups.bind(t.rules);
+    let ran = false;
+    t.rules.listGroups = async (account) => {
+      const groups = await listGroups(account);
+      if (!ran) {
+        ran = true;
+        await meanwhile();
+      }
+      return groups;
+    };
+  };
+
+  it("doesn't bring back a rule that another undo removed, and leaves no filter behind", async () => {
+    const t = setup();
+    await t.add(own, "c1");
+    await t.add({ ...own, name: "Acme again" }, "c2");
+    afterReading(t, () => t.app.undo(ctx, "c2"));
+    await t.app.undo(ctx, "c1");
+    expect(await t.rules.listRules(ctx.account)).toEqual([]);
+    expect(t.mail.filters.size).toBe(0);
+  });
+
+  it("keeps what another command changed in the group that takes the filter", async () => {
+    const t = setup();
+    const { group, ...alone } = joins(["a@one.example"]);
+    await t.add(alone, "c1");
+    await t.add({ ...alone, group }, "c2");
+    afterReading(t, async () => {
+      const now = (await t.rules.getGroup(ctx.account, group))!;
+      await t.rules.putGroup(ctx.account, { ...now, staleFilterIds: ["kept"] });
+    });
+    await t.app.undo(ctx, "c1");
+    expect(await t.rules.getGroup(ctx.account, group)).toMatchObject({ staleFilterIds: ["kept"], adoptedFilterIds: [] });
+  });
+});

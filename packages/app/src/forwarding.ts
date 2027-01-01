@@ -23,6 +23,8 @@ export const FORWARDING_WAIT_MS = 14 * 24 * 60 * 60 * 1000;
 export async function checkForwarding(mail: MailProvider, ctx: CallerContext, rule: RuleInput, ownWords: readonly string[], via?: string): Promise<Change["forwarding"]> {
   const address = rule.actions.forwardTo;
   if (!address) return undefined;
+  // An MCP client's arguments aren't the owner's words, and a client fooled by an email mustn't widen what a rule forwards (spec: Safety for MCP).
+  if (ctx.channel === "mcp") throw new PlanError("A rule that forwards mail can only be made or changed by email, from your own words. Nothing was changed.");
   if (!ownWords.some((text) => holdsAddress(text, address))) {
     throw new PlanError(`Sifter forwards only to an address you write yourself, and it can't be sure you wrote ${address}. Send a new email, not a reply, with the full address in its first paragraph, in a sentence without a colon.`);
   }

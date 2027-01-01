@@ -114,18 +114,17 @@ export async function filterRemover(deps: Pick<ApplyDependencies, "mail" | "rule
   const others = (await deps.rules.listRules(ctx.account)).filter((r) => r.id !== exceptRuleId);
   const groups = await deps.rules.listGroups(ctx.account);
   const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  const withOwn = <T extends { adoptedFilterIds: string[] }>(record: T, id: string): T => ({ ...record, adoptedFilterIds: record.adoptedFilterIds.filter((x) => x !== id) });
+  // Another undo may have changed or removed a record since the lists were read, and writing back the whole record read
+  // then would bring it back. So each is read again just before the hand-over, and passed over unless it still uses the filter.
   const removeFilter = async (id: string, rebuilding?: string) => {
-    const r = others.findIndex((x) => x.filterIds.includes(id));
-    if (r >= 0) {
-      others[r] = { ...others[r]!, adoptedFilterIds: others[r]!.adoptedFilterIds.filter((x) => x !== id) };
-      await deps.rules.putRule(ctx.account, others[r]!);
-      return;
+    for (const rule of others.filter((x) => x.filterIds.includes(id))) {
+      const now = await deps.rules.getRule(ctx.account, rule.id);
+      if (now?.filterIds.includes(id)) return deps.rules.putRule(ctx.account, withOwn(now, id));
     }
-    const g = groups.findIndex((x) => !(rebuilding && sameName(x.name, rebuilding)) && x.filterIds.includes(id));
-    if (g >= 0) {
-      groups[g] = { ...groups[g]!, adoptedFilterIds: groups[g]!.adoptedFilterIds.filter((x) => x !== id) };
-      await deps.rules.putGroup(ctx.account, groups[g]!);
-      return;
+    for (const group of groups.filter((x) => !(rebuilding && sameName(x.name, rebuilding)) && x.filterIds.includes(id))) {
+      const now = await deps.rules.getGroup(ctx.account, group.name);
+      if (now?.filterIds.includes(id)) return deps.rules.putGroup(ctx.account, withOwn(now, id));
     }
     await deps.mail.deleteFilter(id);
   };

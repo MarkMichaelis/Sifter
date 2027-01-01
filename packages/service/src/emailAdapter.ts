@@ -5,9 +5,6 @@ import {
   headersFromList,
   identifySender,
   readPlanApproval,
-  mentionsThisSender,
-  namesThisSender,
-  suggestMatch,
   toGmailSearchQuery,
   withoutSignOff,
   type Actions,
@@ -26,12 +23,13 @@ import {
   asInput,
   cutText,
   memberCriteria,
-  normalMember,
+  namesSubject,
   OwnAddressError,
   ImportPlanOverError,
   UNMANAGED_LISTED,
   PlanError,
   previewedBy,
+  summariseEmail,
   type App,
   type CallerContext,
   type Change,
@@ -93,9 +91,6 @@ const YES = /^(yes|yep|yeah|ok|okay|sure|apply( it)?|confirm(ed)?|go ahead|do it
 
 /** A reply to one of Sifter's messages about a change that just says undo. */
 const UNDO = /^(please )?undo( it| that| this)?( please)?[.!]*$/i;
-
-/** Words that say where in an email to look: with one, the rule's subject words are the owner's own choice, not the AI's guess (#204). */
-const NAMES_SUBJECT = /\b(?:subject|title|heading|headline)s?\b/i;
 
 /** Undo is only by reply, so the change undone is the one the reply names, never one the AI picked. */
 const UNDO_HOW = 'To undo a rule, reply "undo" to Sifter\'s confirmation of it. Nothing was changed.';
@@ -198,7 +193,7 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
       ownWords: await forwardingWords(deps.mail, interpretation.rule.actions, [command, ...earlier.map((e) => e.command)]),
       commandWords: senderWords,
       senderWords,
-      subjectIsGuess: ![command.text, ...earlier.flatMap((e) => [e.command.text, e.question ?? ""])].some((words) => NAMES_SUBJECT.test(words)),
+      subjectIsGuess: ![command.text, ...earlier.flatMap((e) => [e.command.text, e.question ?? ""])].some(namesSubject),
     });
   } catch (error) {
     if (error instanceof PlanError) return reply(deps, command, "refused", refusal(error, ctx, planned));
@@ -829,25 +824,7 @@ export function clean(text: string, max = 120): string {
 }
 
 /** The replied-to message's headers, summarised for the AI as untrusted data. */
-function summarise(command: Command, ctx: CallerContext, senderWords: readonly string[]): RepliedToSummary {
-  const headers = headersFromList(command.repliedTo?.headers ?? []);
-  const summary: RepliedToSummary = {};
-  for (const [key, name] of [["from", "From"], ["sender", "Sender"], ["replyTo", "Reply-To"], ["to", "To"], ["subject", "Subject"]] as const) {
-    const value = firstHeader(headers, name);
-    if (value) summary[key] = value;
-  }
-  // The newsletter's own List-ID only: a group's own List-ID matches everything sent through it.
-  const identity = identifySender(headers, { addresses: ctx.ownerAddresses });
-  if (identity.listId) summary.listId = identity.listId;
-  try {
-    // Speaking of this sender and of more, the words alone decide: a suggestion would pull the AI to one of them (#208).
-    const unclear = !identity.appearsFromOwner && mentionsThisSender(senderWords) && !namesThisSender(senderWords, identity);
-    if (!unclear) summary.suggestedMatch = toGmailSearchQuery(suggestMatch(identity, { thisSender: namesThisSender(senderWords, identity) }).criteria);
-  } catch {
-    // No identifiable sender, or no safe match for it: the AI chooses from the headers alone.
-  }
-  return summary;
-}
+const summarise = (command: Command, ctx: CallerContext, senderWords: readonly string[]): RepliedToSummary => summariseEmail(command.repliedTo?.headers ?? [], ctx.ownerAddresses, senderWords);
 
 /**
  * The words a forwarding address may come from: only what is certainly the owner's in each command (wordsForAddress).
@@ -1206,18 +1183,14 @@ export function renderPreviewHtml(change: Change, note?: string): string {
  * with nothing planned (decision 34).
  */
 async function ruleNamed(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, target: string, done: "deleted" | "changed", verb: "delete" | "change"): Promise<{ rule: StoredRule; all: StoredRule[]; exact: boolean } | { outcome: CommandOutcome }> {
-  let all: StoredRule[];
-  let matches: StoredRule[];
-  const named = (r: StoredRule) => r.name.trim().toLowerCase() === target.trim().toLowerCase();
+  let found: Awaited<ReturnType<App["findRules"]>>;
   try {
-    all = await deps.app.listRules(ctx);
-    matches = all.filter(named);
-    if (!matches.length) matches = await deps.app.listRules(ctx, target);
+    found = await deps.app.findRules(ctx, target);
   } catch (error) {
     return { outcome: await failedToPlan(deps, command, error) };
   }
+  const { all, matches, exact } = found;
   if (!matches.length) return { outcome: await reply(deps, command, "refused", `No rule matches "${clean(target, 80)}", so nothing was ${done}. Send "list my rules" to see them.`) };
-  const exact = named(matches[0]!);
   if (matches.length > 1) {
     const names = matches.slice(0, 10).map((r) => `"${clean(r.name)}" (\`${clean(toGmailSearchQuery(r.criteria), 200)}\`)`).join(", ");
     const more = matches.length > 10 ? `, and ${matches.length - 10} more` : "";
@@ -1275,20 +1248,9 @@ async function planDelete(deps: EmailAdapterDeps, ctx: CallerContext, command: C
 }
 
 /** Adding a sender to an existing group: a rule that joins it, with the group's actions (spec: group changes). */
-async function planJoin(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, groupName: string, member: GroupMember, senderWords: readonly string[]): Promise<CommandOutcome> {
-  let group: StoredGroup | undefined;
-  try {
-    group = await deps.app.getGroup(ctx, groupName);
-  } catch (error) {
-    return failedToPlan(deps, command, error);
-  }
-  if (!group) {
-    const name = clean(groupName, 80);
-    return reply(deps, command, "refused", `There is no group named "${name}" yet, so nothing was changed. To start one, send a rule that names it, such as "archive these, in a group called ${name}".`);
-  }
-  const value = normalMember(member).value;
+function planJoin(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, groupName: string, member: GroupMember, senderWords: readonly string[]): Promise<CommandOutcome> {
   return planAndAnswer(deps, ctx, command, () =>
-    deps.app.planRule(ctx, { name: value, criteria: memberCriteria([member]), actions: group.actions, group: group.name }, {
+    deps.app.planAddMember(ctx, groupName, member, {
       changeId: command.messageId,
       // The replied-to message is the sender evidence a whole domain needs.
       ...(command.repliedTo && !command.repliedTo.isSifterReply ? { messageId: command.repliedTo.messageId } : {}),

@@ -1,16 +1,17 @@
-import { asksBeyondSender, exactSender, insistsOnThisSender, mentionsThisSender, namesThisSender, type Actions, type AnalysisFinding, analyzeRules, buildConsolidationPlan, criteriaLength, filterSearchQuery, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, findPaymentDetail, NotifyDetail, headersFromList, identifySender, matchesHeaders, plainSubjectWords, SIFTER_CRITERIA, type Criteria, verifiedSenderDomain, type Enforcement, type GroupMember, type SenderIdentity } from "@sifter/core";
+import { suggestMatch, toGmailSearchQuery, asksBeyondSender, exactSender, insistsOnThisSender, mentionsThisSender, namesThisSender, type Actions, type AnalysisFinding, analyzeRules, buildConsolidationPlan, criteriaLength, filterSearchQuery, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, findPaymentDetail, NotifyDetail, headersFromList, identifySender, matchesHeaders, plainSubjectWords, SIFTER_CRITERIA, type Criteria, verifiedSenderDomain, type Enforcement, type GroupMember, type SenderIdentity } from "@sifter/core";
 import { emailOf, notificationFor, notificationStatus, type RuleCodes, type RuleNotifier } from "./notify.js";
 import type { MailMessage, MailProvider, MessageHeader } from "@sifter/gmail";
 import { applyChange, asInput, checkFinished, checkGroupFits, groupMembers, mergeMembers, restoredFilters, ruleFilters, sameActions, sameMember, sameRule } from "./apply.js";
 import { memberCriteria, normalMember } from "./members.js";
 import { undoChange } from "./undo.js";
 import type { ChangeStore } from "./changeStore.js";
-import type { RuleStore, StatusLog, StoredGroup, StoredRule, UnmanagedFilter } from "./ruleStore.js";
+import type { LogEntry, RuleStore, StatusLog, StoredGroup, StoredRule, UnmanagedFilter } from "./ruleStore.js";
 import { UNMANAGED_LISTED, type ImportPlan, type ImportPlanStore } from "./importPlanStore.js";
 import { buildPreview, getIfExists } from "./preview.js";
 import { ChangeNotPendingError, ImportUnfinishedError, PlanError, RuleInput, type CallerContext, type Change } from "./types.js";
 import { checkForwarding, filtersStillForwarding, forwardsNow, narrowed, type ForwardingFilter } from "./forwarding.js";
 import { echoedRecipients, unusedQuotes } from "./commandCheck.js";
+import { summariseEmail, type EmailSummary } from "./emailSummary.js";
 import { asBodyWords, missedConditions } from "./repliedTo.js";
 import { validateRuleInput } from "./validate.js";
 import { checkForMail, checkKey } from "./importChecks.js";
@@ -641,6 +642,11 @@ export function createApp(deps: AppDependencies) {
       return applyImportPlan({ mail: deps.mail, rules: deps.rules, changes: deps.changes, plans: deps.importPlans, now }, ctx, planId, numbers);
     },
 
+    /** An import plan, whatever its state. */
+    async getImport(ctx: CallerContext, planId: string): Promise<ImportPlan | undefined> {
+      return deps.importPlans?.get(ctx.account, planId);
+    },
+
     /** Whether a new plan may replace `planId`; see checkNewImportPlan. */
     checkNewImport(ctx: CallerContext, planId: string): Promise<void> {
       if (!deps.importPlans) throw new Error("No import plan store is configured, so a plan can't be made.");
@@ -718,6 +724,16 @@ export function createApp(deps: AppDependencies) {
       });
     },
 
+    /** Plans adding a sender to an existing group: a rule that joins it, with the group's actions (spec: group changes). */
+    async planAddMember(ctx: CallerContext, groupName: string, member: GroupMember, options: PlanOptions): Promise<Change> {
+      const group = await deps.rules.getGroup(ctx.account, groupName);
+      if (!group) {
+        const name = groupName.replace(/\s+/g, " ").trim().slice(0, 80);
+        throw new PlanError(`There is no group named "${name}" yet, so nothing was changed. To start one, send a rule that names it, such as "archive these, in a group called ${name}".`);
+      }
+      return this.planRule(ctx, { name: normalMember(member).value, criteria: memberCriteria([member]), actions: group.actions, group: group.name }, options);
+    },
+
     /** Plans taking a sender out of a group: a pending change previewing the mail it matches now; touches nothing in Gmail. */
     async planRemoveMember(ctx: CallerContext, groupName: string, member: GroupMember, options: { changeId: string; messageId?: string; senderWords?: readonly string[] }): Promise<Change> {
       const existing = await deps.changes.get(ctx.account, options.changeId);
@@ -760,6 +776,43 @@ export function createApp(deps: AppDependencies) {
       // The rule's wording, not its structure: criteria values without field names, so "from" or "list" alone match nothing extra.
       const text = (r: StoredRule) => [r.name, r.group ?? "", criteriaWords(r.criteria), ...(r.actions.addLabels ?? [])].join(" ").toLowerCase();
       return rules.filter((r) => words.every((w) => text(r).includes(w))).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    },
+
+    /**
+     * The rules a person's words name: those with exactly that name, or else
+     * those the words match (decision 34). A caller acts only on a single one.
+     */
+    async findRules(ctx: CallerContext, words: string): Promise<{ all: StoredRule[]; matches: StoredRule[]; exact: boolean }> {
+      const all = await this.listRules(ctx);
+      const named = all.filter((r) => r.name.trim().toLowerCase() === words.trim().toLowerCase());
+      return named.length ? { all, matches: named, exact: true } : { all, matches: await this.listRules(ctx, words), exact: false };
+    },
+
+    /** The log, newest first, from `since` (epoch ms) on. */
+    async listChanges(ctx: CallerContext, since = 0): Promise<LogEntry[]> {
+      return (await deps.rules.readLog(ctx.account)).filter((e) => e.time >= since).reverse();
+    },
+
+    /**
+     * The real sender Sifter finds for a message, and the match it would use,
+     * as a Gmail search; undefined when the message doesn't exist. Every value
+     * comes from the message, so none can be trusted as more than that.
+     */
+    async explainSender(ctx: CallerContext, messageId: string): Promise<{ sender: SenderIdentity; match?: string } | undefined> {
+      const sender = await evidenceFor(ctx, messageId);
+      if (!sender) return undefined;
+      try {
+        return { sender, match: toGmailSearchQuery(suggestMatch(sender).criteria) };
+      } catch {
+        // No identifiable sender, or no safe match for it.
+        return { sender };
+      }
+    },
+
+    /** An email a command is about, for the AI to read it with; undefined when it doesn't exist. */
+    async summariseMessage(ctx: CallerContext, messageId: string, words: readonly string[]): Promise<EmailSummary | undefined> {
+      const message = await getIfExists(deps.mail, messageId, [...EVIDENCE_HEADERS, "Subject"]);
+      return message && summariseEmail([...((await deps.copyEvidence?.(ctx, message)) ?? []), ...message.headers], ctx.ownerAddresses, words);
     },
 
     /** The account's groups, by name. */

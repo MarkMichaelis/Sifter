@@ -7,6 +7,7 @@ export * from "./rewrites.js";
 export { IMPORT_LEASE_MS } from "./importRun.js";
 export * from "./validate.js";
 export * from "./preview.js";
+export * from "./emailSummary.js";
 export { FORWARDING_WAIT_MS, holdsAddress, type ForwardingFilter } from "./forwarding.js";
 export * from "./app.js";
 export { asInput } from "./apply.js";
