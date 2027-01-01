@@ -116,6 +116,10 @@ describe("showing each item once", () => {
     expect(await run(once(), { html }, seen("a100"))).toMatchObject({ outcome: "replace", removed: [0] });
   });
 
+  it("reads an email whose head has no end tag", async () => {
+    expect(await run(once(), { html: abc.html.replace("</head>", "") }, seen("a100"))).toMatchObject({ outcome: "replace", removed: [0] });
+  });
+
   it("leaves items alone in cells that are in no table", async () => {
     const html = `Your weekly chairs<tr><td>${chair("a100")}</td><td>${chair("b200")}</td></tr></body>`;
     expect(await run(once(), { html }, seen("a100"))).toEqual({ outcome: "failed", check: "link-outside-part" });
@@ -135,7 +139,7 @@ describe("showing each item once", () => {
   });
 
   it("never removes a part with an address to unsubscribe, or with styles for the whole page", async () => {
-    for (const more of [`<a href="https://${HOST}/unsubscribe">Stop</a>`, "<style>.rest{display:block}</style>"]) {
+    for (const more of [`<a href="https://${HOST}/unsubscribe">Stop</a>`, "<style>.rest{display:block}</style>", '<html data-x="1"></html>']) {
       const parts = { html: page(`<div>Your weekly chairs</div><div>${card("a100")}${more}</div>${card("b200")}`) };
       expect(await run(once(), parts, seen("a100"))).toMatchObject({ outcome: "keep" });
     }
