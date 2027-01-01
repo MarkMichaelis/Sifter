@@ -1,14 +1,15 @@
 #!/bin/bash
-# Releases one image to Cloud Run, checks it, and gives traffic back to the earlier
-# revision when a step fails. deploy.yml runs it after CI passed on the commit.
+# Releases one image to Sifter's Cloud Run services: the worker, and then the public sign-in
+# service, when the setup script made one. For each, it deploys the image, checks it, and gives
+# traffic back to the earlier revision when a step fails. deploy.yml runs it after CI passed on
+# the commit.
 #   COMMIT      the commit the image was built from
 #   IMAGE       the image, tagged with its commit
 #   REGION      the Cloud Run region
-#   RUNTIME_SA  the service account the service runs as
+#   RUNTIME_SA  the service account the worker runs as
 # It runs in a clone with the full history. gcloud is signed in and has its project set.
 set -euo pipefail
 : "${COMMIT:?}" "${IMAGE:?}" "${REGION:?}" "${RUNTIME_SA:?}"
-SERVICE=sifter
 
 describe() { gcloud run services describe "$SERVICE" --region="$REGION" --format=json --quiet; }
 
@@ -32,6 +33,12 @@ serves_newer_commit() {
 # the service stays private and the deploy account needs no right to call it. The probe also runs
 # at each cold start, so it asks every second.
 deploy() {
+  if [ "$SERVICE" != sifter ]; then
+    # The setup script set everything else of the sign-in service, and a deploy keeps it.
+    gcloud run deploy "$SERVICE" --region="$REGION" --image="$IMAGE" \
+      --update-labels="managed-by=github-actions,commit-sha=$COMMIT" --quiet
+    return
+  fi
   gcloud run deploy "$SERVICE" --region="$REGION" --image="$IMAGE" \
     --service-account="$RUNTIME_SA" \
     --min-instances=0 --max-instances=2 --memory=512Mi --timeout=300 \
@@ -55,32 +62,43 @@ check() {
 restore() {
   local now
   if [ -z "$before" ]; then
-    echo "::error::The first release failed, and there is no earlier revision to go back to."
+    echo "::error::The first release of $SERVICE failed, and there is no earlier revision to go back to."
   elif now=$(describe) && [ "$(traffic_of "$now")" = "$before" ]; then
-    echo "::error::The release failed. The earlier revision still serves ($before)."
+    echo "::error::The release of $SERVICE failed. The earlier revision still serves ($before)."
   elif gcloud run services update-traffic "$SERVICE" --region="$REGION" --to-revisions="$before" --quiet; then
-    echo "::error::The release failed. The earlier revision serves again ($before), and keeps the traffic until the next release that succeeds."
+    echo "::error::The release of $SERVICE failed. The earlier revision serves again ($before), and keeps the traffic until the next release that succeeds."
   else
-    echo "::error::The release failed, and the script could not give traffic back to $before. Check the service now."
+    echo "::error::The release of $SERVICE failed, and the script could not give traffic back to $before. Check the service now."
   fi
 }
 
-before=""
-# On its own line, so a failure to read stops the script instead of looking like "no service yet".
-found=$(gcloud run services list --region="$REGION" --filter="metadata.name=$SERVICE" --format='value(metadata.name)' --quiet)
-if [ -n "$found" ]; then
-  service=$(describe)
-  before=$(traffic_of "$service")
-  if serves_newer_commit "$service"; then
-    echo "::notice::A newer commit already serves ($before), so $COMMIT isn't deployed."
-    exit 0
+release() {
+  local found service
+  SERVICE=$1
+  before=""
+  # On its own line, so a failure to read stops the script instead of looking like "no service yet".
+  found=$(gcloud run services list --region="$REGION" --filter="metadata.name=$SERVICE" --format='value(metadata.name)' --quiet)
+  if [ -n "$found" ]; then
+    service=$(describe)
+    before=$(traffic_of "$service")
+    if serves_newer_commit "$service"; then
+      echo "::notice::A newer commit already serves $SERVICE ($before), so $COMMIT isn't deployed."
+      return
+    fi
+  elif [ "$SERVICE" != sifter ]; then
+    echo "There is no $SERVICE service, so sign-in with Google is off."
+    return
   fi
-fi
-echo "Serving before the release: ${before:-nothing}"
+  echo "$SERVICE serves before the release: ${before:-nothing}"
 
-if deploy && promote && check; then
-  echo "Released $COMMIT."
-else
-  restore
-  exit 1
-fi
+  if deploy && promote && check; then
+    echo "Released $COMMIT to $SERVICE."
+  else
+    restore
+    exit 1
+  fi
+}
+
+# The worker first: when it fails, the sign-in service keeps its version too.
+release sifter
+release sifter-connect

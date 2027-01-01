@@ -1,6 +1,6 @@
 # Hosting setup
 
-Sifter runs as one private Google Cloud Run service that serves every configured Google Workspace account. This guide sets it up from scratch. Most of it is one script, run twice.
+Sifter runs as one private Google Cloud Run service that serves every configured Google Workspace account. A small public one can sit beside it, where people connect their own mailbox by signing in with Google. This guide sets it up from scratch. Most of it is one script, run twice.
 
 Nothing here is tied to particular domains: the accounts Sifter manages are configuration, in a settings file kept in Secret Manager, set in step 5 and changeable at any time.
 
@@ -9,17 +9,22 @@ Nothing here is tied to particular domains: the accounts Sifter manages are conf
 | Resource | Purpose |
 | --- | --- |
 | Cloud Run service `sifter` | The service. Private: only the `sifter-invoker` account can call it. Scales to zero when idle. |
+| Cloud Run service `sifter-connect` | Optional (step 7). The public pages where people sign in with Google. Made only once the sign-in settings exist. |
 | Service account `sifter-runtime` | What the service runs as. Acts on Workspace mailboxes through domain-wide delegation, signing its own tokens, so no key file ever exists. Nothing else runs as it. |
 | Service account `sifter-invoker` | What Pub/Sub and Cloud Scheduler use to call the service. It can call the service and nothing else. |
+| Service account `sifter-connect` | What the public pages run as. It can encrypt a sign-in but not decrypt one, and reaches only the database `sifter-sign-in` and the secret `sifter-sign-in`. |
 | Service account `sifter-deploy` | What GitHub Actions deploys as. It can deploy new revisions of Cloud Run services and push images to Sifter's image repository. It can't change who may call a service. |
 | Workload Identity Federation pool `github` | Lets only workflows running on the `main` branch of this GitHub repository (pinned by its numeric ID) act as `sifter-deploy`, without a stored key. |
 | Artifact Registry repository `sifter` | Holds the service's container images. Keeps the 10 newest and deletes images older than 30 days. |
 | Pub/Sub topic `sifter-gmail` and push subscription `sifter-gmail-push` | Gmail publishes new-mail notifications to the topic; the subscription delivers them to the service within seconds. Failed deliveries are retried with back-off for up to a day. |
 | Firestore database `(default)` (Native mode) | Holds each mailbox's history cursor and which messages are being or have been handled, shared by every instance of the service. `sifter-runtime` can read and write it. Records of handled messages are deleted automatically about 30 days later. It is created in the service's region, which must be a [Firestore location](https://cloud.google.com/firestore/docs/locations); a database can't be moved later. |
 | Secret Manager secret `sifter-config` | The settings file: the accounts Sifter manages, their aliases and rules Sheets, and the AI model. The service reads it as `sifter-runtime`, the only service account granted access, and sees it as the file `/etc/sifter/config.json`. |
+| Cloud KMS key `mailbox-tokens` (key ring `sifter`, location `global`) | Encrypts the stored sign-ins. Costs a few cents a month. |
+| Firestore database `sifter-sign-in` (Native mode) | Holds each connected mailbox's encrypted sign-in and nothing else. |
+| Secret Manager secret `sifter-sign-in` | The sign-in settings: the OAuth client and who may connect. Both services read it. |
 | Cloud Scheduler job `sifter-daily` | Calls the service once a day to renew each mailbox's Gmail watch (watches expire after 7 days) and catch up on anything missed. Retried up to 5 times if it fails. |
 
-At personal volume all of this stays within Google Cloud's free tiers. A billing account must still be linked, so setting a small budget alert is a good idea.
+At personal volume all of this stays within Google Cloud's free tiers, apart from the key and possibly the second database, which cost cents a month. A billing account must still be linked, so setting a small budget alert is a good idea.
 
 ## Quick path: one line in Cloud Shell
 
@@ -138,11 +143,44 @@ To add a scope later, choose **Edit** on the client ID's row, add it, and click 
 
 > **Weigh `gmail.settings.sharing` first.** Google has no narrower scope for adding a forwarding address. This one also allows forwarding a whole mailbox and giving someone else access to it. Sifter asks for it in a separate token and uses it only to add an address you approved, but the permission itself is wider. Everything else works without it.
 
-> **What domain-wide delegation covers.** Authorizing the client ID lets Sifter's runtime account act on **every mailbox in that domain**, not only the accounts listed in step 5. Sifter's code only touches the configured accounts, but the permission itself is domain-wide. That is fine for a domain where you are the only user. For a domain with other people's mailboxes, weigh it first: the alternative is per-user sign-in (OAuth consent with refresh tokens kept in Secret Manager), which limits access to the mailboxes that signed in.
+> **What domain-wide delegation covers.** Authorizing the client ID lets Sifter's runtime account act on **every mailbox in that domain**, not only the accounts listed in step 5. Sifter's code only touches the configured accounts, but the permission itself is domain-wide. That is fine for a domain where you are the only user. For a domain with other people's mailboxes, use sign-in with Google instead (step 7): it opens only the mailboxes whose owners signed in.
 
 The admin can remove the entry at any time to cut off Sifter's access to that domain.
 
-## 7. Check it's running
+## 7. Optional: let people sign in with Google
+
+With this, a person connects their own mailbox by signing in once, and no admin has to open a whole domain to Sifter. It works beside step 6: an account of the settings file keeps delegation until its owner signs in. Sifter can't add a forwarding address for a signed-in mailbox, because Google allows that only through delegation; its owner adds the address in Gmail's settings.
+
+A project set up before this existed needs the script once more without `-AfterDeploy` first (step 2). It prints the `baseUrl` and the redirect URI used below.
+
+1. **Consent screen.** In the Google Cloud console, under [Google Auth Platform](https://console.cloud.google.com/auth/branding), choose the user type **External**. Under **Data access**, add the scopes `openid`, `email`, `gmail.modify`, `gmail.settings.basic` and `drive.file`.
+2. **OAuth client.** Under [Clients](https://console.cloud.google.com/auth/clients), create a client of type **Web application**, with the redirect URI the script printed. `gcloud` can't make one for an external app. Copy its secret at once: the console may not show it again.
+3. **Settings.** Write `sifter-sign-in.json`, starting from [`sifter-sign-in.example.json`](sifter-sign-in.example.json). Never commit it.
+
+   | Field | What it is |
+   | --- | --- |
+   | `projectId` | Your Google Cloud project ID. |
+   | `clientId`, `clientSecret` | The OAuth client's. |
+   | `baseUrl` | The address of the sign-in pages, without a slash at the end. |
+   | `allow` | Who may connect a mailbox: `addresses`, and `domains` whose every address may. Taking someone out stops Sifter for their mailbox, and the next daily job deletes their sign-in. |
+
+4. **Turn it on.** In Cloud Shell, from the `Sifter` folder:
+
+   ```sh
+   gcloud secrets versions add sifter-sign-in --project <your-project-id> --data-file=sifter-sign-in.json
+   pwsh ./infra/Setup-GoogleCloud.ps1 -ProjectId <your-project-id> -GitHubRepository MarkMichaelis/Sifter -AfterDeploy
+   ```
+
+   This gives the worker the settings and makes the public service `sifter-connect`. Later merges update both. After a change to the settings, add a new version and run the second command again.
+5. **Leave Testing.** Google's consent screen starts in **Testing**: only the test users you list can sign in, and each sign-in ends after 7 days. Don't connect a mailbox you rely on until then, because Sifter stops for it when the sign-in ends. To publish the app, Google wants a home page and a privacy page on a domain you own, which a `run.app` address isn't:
+   1. Map a subdomain you own to `sifter-connect` (**Cloud Run → Domain mappings**), and add the DNS record it shows.
+   2. Set `baseUrl` to `https://` and that subdomain, and add its `/oauth/callback` as a redirect URI of the client.
+   3. Under **Branding**, add the domain under **Authorized domains**, the home page `https://<subdomain>/` and the privacy page `https://<subdomain>/privacy`.
+   4. Under **Audience**, choose **Publish app**. It stays unverified, which Google limits to 100 people. Each sees a warning once; a Workspace admin can mark Sifter as trusted to remove it for their domain.
+
+People then connect at `<baseUrl>/connect`, and can disconnect at `<baseUrl>/disconnect`.
+
+## 8. Check it's running
 
 ```sh
 URL=$(gcloud run services describe sifter --region us-west1 --format 'value(status.url)')
@@ -153,7 +191,7 @@ A healthy service answers with `{"status":"ok",...}` and the number of configure
 
 The daily job starts each mailbox's Gmail watch; until it first runs, notifications aren't sent. To start it at once, run the job from **Cloud Scheduler → sifter-daily → Force run**.
 
-## 8. Optional: fill a test mailbox
+## 9. Optional: fill a test mailbox
 
 To try Sifter on realistic mail without touching a real mailbox, use a new, empty Workspace account in an authorized domain, and add it to the settings file. Then run this in Cloud Shell, from the repository. It needs Node.js 22.18 or later, which runs TypeScript directly (check with `node --version`; if it is older, run `nvm install 22` first):
 
@@ -173,9 +211,9 @@ gcloud iam service-accounts add-iam-policy-binding sifter-runtime@<your-project-
 
 The role can take a minute to apply. It lets you act as Sifter in every authorized mailbox, so remove it again when you're done testing (`remove-iam-policy-binding` with the same arguments).
 
-## 9. Optional: run the live checks
+## 10. Optional: run the live checks
 
-To compare the AI models and test Gmail's `header:` search in filters on your own project, run this in Cloud Shell from the repository (Node.js 22.18 or later, and the Token Creator role from step 8):
+To compare the AI models and test Gmail's `header:` search in filters on your own project, run this in Cloud Shell from the repository (Node.js 22.18 or later, and the Token Creator role from step 9):
 
 ```sh
 npm ci && npm run typecheck

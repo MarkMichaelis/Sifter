@@ -14,6 +14,8 @@ interface World {
   /** Revision name (or LATEST) to percent. */
   traffic: Record<string, number>;
   ready: string;
+  /** The sign-in service, when the setup script made it. */
+  connect?: World;
   fail?: "list" | "describe" | "probe" | "silent" | "promote" | "unserved" | "restore";
 }
 
@@ -22,16 +24,18 @@ const FAKE_GCLOUD = `#!/usr/bin/env node
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_CALLS, args.join(" ") + "\\n");
-const w = JSON.parse(fs.readFileSync(process.env.FAKE_WORLD, "utf8"));
-const save = () => fs.writeFileSync(process.env.FAKE_WORLD, JSON.stringify(w));
+const all = JSON.parse(fs.readFileSync(process.env.FAKE_WORLD, "utf8"));
+const service = args.some((a) => a.includes("sifter-connect")) ? "sifter-connect" : "sifter";
+const w = service === "sifter" ? all : (all.connect ?? { revisions: {}, traffic: {}, ready: "" });
+const save = () => fs.writeFileSync(process.env.FAKE_WORLD, JSON.stringify(all));
 const flag = (name) => args.find((a) => a.startsWith(name + "="))?.slice(name.length + 1);
 const die = (message) => { console.error("ERROR: " + message); process.exit(1); };
 const names = Object.keys(w.revisions);
 const command = args.filter((a) => !a.startsWith("--")).join(" ");
 if (command === "run services list") {
   if (w.fail === "list") die("PERMISSION_DENIED");
-  if (names.length) console.log("sifter");
-} else if (command === "run services describe sifter") {
+  if (names.length) console.log(service);
+} else if (command === "run services describe " + service) {
   if (w.fail === "describe") die("UNAVAILABLE");
   const traffic = Object.entries(w.traffic).map(([name, percent]) =>
     name === "LATEST" ? { latestRevision: true, revisionName: w.ready, percent } : { revisionName: name, percent });
@@ -39,14 +43,14 @@ if (command === "run services list") {
   console.log(JSON.stringify({ status: { latestCreatedRevisionName: names.at(-1), latestReadyRevisionName: w.ready, traffic } }));
 } else if (command.startsWith("run revisions describe ")) {
   console.log(w.revisions[args[3]] ?? die("NOT_FOUND"));
-} else if (command === "run deploy sifter") {
-  const name = "sifter-" + (names.length + 1);
+} else if (command === "run deploy " + service) {
+  const name = service + "-" + (names.length + 1);
   w.revisions[name] = flag("--image");
   if (!names.length) w.traffic = { LATEST: 100 };
   if (w.fail !== "probe" && w.fail !== "silent") w.ready = name;
   save();
   if (w.fail === "probe") die("The user-provided container failed the configured startup probe checks.");
-} else if (command === "run services update-traffic sifter") {
+} else if (command === "run services update-traffic " + service) {
   const back = flag("--to-revisions");
   if (back) {
     if (w.fail === "restore") die("UNAVAILABLE");
@@ -94,11 +98,12 @@ function release(commit: string, world: World) {
     },
   });
   const after = JSON.parse(readFileSync(worldFile, "utf8")) as World;
-  const serving = Object.fromEntries(
-    Object.entries(after.traffic).filter(([, p]) => p > 0).map(([n, p]) => [n === "LATEST" ? after.ready : n, p]),
-  );
+  const servingOf = (w: World) =>
+    Object.fromEntries(Object.entries(w.traffic).filter(([, p]) => p > 0).map(([n, p]) => [n === "LATEST" ? w.ready : n, p]));
+  const serving = servingOf(after);
+  const connect = after.connect && servingOf(after.connect);
   const calls = existsSync(callsFile) ? readFileSync(callsFile, "utf8").trim().split("\n") : [];
-  return { code: run.status, output: run.stdout + run.stderr, serving, traffic: after.traffic, calls };
+  return { code: run.status, output: run.stdout + run.stderr, serving, connect, traffic: after.traffic, calls };
 }
 
 describe("release.sh", () => {
@@ -176,6 +181,38 @@ describe("release.sh", () => {
     const { code, calls } = release(commits[1]!, { ...live(), fail });
     expect(code).not.toBe(0);
     expect(calls.join("\n")).not.toMatch(/run deploy|update-traffic/);
+  });
+
+  describe("with the sign-in service", () => {
+    const signIn = (): World => ({ revisions: { "sifter-connect-1": image(commits[0]!) }, traffic: { LATEST: 100 }, ready: "sifter-connect-1" });
+
+    it("releases it after the worker, and leaves what the setup script set as it is", () => {
+      const { code, serving, connect, calls } = release(commits[1]!, { ...live(), connect: signIn() });
+      expect(code).toBe(0);
+      expect(serving).toEqual({ "sifter-2": 100 });
+      expect(connect).toEqual({ "sifter-connect-2": 100 });
+      const deploys = calls.filter((c) => c.startsWith("run deploy"));
+      expect(deploys.map((c) => c.split(" ")[2])).toEqual(["sifter", "sifter-connect"]);
+      // The worker's account can decrypt sign-ins, so the public service must never get it.
+      expect(deploys[1]).not.toMatch(/service-account|allow-unauthenticated|invoker/);
+    });
+
+    it("isn't made by a release", () => {
+      const { code, calls } = release(commits[1]!, live());
+      expect(code).toBe(0);
+      expect(calls.filter((c) => c.startsWith("run deploy"))).toHaveLength(1);
+    });
+
+    it("keeps its version when the worker's release fails, and goes back by itself when its own does", () => {
+      const first = release(commits[1]!, { ...live(), fail: "probe", connect: signIn() });
+      expect(first.code).not.toBe(0);
+      expect(first.calls.join("\n")).not.toContain("sifter-connect");
+      const second = release(commits[1]!, { ...live(), connect: { ...signIn(), fail: "promote" } });
+      expect(second.code).not.toBe(0);
+      expect(second.output).toContain("The release of sifter-connect failed");
+      expect(second.connect).toEqual({ "sifter-connect-1": 100 });
+      expect(second.serving).toEqual({ "sifter-2": 100 });
+    });
   });
 
   it("doesn't replace a newer commit with an older one", () => {

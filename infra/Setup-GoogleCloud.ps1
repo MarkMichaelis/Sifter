@@ -14,10 +14,15 @@
          GitHub repository variables to set.
       2. After the first deploy, with -AfterDeploy: connects Pub/Sub and Cloud
          Scheduler to the deployed Cloud Run service and mounts the settings file.
+         When the sign-in settings exist too, it also mounts those and creates the
+         public service where people sign in with Google.
 
     The accounts Sifter manages and its AI model are in a settings file kept in
     Secret Manager (secret 'sifter-config'; see docs/hosting-setup.md). Add a
     version of it before the second run: it is mounted into the service then.
+
+    The sign-in settings are optional. They are in the secret 'sifter-sign-in'
+    (see docs/hosting-setup.md); run this again with -AfterDeploy after adding them.
 
     Nothing here is specific to any person or domain: the project, region,
     repository and mailboxes are all parameters.
@@ -47,26 +52,36 @@ $ErrorActionPreference = 'Stop'
 $runtimeSa = "sifter-runtime@$ProjectId.iam.gserviceaccount.com"
 $deploySa = "sifter-deploy@$ProjectId.iam.gserviceaccount.com"
 $invokerSa = "sifter-invoker@$ProjectId.iam.gserviceaccount.com"
+$connectSa = "sifter-connect@$ProjectId.iam.gserviceaccount.com"
 $topic = 'sifter-gmail'
 $subscription = 'sifter-gmail-push'
 $schedulerJob = 'sifter-daily'
 $configSecret = 'sifter-config'
+$signInSecret = 'sifter-sign-in'
+# The names in packages/service/src: tokenKey.ts, mailboxStore.ts and signInConfig.ts.
+$keyRing = 'sifter'
+$tokenKey = 'mailbox-tokens'
+$signInDatabase = 'sifter-sign-in'
+$connectService = 'sifter-connect'
 $registry = 'sifter'
 $pool = 'github'
 $provider = 'github-actions'
 $projectNumber = (Invoke-Gcloud projects describe $ProjectId --format 'value(projectNumber)').Trim()
+# Cloud Run gives each service this address, known before the service exists.
+$connectUrl = "https://$connectService-$projectNumber.$Region.run.app"
 
 if (-not $AfterDeploy) {
     Write-Host 'Enabling APIs...'
     Invoke-Gcloud services enable run.googleapis.com artifactregistry.googleapis.com pubsub.googleapis.com `
         cloudscheduler.googleapis.com iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com `
         gmail.googleapis.com sheets.googleapis.com drive.googleapis.com aiplatform.googleapis.com `
-        secretmanager.googleapis.com firestore.googleapis.com | Out-Null
+        secretmanager.googleapis.com firestore.googleapis.com cloudkms.googleapis.com | Out-Null
 
     Write-Host 'Creating service accounts...'
     foreach ($sa in @(
             @{ Id = 'sifter-runtime'; Name = 'Sifter runtime (Cloud Run, Gmail delegation)' },
             @{ Id = 'sifter-invoker'; Name = 'Sifter invoker (Pub/Sub push and Cloud Scheduler)' },
+            @{ Id = 'sifter-connect'; Name = 'Sifter connect (the public sign-in pages)' },
             @{ Id = 'sifter-deploy'; Name = 'Sifter deploy (GitHub Actions)' })) {
         if (-not (Test-Gcloud iam service-accounts describe "$($sa.Id)@$ProjectId.iam.gserviceaccount.com")) {
             Invoke-Gcloud iam service-accounts create $sa.Id --display-name $sa.Name | Out-Null
@@ -106,6 +121,31 @@ if (-not $AfterDeploy) {
     # A change, an import plan or a rewrite plan is stored as one JSON string that is never queried: don't index it.
     foreach ($group in 'changes', 'importPlans', 'rewritePlans') {
         Invoke-Gcloud firestore indexes fields update json --collection-group $group --disable-indexes --async | Out-Null
+    }
+
+    Write-Host 'Creating what signing in with Google needs...'
+    # The public service may only encrypt a sign-in, and only the worker may decrypt it.
+    if (-not (Test-Gcloud kms keyrings describe $keyRing --location global)) {
+        Invoke-Gcloud kms keyrings create $keyRing --location global | Out-Null
+    }
+    if (-not (Test-Gcloud kms keys describe $tokenKey --keyring $keyRing --location global)) {
+        Invoke-Gcloud kms keys create $tokenKey --keyring $keyRing --location global --purpose encryption | Out-Null
+    }
+    Invoke-Gcloud kms keys add-iam-policy-binding $tokenKey --keyring $keyRing --location global `
+        --member "serviceAccount:$connectSa" --role roles/cloudkms.cryptoKeyEncrypter | Out-Null
+    Invoke-Gcloud kms keys add-iam-policy-binding $tokenKey --keyring $keyRing --location global `
+        --member "serviceAccount:$runtimeSa" --role roles/cloudkms.cryptoKeyDecrypter | Out-Null
+    # A database of its own, because access can be limited by database: the public service reaches no other data.
+    Initialize-FirestoreDatabase -Location $Region -Database $signInDatabase
+    Invoke-Gcloud projects add-iam-policy-binding $ProjectId --member "serviceAccount:$connectSa" --role roles/datastore.user `
+        --condition "expression=resource.name=='projects/$ProjectId/databases/$signInDatabase',title=sign-in-database-only" | Out-Null
+    # It holds the OAuth client's secret and who may connect.
+    if (-not (Test-Gcloud secrets describe $signInSecret)) {
+        Invoke-Gcloud secrets create $signInSecret --replication-policy automatic | Out-Null
+    }
+    foreach ($sa in $connectSa, $runtimeSa) {
+        Invoke-Gcloud secrets add-iam-policy-binding $signInSecret `
+            --member "serviceAccount:$sa" --role roles/secretmanager.secretAccessor | Out-Null
     }
 
     Write-Host 'Creating the Artifact Registry repository...'
@@ -163,9 +203,11 @@ if (-not $AfterDeploy) {
     # Image pushes are limited to Sifter's own repository.
     Invoke-Gcloud artifacts repositories add-iam-policy-binding $registry --location $Region `
         --member "serviceAccount:$deploySa" --role roles/artifactregistry.writer | Out-Null
-    # The deploy account may run the service as the runtime account, nothing more.
-    Invoke-Gcloud iam service-accounts add-iam-policy-binding $runtimeSa `
-        --member "serviceAccount:$deploySa" --role roles/iam.serviceAccountUser | Out-Null
+    # The deploy account may run each service as that service's own account, nothing more.
+    foreach ($sa in $runtimeSa, $connectSa) {
+        Invoke-Gcloud iam service-accounts add-iam-policy-binding $sa `
+            --member "serviceAccount:$deploySa" --role roles/iam.serviceAccountUser | Out-Null
+    }
 
     $runtimeClientId = (Invoke-Gcloud iam service-accounts describe $runtimeSa --format 'value(oauth2ClientId)').Trim()
 
@@ -181,6 +223,10 @@ if (-not $AfterDeploy) {
     Write-Host "  Client ID: $runtimeClientId"
     Write-Host '  Scopes:    https://www.googleapis.com/auth/gmail.modify,https://www.googleapis.com/auth/gmail.settings.basic,https://www.googleapis.com/auth/drive.file'
     Write-Host '  Optional:  https://www.googleapis.com/auth/gmail.settings.sharing (lets Sifter add forwarding addresses; see the guide first)'
+    Write-Host ''
+    Write-Host 'To let people sign in with Google (optional; see docs/hosting-setup.md), the sign-in settings and the OAuth client need:' -ForegroundColor Green
+    Write-Host "  baseUrl:      $connectUrl"
+    Write-Host "  Redirect URI: $connectUrl/oauth/callback"
     return
 }
 
@@ -247,6 +293,24 @@ if ($versions) {
 }
 else {
     Write-Warning "The secret '$configSecret' has no version yet, so Sifter manages no accounts. Add the settings file (docs/hosting-setup.md, step 5) and run this again."
+}
+
+if (Invoke-Gcloud secrets versions list $signInSecret --filter 'state=ENABLED' --format 'value(name)') {
+    Write-Host 'Turning on sign-in with Google...'
+    $signInMount = "/etc/sifter-sign-in/config.json=${signInSecret}:latest"
+    # A worker that can't read the sign-ins doesn't start, and then the earlier revision goes on.
+    Invoke-Gcloud run services update $ServiceName --region $Region --update-secrets $signInMount | Out-Null
+    $image = (Invoke-Gcloud run services describe $ServiceName --region $Region --format 'value(spec.template.spec.containers[0].image)').Trim()
+    # Public, as a sign-in page has to be. Turning the invoker check off works where the organization
+    # forbids access for allUsers. Later releases change only its image (infra/release.sh).
+    Invoke-Gcloud run deploy $connectService --region $Region --image $image --service-account $connectSa `
+        --command node --args packages/service/dist/connect.js --no-invoker-iam-check --set-secrets $signInMount `
+        --min-instances 0 --max-instances 2 --memory 512Mi --timeout 60 `
+        --startup-probe 'httpGet.path=/health,httpGet.port=8080,periodSeconds=1,timeoutSeconds=1,failureThreshold=240' | Out-Null
+    Write-Host "  Sign-in pages: $connectUrl"
+}
+else {
+    Write-Host "Sign-in with Google is off: the secret '$signInSecret' has no version (docs/hosting-setup.md, step 7)."
 }
 
 Write-Host "Done. Service: $url" -ForegroundColor Green
