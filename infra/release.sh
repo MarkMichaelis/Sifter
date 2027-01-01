@@ -72,14 +72,19 @@ restore() {
   fi
 }
 
+unreadable() {
+  echo "::error::Couldn't read what $SERVICE serves now, so it keeps its version."
+  exit 1
+}
+
 release() {
   local found service
   SERVICE=$1
   before=""
-  # On its own line, so a failure to read stops the script instead of looking like "no service yet".
-  found=$(gcloud run services list --region="$REGION" --filter="metadata.name=$SERVICE" --format='value(metadata.name)' --quiet)
+  # A failure to read must stop the script instead of looking like "no service yet".
+  found=$(gcloud run services list --region="$REGION" --filter="metadata.name=$SERVICE" --format='value(metadata.name)' --quiet) || unreadable
   if [ -n "$found" ]; then
-    service=$(describe)
+    service=$(describe) || unreadable
     before=$(traffic_of "$service")
     if serves_newer_commit "$service"; then
       echo "::notice::A newer commit already serves $SERVICE ($before), so $COMMIT isn't deployed."

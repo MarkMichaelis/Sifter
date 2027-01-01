@@ -295,7 +295,11 @@ else {
     Write-Warning "The secret '$configSecret' has no version yet, so Sifter manages no accounts. Add the settings file (docs/hosting-setup.md, step 5) and run this again."
 }
 
-if (Invoke-Gcloud secrets versions list $signInSecret --filter 'state=ENABLED' --format 'value(name)') {
+if (-not (Test-Gcloud secrets describe $signInSecret)) {
+    # A project set up before sign-in existed; everything else above still works there.
+    Write-Host "Sign-in with Google is off: this project has no secret '$signInSecret'. To use it, run this script once without -AfterDeploy (docs/hosting-setup.md, step 7)."
+}
+elseif (Invoke-Gcloud secrets versions list $signInSecret --filter 'state=ENABLED' --format 'value(name)') {
     Write-Host 'Turning on sign-in with Google...'
     $signInMount = "/etc/sifter-sign-in/config.json=${signInSecret}:latest"
     # A worker that can't read the sign-ins doesn't start, and then the earlier revision goes on.
