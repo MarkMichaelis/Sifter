@@ -3,13 +3,36 @@ import { groupFits, rebuildGroup, sameActions, sameMember } from "./apply.js";
 import { removeRule } from "./remove.js";
 import type { ImportPlan, ImportPlanStore, ImportProgress } from "./importPlanStore.js";
 import type { RuleStore, StoredGroup } from "./ruleStore.js";
-import { PlanError, type CallerContext, type PlannedFilter } from "./types.js";
+import { ImportPlanOverError, PlanError, type CallerContext, type PlannedFilter } from "./types.js";
 
 export interface ImportApplyDependencies {
   mail: MailProvider;
   rules: RuleStore;
   plans: ImportPlanStore;
   now: () => number;
+}
+
+const REPLACED = "A newer plan has replaced that one; answer the newest plan.";
+
+/** What is left to do on the account's newest plan, when applying or undoing it stopped partway. */
+export async function unfinishedImport(deps: Pick<ImportApplyDependencies, "plans">, ctx: CallerContext): Promise<"applying" | "undoing" | undefined> {
+  const status = (await deps.plans.getNewest(ctx.account))?.status;
+  return status === "applying" || status === "undoing" ? status : undefined;
+}
+
+/**
+ * Checks that the owner may have a new plan, asked for in reply to `planId`:
+ * not while a plan can still be answered, or while the newest is half applied
+ * or half undone, since a new plan would take the filters made so far for
+ * existing ones. Throws a PlanError that says why not.
+ */
+export async function checkNewImportPlan(deps: Pick<ImportApplyDependencies, "plans" | "now">, ctx: CallerContext, planId: string): Promise<void> {
+  const open = await deps.plans.getPending(ctx.account, deps.now());
+  if (open && open.id !== planId) throw new PlanError(REPLACED);
+  if (open) throw new PlanError("That plan can still be answered, so no new one was made.");
+  const unfinished = await unfinishedImport(deps, ctx);
+  if (unfinished === "applying") throw new PlanError('Applying the newest plan isn\'t finished: reply "yes" to its email to finish it first.');
+  if (unfinished === "undoing") throw new PlanError('Undoing the newest plan isn\'t finished: reply "undo" to its email to finish it first.');
 }
 
 /**
@@ -28,13 +51,14 @@ export interface ImportApplyDependencies {
  */
 export async function applyImportPlan(deps: ImportApplyDependencies, ctx: CallerContext, planId: string, numbers?: readonly number[]): Promise<ImportPlan> {
   let plan = await deps.plans.get(ctx.account, planId);
-  if (!plan) throw new PlanError(`There is no import plan ${planId}.`);
+  if (!plan) throw new ImportPlanOverError("Sifter no longer has that plan.");
   if (plan.status === "applied") return plan;
-  if (plan.status === "undoing" || plan.status === "undone") throw new PlanError(`That import plan ${plan.status === "undone" ? "has been undone" : "is being undone"}; ask for a new plan to import again.`);
+  if (plan.status === "undoing") throw new PlanError("That import plan is being undone.");
+  if (plan.status === "undone") throw new ImportPlanOverError("That import plan has been undone.");
   if (plan.status === "pending") {
-    if (plan.expiresAt <= deps.now()) throw new PlanError("That plan has expired; ask for a new one.");
     const newest = await deps.plans.getPending(ctx.account, deps.now());
-    if (newest && newest.id !== plan.id) throw new PlanError("A newer plan has replaced that one; answer the newest plan.");
+    if (newest && newest.id !== plan.id) throw new PlanError(REPLACED);
+    if (plan.expiresAt <= deps.now()) throw new ImportPlanOverError("That plan has expired.");
     const proposed = plan.plan.items.filter((i) => i.approvable).map((i) => i.number);
     const selected = numbers ? [...new Set(numbers)].sort((a, b) => a - b) : proposed;
     if (!selected.length) throw new PlanError("No change was chosen, so nothing was applied.");

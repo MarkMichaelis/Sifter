@@ -76,6 +76,8 @@ export type ImportChecks = Record<string, { at: number; found: boolean }>;
 /** Import plans, per account. Firestore in production (decision 62). */
 export interface ImportPlanStore {
   get(account: string, id: string): Promise<ImportPlan | undefined>;
+  /** The account's newest plan, whatever its state; undefined when it has none or no longer keeps it. */
+  getNewest(account: string): Promise<ImportPlan | undefined>;
   /**
    * The account's newest plan, if it is still pending and not expired at
    * `now`. An older pending plan is not looked for: planning returns a pending
@@ -110,10 +112,15 @@ export class InMemoryImportPlanStore implements ImportPlanStore {
   }
 
   async getPending(account: string, now: number): Promise<ImportPlan | undefined> {
+    const newest = await this.getNewest(account);
+    return newest && newest.status === "pending" && newest.expiresAt > now ? newest : undefined;
+  }
+
+  async getNewest(account: string): Promise<ImportPlan | undefined> {
     const newest = [...this.plans.values()]
       .filter((p) => p.account.toLowerCase() === account.toLowerCase())
       .sort((a, b) => b.createdAt - a.createdAt)[0];
-    return newest && newest.status === "pending" && newest.expiresAt > now ? structuredClone(newest) : undefined;
+    return newest && structuredClone(newest);
   }
 
   async createIfAbsent(plan: ImportPlan): Promise<ImportPlan> {

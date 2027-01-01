@@ -431,11 +431,14 @@ export class FirestoreImportPlanStore extends FirestoreJsonStore<ImportPlan> imp
   }
 
   async getPending(account: string, now: number): Promise<ImportPlan | undefined> {
+    const plan = await this.getNewest(account);
+    return plan && plan.status === "pending" && plan.expiresAt > now ? plan : undefined;
+  }
+
+  async getNewest(account: string): Promise<ImportPlan | undefined> {
     const [pointer] = await this.read([this.pointerDoc(account)]);
     const id = pointer?.pendingId?.stringValue;
-    if (id === undefined) return undefined;
-    const plan = await this.get(account, id);
-    return plan && plan.status === "pending" && plan.expiresAt > now ? plan : undefined;
+    return id === undefined ? undefined : this.get(account, id);
   }
 
   async getChecks(account: string): Promise<ImportChecks> {
@@ -527,6 +530,20 @@ export class FirestoreAccountSettingsStore extends FirestoreDocuments implements
 
   async recordBackup(account: string, fileIds: readonly string[]): Promise<void> {
     await this.updateFirstImport(account, { backupFileIds: { stringValue: JSON.stringify(fileIds) } });
+  }
+
+  async requestPlan(account: string, planId: string): Promise<void> {
+    const name = this.firstImportDoc(account);
+    await this.transaction([name], ([doc]) => {
+      if (doc?.offeredAt === undefined || doc.planId?.stringValue === planId) return { writes: [], result: undefined };
+      const { offeredAt: _offered, backupFileIds: _backup, ...rest } = doc;
+      return { writes: [{ update: { name, fields: { ...rest, planId: { stringValue: planId } } } }], result: undefined };
+    });
+  }
+
+  async requestedPlan(account: string): Promise<string | undefined> {
+    const [doc] = await this.read([this.firstImportDoc(account)]);
+    return doc?.planId?.stringValue;
   }
 
   /** Sets fields of the first-import document, keeping the others. */

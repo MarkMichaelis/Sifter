@@ -357,6 +357,47 @@ describe("two accounts", () => {
     expect(mail.sent).toHaveLength(1);
   });
 
+  it("make a new import plan in the daily job after the owner asks for one by email", async () => {
+    const mail = new FakeMailProvider(ACCOUNT);
+    mail.addExistingFilter({ criteria: { from: "a@one.example" }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
+    let time = NOW;
+    const handlers = createHandlers(config, {
+      mailFor: () => mail,
+      ai: { interpret: async () => createRule },
+      changes: new InMemoryChangeStore(),
+      rules: new InMemoryRuleStore(),
+      processing: new InMemoryProcessingStateStore(),
+      backups: { save: async () => "file-1" },
+      importPlans: new InMemoryImportPlanStore(),
+      offers: new InMemoryImportOffers(),
+      now: () => time,
+    });
+    const sent: { id: string; threadId: string }[] = [];
+    const send = mail.send.bind(mail);
+    mail.send = async (message) => {
+      const result = await send(message);
+      sent.push(result);
+      return result;
+    };
+    await handlers.onDailyJob();
+    time += 8 * 24 * 60 * 60 * 1000;
+    const plan = await mail.getMessage(sent[0]!.id, { headers: ["Message-ID"] });
+    mail.addMessage({
+      threadId: sent[0]!.threadId,
+      labelIds: ["SENT"],
+      headers: { From: ACCOUNT, To: "user+sift@example.com", Subject: "Re: Sifter", "Message-ID": "<new-plan@mail.example.com>", "In-Reply-To": plan.headers[0]!.value },
+      text: "new plan",
+      internalDate: time,
+    });
+    await handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: mail.historyId });
+    await handlers.onDailyJob();
+    const ids = mail.sent.map((m) => m.headers?.[SIFTER_IMPORT_HEADER]);
+    // The first plan, Sifter's answer about it, and the new plan.
+    expect(ids.slice(0, 2)).toEqual([FIRST_IMPORT_ID, FIRST_IMPORT_ID]);
+    expect(ids).toHaveLength(3);
+    expect(ids[2]).toMatch(/^plan-/);
+  });
+
   it("plan the first import in the account's queue, so a command waits for it rather than racing its import", async () => {
     const mail = new FakeMailProvider(ACCOUNT);
     mail.addExistingFilter({ criteria: { from: "a@one.example" }, addLabels: [], removeLabels: [{ id: "INBOX" }] });

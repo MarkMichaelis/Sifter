@@ -14,7 +14,7 @@ import { echoedRecipients, unusedQuotes } from "./commandCheck.js";
 import { asBodyWords, missedConditions } from "./repliedTo.js";
 import { validateRuleInput } from "./validate.js";
 import { checkForMail, checkKey } from "./importChecks.js";
-import { applyImportPlan } from "./importApply.js";
+import { applyImportPlan, checkNewImportPlan, unfinishedImport } from "./importApply.js";
 import { undoImportPlan } from "./importUndo.js";
 
 /** Imported rules are named for the filter they took over. */
@@ -517,6 +517,17 @@ export function createApp(deps: AppDependencies) {
     applyImport(ctx: CallerContext, planId: string, numbers?: readonly number[]): Promise<ImportPlan> {
       if (!deps.importPlans) throw new Error("No import plan store is configured, so a plan can't be applied.");
       return applyImportPlan({ mail: deps.mail, rules: deps.rules, plans: deps.importPlans, now }, ctx, planId, numbers);
+    },
+
+    /** Whether a new plan may replace `planId`; see checkNewImportPlan. */
+    checkNewImport(ctx: CallerContext, planId: string): Promise<void> {
+      if (!deps.importPlans) throw new Error("No import plan store is configured, so a plan can't be made.");
+      return checkNewImportPlan({ plans: deps.importPlans, now }, ctx, planId);
+    },
+
+    /** What is left to do on the newest import plan, when applying or undoing it stopped partway. */
+    async unfinishedImport(ctx: CallerContext): Promise<"applying" | "undoing" | undefined> {
+      return deps.importPlans && unfinishedImport({ plans: deps.importPlans }, ctx);
     },
 
     /** Undoes an applied import plan as a whole; see undoImportPlan. */

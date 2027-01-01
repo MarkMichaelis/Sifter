@@ -25,6 +25,7 @@ import {
   memberCriteria,
   normalMember,
   OwnAddressError,
+  ImportPlanOverError,
   PlanError,
   type App,
   type CallerContext,
@@ -64,13 +65,15 @@ export interface EmailAdapterDeps {
   ai: AiClient;
   app: App;
   owner: OwnerConfig;
+  /** Has the daily job make a new import plan with this ID; without it, no new plan can be asked for. */
+  requestImportPlan?: (planId: string) => Promise<void>;
   /** Tells the owner by Pushover that Sifter replied, when the account has it (spec: Notifications). Never throws. */
   notify?: (kind: ReplyKind) => Promise<void>;
 }
 
 export type CommandOutcome =
   | { kind: "already-answered" }
-  | { kind: "previewed" | "applied" | "undone" | "listed" | "rephrase" | "refused" | "asked" | "not-available" | "not-pending" | "waiting" | "too-late" | "failed"; sentId: string };
+  | { kind: "previewed" | "applied" | "undone" | "listed" | "rephrase" | "refused" | "asked" | "not-available" | "not-pending" | "waiting" | "too-late" | "failed" | "import-requested"; sentId: string };
 
 /** A reply to Sifter's preview that just says yes. */
 const YES = /^(yes|yep|yeah|ok|okay|sure|apply( it)?|confirm(ed)?|go ahead|do it)( please)?[.!]*$/i;
@@ -1400,7 +1403,11 @@ export function renderApplied(change: Change, left?: readonly ForwardingFilter[]
 
 /** How to answer the consolidation plan email. */
 const PLAN_HOW =
-  'Reply "yes" to apply every proposed change, or "yes" and the numbers, such as "yes 1 3", to apply only those. To reverse an applied plan, reply "undo" to Sifter\'s confirmation of it. Nothing was changed.';
+  'Reply "yes" to apply every proposed change, or "yes" and the numbers, such as "yes 1 3", to apply only those. To reverse an applied plan, reply "undo" to Sifter\'s confirmation of it. For a new plan once this one is over, reply "new plan". Nothing was changed.';
+
+/** A reply about an import plan that just asks for a new one. */
+const NEW_PLAN = /^(please )?((make|send)( me)? )?(a )?new plan(,? please)?[.!]*$/i;
+const NEW_PLAN_HOW = 'Reply "new plan" to get a new one.';
 
 /**
  * Answers a reply to the consolidation plan email or to Sifter's answer about
@@ -1414,12 +1421,18 @@ async function answerImportPlan(deps: EmailAdapterDeps, ctx: CallerContext, comm
   const answer = (kind: Exclude<CommandOutcome["kind"], "already-answered">, body: string) => reply(deps, command, kind, body, undefined, undefined, { importId: planId });
   try {
     if (UNDO.test(withoutSignOff(text))) return answer("undone", renderImportUndone(await deps.app.undoImport(ctx, planId)));
+    if (deps.requestImportPlan && NEW_PLAN.test(withoutSignOff(text.split(/\n\s*\n/, 1)[0]!))) {
+      await deps.app.checkNewImport(ctx, planId);
+      // Named for this email, so handling it again asks for the same plan.
+      await deps.requestImportPlan(`plan-${command.messageId}`);
+      return answer("import-requested", "Sifter will back up your Gmail filters again, make a new plan and email it to you, usually within a day. Nothing has changed in Gmail.");
+    }
     const approval = readPlanApproval(text);
     if (!approval) return answer("not-available", PLAN_HOW);
     const plan = await deps.app.applyImport(ctx, planId, "numbers" in approval ? approval.numbers : undefined);
     return answer("applied", renderImportApplied(plan));
   } catch (error) {
-    if (error instanceof PlanError) return answer("refused", clean(error.message, REFUSAL_CHARS));
+    if (error instanceof PlanError) return answer("refused", clean(error.message, REFUSAL_CHARS) + (error instanceof ImportPlanOverError ? ` ${NEW_PLAN_HOW}` : ""));
     if (isPermanent(error)) return answer("failed", "Sifter couldn't finish this because Gmail or the rule spreadsheet refused a request. What was done so far is kept; reply again to finish it.");
     throw error;
   }
@@ -1484,7 +1497,7 @@ export function renderConsolidationPlan(plan: ImportPlan): string {
   if (proposed.length) {
     const expires = new Date(plan.expiresAt).toISOString().slice(0, 16).replace("T", " ");
     const example = proposed.slice(0, 2).map((i) => i.number).join(" ");
-    lines.push("", `Reply "yes" to apply every proposed change, or "yes" and the numbers, such as "yes ${example}", to apply only those. This plan expires ${expires} UTC; after that, ask for a new one.`);
+    lines.push("", `Reply "yes" to apply every proposed change, or "yes" and the numbers, such as "yes ${example}", to apply only those. This plan expires ${expires} UTC; after that, reply "new plan" to get a new one.`);
   }
   return lines.join("\n");
 }
