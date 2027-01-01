@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DelegatedTokenSource, DelegationRefusedError, RuntimeTokenSource } from "../src/index.js";
 
 const SA = "sifter-runtime@project.iam.gserviceaccount.com";
@@ -164,6 +164,25 @@ describe("RuntimeTokenSource", () => {
     now += 60_000;
     expect(await source.getToken()).toBe("runtime-2");
     expect(urls).toEqual([`${METADATA}/token`, `${METADATA}/token`]);
+  });
+
+  it("gives up on a metadata server that doesn't answer, and asks again next time", async () => {
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(() => AbortSignal.abort(new DOMException("timed out", "TimeoutError")));
+    let calls = 0;
+    const source = new RuntimeTokenSource({
+      fetch: (_input, init) => {
+        if (calls++ > 0) return Promise.resolve(Response.json({ access_token: "late", expires_in: 3600 }));
+        // Never answers by itself; only the request's own time limit ends it.
+        return new Promise((_, reject) => init?.signal?.aborted && reject(init.signal.reason as Error));
+      },
+    });
+    try {
+      const first = await Promise.race([source.getToken().catch((e: Error) => e.message), new Promise((r) => setTimeout(r, 50, "still waiting"))]);
+      expect(first).toBe("timed out");
+      expect(await source.getToken()).toBe("late");
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("tries again after the metadata server fails", async () => {
