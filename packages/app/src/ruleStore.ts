@@ -1,4 +1,4 @@
-import { groupMembersLength, type Actions, type Criteria, type ExistingFilter, type Group, type Rule } from "@sifter/core";
+import { groupMembersLength, type Actions, type Criteria, type ExistingFilter, type Group, type RewriteDefinition, type Rule } from "@sifter/core";
 
 /** A rule as Sifter keeps it: the rule plus the Gmail filters it produced. */
 export interface StoredRule extends Rule {
@@ -22,11 +22,13 @@ export interface StoredGroup extends Group {
 export interface StoredRewrite {
   id: string;
   name: string;
-  /** The rewriter that does the work, such as "zillow-listings". */
+  /** The rewriter that does the work, such as "zillow-listings", or a name of its own for a personal rule. */
   rewriter: string;
   /** The domains whose signed mail it may change. */
   senderDomains: string[];
   changeId: string;
+  /** What a personal rule does; missing from one whose stored definition is gone or was changed into something else. */
+  definition?: RewriteDefinition;
 }
 
 /** One row of the log: a rule created, changed or removed by a change. */

@@ -21,7 +21,6 @@ import {
   FORWARDING_WAIT_MS,
   ForwardingWaitError,
   asInput,
-  cutText,
   memberCriteria,
   namesSubject,
   OwnAddressError,
@@ -44,8 +43,9 @@ import {
 } from "@sifter/app";
 import { cleanUpAfterApply, ERROR_LABEL } from "./cleanup.js";
 import { isPermanent } from "./permanent.js";
+import { clean, flatten, shorten } from "./plainText.js";
 import type { ReplyKind } from "./pushover.js";
-import { answerRewrite, matchingRewrites, planRewriteOff, planRewriteRule, rewriteLine, undoRewrittenEmail, withCopyEvidence, type RewriteAnswer } from "./rewriteCommands.js";
+import { answerRewrite, matchingRewrites, planPersonalRewrite, planRewriteOff, planRewriteRule, rewriteLine, undoRewrittenEmail, withCopyEvidence, type RewriteAnswer } from "./rewriteCommands.js";
 import { log } from "./server.js";
 import {
   DELIVERY_HEADERS,
@@ -113,7 +113,7 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
   if (importId) return answerImportPlan(deps, ctx, command, importId);
 
   const rewriteId = command.repliedTo?.isSifterReply ? command.repliedTo.sifterRewriteId : undefined;
-  if (rewriteId) return answerWith(deps, command, () => answerRewrite(deps.rewrites, ctx, command, rewriteId, { yes: YES, undo: UNDO }));
+  if (rewriteId) return answerWith(deps, command, () => answerRewrite(deps.ai, deps.rewrites, ctx, command, rewriteId, { yes: YES, undo: UNDO }));
   const undone = await undoRewrittenEmail(deps.rewrites, ctx, command, UNDO);
   if (undone) return replyWith(deps, command, undone);
 
@@ -176,7 +176,7 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
   if (interpretation.intent === "delete") return planDelete(deps, ctx, planned, interpretation.target);
   if (interpretation.intent === "rewrite") {
     const { rewriter } = interpretation;
-    return answerWith(deps, command, () => planRewriteRule(deps.rewrites, ctx, command, rewriter));
+    return answerWith(deps, command, () => (rewriter === "none" ? planPersonalRewrite(deps.ai, deps.rewrites, ctx, command, { sampleId: aboutEmail?.messageId, asked: [...earlier.map((e) => e.command.text), command.text] }) : planRewriteRule(deps.rewrites, ctx, command, rewriter)));
   }
   if (interpretation.intent === "add_to_group") return planJoin(deps, ctx, planned, interpretation.group, interpretation.member, senderWords);
   if (interpretation.intent === "remove_from_group") return planLeave(deps, ctx, planned, interpretation.group, interpretation.member, senderWords);
@@ -807,20 +807,6 @@ async function questionText(mail: MailProvider, messageId: string): Promise<stri
     if (error instanceof GmailApiError && error.status === 404) return undefined;
     throw error;
   }
-}
-
-/** Control, line-break and invisible characters, those that turn the text's direction included; not the few format characters that show. */
-const UNSEEN = /(?:(?![\u0600-\u0605\u06dd\u070f\u0890\u0891\u08e2\u{110bd}\u{110cd}])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}])+/gu;
-
-/** The text on one line: a soft hyphen goes, and any other character that shows nothing becomes a space. */
-const flatten = (text: string) => text.replace(/\u00ad/g, "").replace(UNSEEN, " ").replace(/\s+/g, " ");
-
-/** The text cut to `max` characters, the last one a "…" when anything was cut. */
-const shorten = (text: string, max: number) => (text.length > max ? `${cutText(text, max - 1)}…` : text);
-
-/** One line of untrusted or AI-written text, cut to `max`. */
-export function clean(text: string, max = 120): string {
-  return shorten(flatten(text).trim(), max);
 }
 
 /** The replied-to message's headers, summarised for the AI as untrusted data. */

@@ -4,6 +4,8 @@ export * from "./ruleStore.js";
 export * from "./importPlanStore.js";
 export * from "./rewriteStore.js";
 export * from "./rewrites.js";
+export { isPersonalRewrite } from "./rewriteRunners.js";
+export type { RewriteSample, SampleRefusal, TriedEmail } from "./rewritePreview.js";
 export { IMPORT_LEASE_MS } from "./importRun.js";
 export * from "./validate.js";
 export * from "./preview.js";

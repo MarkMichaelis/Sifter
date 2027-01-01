@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { FakeMailProvider, GmailApiError } from "@sifter/gmail";
-import type { AiClient, Interpretation, InterpretRequest } from "@sifter/ai";
+import { AiOutputError, type AiClient, type Interpretation, type InterpretRequest, type RewriteDraftRequest } from "@sifter/ai";
+import type { RewriteDraft, RewriteParts } from "@sifter/core";
 import { InMemoryChangeStore, InMemoryRewriteStore, InMemoryRuleStore, type RewriteStore } from "@sifter/app";
+import { marked, stories } from "../../core/test/rewriters/customEmail.js";
 import { issue } from "../../core/test/rewriters/tldrEmail.js";
 import { alert, homes, recommended } from "../../core/test/rewriters/zillowEmail.js";
 import { rawEmail } from "../../gmail/test/rawEmail.js";
@@ -32,8 +34,18 @@ function setup(options: { key?: boolean; store?: RewriteStore } = {}) {
   const rules = new InMemoryRuleStore();
   const pushed: PushNote[] = [];
   const asked: InterpretRequest[] = [];
-  const script = { interpretation: ON as Interpretation };
-  const ai: AiClient = { interpret: async (request) => (asked.push(request), script.interpretation) };
+  const drafts: RewriteDraftRequest[] = [];
+  /** What the AI drafts, one for each call; the last one stays. */
+  const script = { interpretation: ON as Interpretation, draft: [] as (RewriteDraft | "unreadable" | undefined)[] };
+  const ai: AiClient = {
+    interpret: async (request) => (asked.push(request), script.interpretation),
+    draftRewrite: async (request) => {
+      drafts.push(request);
+      const next = script.draft.length > 1 ? script.draft.shift() : script.draft[0];
+      if (next === "unreadable") throw new AiOutputError("no JSON", []);
+      return next;
+    },
+  };
   const store = options.store ?? new InMemoryRewriteStore();
   const handlers = createHandlers(config, {
     mailFor: () => mail, ai, changes, rules, rewrites: store, processing: new InMemoryProcessingStateStore(), now: () => now,
@@ -79,7 +91,7 @@ function setup(options: { key?: boolean; store?: RewriteStore } = {}) {
     await say("yes", await last());
   }
   const labels = async (id: string) => (await mail.getMessage(id)).labelIds;
-  return Object.assign(script, { mail, rules, changes, pushed, asked, store, handlers, say, last, arrive, turnOn, labels, notify });
+  return Object.assign(script, { mail, rules, changes, pushed, asked, drafts, store, handlers, say, last, arrive, turnOn, labels, notify });
 }
 
 describe.each([
@@ -196,11 +208,11 @@ describe("a rewrite rule by email", () => {
     expect(t.mail.inserted).toEqual([]);
   });
 
-  it("is refused for a sender that has no rewriter", async () => {
+  it("asks for one of the sender's emails when it has no rewriter for it", async () => {
     const t = setup();
     await t.handlers.onDailyJob();
     t.interpretation = { intent: "rewrite", rewriter: "none" };
-    expect((await t.say("Take the ads out of the Example digest")).text).toContain("no way to take parts out");
+    expect((await t.say("Take the ads out of the Example digest")).text).toContain("Reply to one of that sender's emails");
   });
 
   it("says so when it is on already, and how to answer when a reply says something else", async () => {
@@ -307,5 +319,142 @@ describe("a rewrite rule by email", () => {
     await t.turnOn();
     await t.arrive(recommended(homes(1, 2)));
     expect(t.mail.inserted).toHaveLength(1);
+  });
+});
+
+describe.each([
+  ["in memory", (): RewriteStore => new InMemoryRewriteStore()],
+  ["Firestore", (): RewriteStore => new FirestoreRewriteStore({ projectId: "p", getToken: async () => "test-token", fetch: new FakeFirestore().fetch, now: () => now, sleep: async () => {} })],
+])("a personal rewrite rule by email, with its state %s", (_name, store) => {
+  const NONE: Interpretation = { intent: "rewrite", rewriter: "none" };
+  const { markers, blocks, operation } = marked();
+  const DRAFT: RewriteDraft = { markers, blocks, operation };
+  const three = (...titles: string[]) => stories(titles.map((title) => ({ title, says: `All about ${title.replace(" (Sponsor)", "")}, in a few more words than a preview shows of it.` })));
+  const FIRST = three("Big news", "Buy this (Sponsor)", "Small news");
+
+  async function start(...draft: (RewriteDraft | "unreadable" | undefined)[]) {
+    const t = setup({ store: store() });
+    await t.handlers.onDailyJob();
+    t.interpretation = NONE;
+    t.draft = draft;
+    const arrive = async (parts: RewriteParts, signer = "news.example") => {
+      now += 1000;
+      const id = t.mail.addRawMessage(rawEmail({ parts, to: ACCOUNT, subject: "Daily", from: "News <daily@news.example>", signer, messageId: `<n-${now}@news.example>`, date: new Date(now).toUTCString().replace("GMT", "+0000") }), { internalDate: now });
+      await t.notify();
+      return id;
+    };
+    return Object.assign(t, { news: arrive });
+  }
+
+  it("is drafted from the email replied to, previewed with what it would have done, and runs only after a yes", async () => {
+    const t = await start(DRAFT);
+    const sample = await t.news(FIRST);
+    const preview = await t.say("Take the sponsored parts out of these. Confirm.", sample);
+    expect(t.drafts).toEqual([{ commands: ["Take the sponsored parts out of these. Confirm."], sample: expect.stringContaining("Big news") }]);
+    for (const words of [
+      '"Remove marked parts from news.example" changes new emails from news.example in user@example.com:',
+      "- It only handles emails signed by news.example.",
+      'whose title ends with "(Sponsor)"',
+      ", the one you replied to): replaced by a copy.",
+      '- "Buy this (Sponsor)", then: All about Buy this, in a few more words than...',
+      'Kept: "Big news", "Small news"',
+      "reply with what should be different",
+      "Nothing has changed yet.",
+    ]) expect(preview.text).toContain(words);
+    const more = three("More news", "Ad (Sponsor)", "Last news");
+    expect(await t.labels(await t.news(more))).toContain("INBOX");
+
+    expect((await t.say("yes", await t.last())).text).toContain('"Remove marked parts from news.example" is on for new mail.');
+    const original = await t.news(more);
+    expect(await t.labels(original)).toContain("TRASH");
+    const copy = await t.mail.getMessage(t.mail.inserted[0]!, { body: true });
+    expect(copy.text).toContain("More news");
+    expect(copy.text).not.toContain("Ad (Sponsor)");
+    expect(t.drafts).toHaveLength(1);
+
+    t.interpretation = { intent: "list" };
+    expect((await t.say("List my rules")).text).toContain("- Remove marked parts from news.example: changes new news.example emails (on)");
+    t.interpretation = { intent: "delete", target: "news.example" };
+    expect((await t.say("Turn off the news.example rule")).text).toContain('This turns off "Remove marked parts from news.example".');
+    expect((await t.say("yes", await t.last())).text).toContain("is off");
+    expect(await t.labels(await t.news(more))).toContain("INBOX");
+    expect((await t.say("undo", await t.last())).text).toContain("is on again");
+    expect(await t.labels(await t.news(more))).toContain("TRASH");
+  });
+
+  it("is drafted again when a reply to the preview asks for something else, and the old preview takes no yes", async () => {
+    const t = await start(DRAFT, { ...DRAFT, operation: { kind: "marked", marker: "(Advert)" } });
+    await t.say("Take the ads out", await t.news(three("Big news", "Buy this (Sponsor)", "Get that (Advert)", "Small news")));
+    const first = await t.last();
+    expect((await t.say("No, thanks!", first)).text).toContain("Nothing was changed.");
+    expect(t.drafts).toHaveLength(1);
+    const second = await t.say("Only the ones that say advert", first);
+    expect(t.drafts[1]).toMatchObject({ commands: ["Take the ads out", "Only the ones that say advert"], previous: { draft: DRAFT } });
+    expect(second.text).toContain('"(Advert)"');
+    const newer = await t.last();
+    expect((await t.say("yes", first)).text).toContain("no longer waiting");
+    expect(await t.rules.listRewrites(ACCOUNT)).toEqual([]);
+    await t.say("yes", newer);
+    expect(await t.rules.listRewrites(ACCOUNT)).toMatchObject([{ definition: { domain: "news.example", operation: { marker: "(Advert)" } } }]);
+  });
+
+  it("gives the AI one more try, with the reason, and then says why in Sifter's words", async () => {
+    const wrong: RewriteDraft = { ...DRAFT, operation: { kind: "marked", marker: "(Nowhere)" } };
+    const t = await start(wrong, DRAFT);
+    const sample = await t.news(FIRST);
+    expect((await t.say("Take the ads out", sample)).text).toContain('"(Sponsor)"');
+    expect(t.drafts[1]!.previous).toEqual({ draft: wrong, problem: "no part's title ends with the mark." });
+    t.draft = ["unreadable", wrong];
+    const refused = await t.say("Take the ads out, please", sample);
+    expect(refused.text).toContain("couldn't make a rule from that email that is safe to run: no part's title ends with the mark.");
+    expect(t.drafts).toHaveLength(4);
+    t.draft = [undefined];
+    expect((await t.say("Translate these", sample)).text).toContain("It found no way to do what you asked");
+    expect(await t.rules.listRewrites(ACCOUNT)).toEqual([]);
+  });
+
+  it("asks the AI nothing when the email can't be a sample or a rule for its sender is on", async () => {
+    const t = await start(DRAFT);
+    expect((await t.say("Take the ads out", await t.news(FIRST, "other.example"))).text).toContain("no valid signature of its sender's domain");
+    expect(t.drafts).toEqual([]);
+    const sample = await t.news(FIRST);
+    await t.say("Take the ads out", sample);
+    await t.say("yes", await t.last());
+    expect((await t.say("Take the ads out", sample)).text).toContain("is on already");
+    expect(t.drafts).toHaveLength(1);
+  });
+
+  it("previews a stopped try's rule again as it was, without the AI", async () => {
+    const t = await start(DRAFT);
+    const sample = await t.news(FIRST);
+    const send = t.mail.send.bind(t.mail);
+    let failed = false;
+    t.mail.send = async (message) => {
+      if (failed) return send(message);
+      failed = true;
+      throw new GmailApiError(503, "messages.send", "down");
+    };
+    await t.say("Take the ads out", sample).catch(() => undefined);
+    await t.notify();
+    expect(t.mail.sent.at(-1)!.text).toContain("Nothing has changed yet.");
+    expect(t.drafts).toHaveLength(1);
+  });
+
+  it("asks again after its code changed, with a fresh dry run", async () => {
+    const t = await start(DRAFT);
+    await t.say("Take the ads out", await t.news(FIRST));
+    await t.say("yes", await t.last());
+    const [rule] = await t.rules.listRewrites(ACCOUNT);
+    // As if the owner had approved it under other code.
+    const { approvalOf } = await import("../../app/src/rewriteRunners.js");
+    await t.store.updateRule(ACCOUNT, rule!.rewriter, (s) => ({ ...s, code: "old", approval: approvalOf(rule!, "old") }));
+    expect(await t.labels(await t.news(FIRST))).toContain("INBOX");
+    await t.handlers.onDailyJob();
+    const asked = t.mail.sent.at(-1)!.text;
+    expect(asked).toContain("the rule is off until you approve it again");
+    expect(asked).toContain('"Buy this (Sponsor)"');
+    expect(asked).not.toContain("reply with what should be different");
+    expect((await t.say("yes", await t.last())).text).toContain("is on for new mail");
+    expect(await t.labels(await t.news(FIRST))).toContain("TRASH");
   });
 });

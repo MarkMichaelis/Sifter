@@ -1,8 +1,13 @@
 import { createHmac } from "node:crypto";
+import type { RewriteDefinition } from "@sifter/core";
 
 /** What Sifter keeps about one rewrite rule outside the Sheet (spec: Rewrite rules). There is one rule per rewriter, so its name is the key. */
 export interface RewriteRuleState {
   rewriter: string;
+  /** For a personal rule, whose mail it is about, so its definition is read from the Sheet only for that mail. `from` is the sample's From domain. */
+  sender?: { domain: string; listId?: string; from?: string };
+  /** For a personal rule, the version of the code that was approved. */
+  code?: string;
   /** The hash of what the owner approved (the rule's row and the rewriter's version); without one the rule is off. */
   approval?: string;
   /** When the owner approved it: the rule acts only on mail received since, and reads earlier mail only into the seen list. */
@@ -32,7 +37,15 @@ export interface RewriteChange {
   rewriter: string;
   /** The approval hash the preview stands for. */
   approval: string;
-  status: "pending" | "applied" | "undone";
+  /** "replaced": the owner asked for something else in reply to the preview, so a new one took its place. */
+  status: "pending" | "applied" | "undone" | "replaced";
+  /** The rule's name, as the owner sees it. */
+  title?: string;
+  /** For a personal rule: what it does, the email it was drafted from, that email's From domain, and the owner's words so far. */
+  definition?: RewriteDefinition;
+  sampleId?: string;
+  from?: string;
+  asked?: string[];
   version: number;
   createdAt: number;
   /** When an unanswered preview ends; undefined for a request to approve a new version, which waits. */

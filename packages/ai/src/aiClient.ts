@@ -1,5 +1,7 @@
 import type { DeploymentContext } from "./context.js";
+import type { RewriteDraft } from "@sifter/core";
 import type { Interpretation, ProposedRule } from "./interpretation.js";
+import type { RewriteDraftRequest } from "./rewriteDraft.js";
 
 /** A summary of the message the command replied to. Untrusted: someone else wrote it. */
 export interface RepliedToSummary {
@@ -35,6 +37,12 @@ export interface AiClient {
    * errors are the provider's and may be retried.
    */
   interpret(request: InterpretRequest, options?: { signal?: AbortSignal }): Promise<Interpretation>;
+  /**
+   * Drafts a personal rewrite definition from a sample email, or gives
+   * undefined when none can do what the person wants. Throws as `interpret`
+   * does. A client without it can't make personal rewrite rules.
+   */
+  draftRewrite?(request: RewriteDraftRequest, options?: { signal?: AbortSignal }): Promise<RewriteDraft | undefined>;
 }
 
 export interface AiClientOptions {
