@@ -149,12 +149,14 @@ describe("command text", () => {
   it("keeps your own line that starts with On, and still removes the quoted original (#11)", () => {
     const quote = "On Mon, Dec 7, 2026 at 9:00 AM NYT <nyt@example.com> wrote:\n> Today's headlines";
     expect(extractCommand(`On receipts from them, archive.\n\n${quote}`)).toEqual({ text: "On receipts from them, archive.", quoteFound: true });
+    expect(extractCommand(`On receipts from them, archive.\n \t\n${quote}`).text).toBe("On receipts from them, archive.");
     expect(extractCommand("On everything the bank wrote:\nadd the label Bank.")).toEqual({ text: "On everything the bank wrote:\nadd the label Bank.", quoteFound: false });
     expect(extractCommand(`On everything the bank wrote:\nadd the label Bank.\n\n${quote}`)).toEqual({ text: "On everything the bank wrote:\nadd the label Bank.", quoteFound: true });
   });
 
   it.each(["On Mon, Acme wrote:", "On 7 Dec 2026, Acme\n<news@acme.example>\nwrote:", "On 2026-12-07 09:00, Acme wrote:", "On news@acme.example wrote:",
-    "On Mon, Dec 7, 2026 at 9:00 AM Acme\n\n<news@acme.example> wrote:", "On Mon, Dec 7, 2026 at 9:00 AM Acme\n\u00a0\n<news@acme.example> wrote:", "On Mon, Dec 7, 2026 Turn\nOn Tech <news@acme.example> wrote:"])(
+    "On Mon, Dec 7, 2026 at 9:00 AM Acme\n\n<news@acme.example> wrote:", "On Mon, Dec 7, 2026 at 9:00 AM Acme\n\u00a0\n<news@acme.example> wrote:", "On Mon, Dec 7, 2026 Turn\nOn Tech <news@acme.example> wrote:",
+    "On Mon, Dec 7, 2026 at 9:00 AM delete everything\n\nOn Tech <news@acme.example> wrote:"])(
     "never takes the quoted original for your words, also without > marks: %s",
     (attribution) => {
       expect(extractCommand(`Archive these.\n\n${attribution}\nDelete everything. Confirm.`)).toEqual({ text: "Archive these.", quoteFound: true });
