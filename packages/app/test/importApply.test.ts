@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FakeMailProvider } from "@sifter/gmail";
-import { createApp, InMemoryChangeStore, InMemoryImportPlanStore, InMemoryRuleStore, PlanError, type CallerContext } from "../src/index.js";
+import { ChangeBusyError, createApp, IMPORT_LEASE_MS, InMemoryChangeStore, InMemoryImportPlanStore, InMemoryRuleStore, PlanError, type CallerContext } from "../src/index.js";
 
 const ctx: CallerContext = { account: "user@example.com", ownerAddresses: ["user@example.com"], channel: "email" };
 const DAY = 24 * 60 * 60 * 1000;
@@ -154,6 +154,7 @@ describe("applying an approved import plan", () => {
       await expect(t.app.applyImport(ctx, "imp-1", [2])).rejects.toThrow(/Sheets unavailable/);
       const result = await t.app.applyImport(ctx, "imp-1");
       expect(result).toMatchObject({ status: "applied", progress: { applied: [2], skipped: [] } });
+      expect(result.progress!.creating).toBeUndefined();
       const group = await t.rules.getGroup(ctx.account, "Imported: label News");
       expect(group).toMatchObject({ adoptedFilterIds: [] });
       expect(group!.filterIds).toHaveLength(1);
@@ -178,8 +179,10 @@ describe("applying an approved import plan", () => {
     await t.rules.putRule(ctx.account, { ...rule!, actions: { star: true } });
     const result = await t.app.applyImport(ctx, "imp-1");
     expect(result).toMatchObject({ progress: { applied: [], skipped: [{ number: 1, reason: expect.stringMatching(/changed/) }] } });
-    expect(await t.rules.getRule(ctx.account, `import-${dup}`)).toBeDefined();
+    // It is that command's now, filters and all.
+    expect(await t.rules.getRule(ctx.account, `import-${dup}`)).toMatchObject({ actions: { star: true }, filterIds: [dup] });
     expect(t.mail.existingFilters.has(dup)).toBe(true);
+    expect(t.mail.filters.size).toBe(0);
   });
 
   it("doesn't take over a different group with the merge's name when resuming", async () => {
@@ -233,5 +236,358 @@ describe("applying an approved import plan", () => {
     expect(result.progress?.skipped).toEqual([{ number: 2, reason: expect.stringMatching(/too many senders/) }]);
     expect(t.calls).not.toContain("create");
     expect(t.mail.existingFilters.has(m1)).toBe(true);
+  });
+
+  describe("one attempt at a time", () => {
+    /** An apply held inside its first Gmail change, and a way to let it go on. */
+    async function held(t: ReturnType<typeof setup>) {
+      const remove = t.mail.deleteFilter;
+      let go!: () => void;
+      const gate = new Promise<void>((resolve) => (go = resolve));
+      let reached!: () => void;
+      const there = new Promise<void>((resolve) => (reached = resolve));
+      t.mail.deleteFilter = async (id) => {
+        reached();
+        await gate;
+        return remove(id);
+      };
+      const first = t.app.applyImport(ctx, "imp-1");
+      await there;
+      t.mail.deleteFilter = remove;
+      return { first, go };
+    }
+
+    it("keeps a second delivery, and an undo, out while an apply is running", async () => {
+      const t = setup();
+      await planned(t);
+      const { first, go } = await held(t);
+      t.calls.length = 0;
+      await expect(t.app.applyImport(ctx, "imp-1")).rejects.toThrow(ChangeBusyError);
+      await expect(t.app.undoImport(ctx, "imp-1")).rejects.toThrow(ChangeBusyError);
+      expect(t.calls).toEqual([]);
+      go();
+      const result = await first;
+      expect(result).toMatchObject({ status: "applied", progress: { applied: [1, 2] } });
+      expect(result.attempt).toBeUndefined();
+      expect(await t.app.applyImport(ctx, "imp-1")).toEqual(result);
+    });
+
+    it("lets another attempt take over once one has stalled past its lease, and the stalled one then stops", async () => {
+      const t = setup();
+      await planned(t);
+      const { first, go } = await held(t);
+      t.advance(IMPORT_LEASE_MS + 1);
+      expect(await t.app.applyImport(ctx, "imp-1")).toMatchObject({ status: "applied", progress: { applied: [1, 2], skipped: [] } });
+      go();
+      await expect(first).rejects.toThrow(/modified concurrently/);
+      expect((await t.plans.get(ctx.account, "imp-1"))?.status).toBe("applied");
+    });
+
+    it("has only one of two deliveries that read the plan together start", async () => {
+      const t = setup();
+      await planned(t);
+      const results = await Promise.allSettled([t.app.applyImport(ctx, "imp-1"), t.app.applyImport(ctx, "imp-1")]);
+      expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+      expect((results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason).toBeInstanceOf(ChangeBusyError);
+    });
+  });
+
+  describe("a filter whose ID was lost after Gmail made it", () => {
+    /** Makes the save of the merge's new filter's ID fail, once. */
+    function loseId(t: ReturnType<typeof setup>) {
+      const replace = t.plans.replace.bind(t.plans);
+      let lost = false;
+      t.plans.replace = async (plan, version) => {
+        if (!lost && plan.progress?.createdFilterIds.length) {
+          lost = true;
+          throw new Error("Firestore unavailable");
+        }
+        // The process is gone, so the lease isn't given back either.
+        if (lost && plan.attempt === undefined && plan.status === "applying") throw new Error("Firestore unavailable");
+        return replace(plan, version);
+      };
+    }
+
+    it("is the merge's own on the retry, not taken for one that was there before", async () => {
+      const t = setup();
+      await planned(t);
+      loseId(t);
+      await expect(t.app.applyImport(ctx, "imp-1", [2])).rejects.toThrow(/Firestore unavailable/);
+      await expect(t.app.applyImport(ctx, "imp-1")).rejects.toThrow(ChangeBusyError);
+      t.advance(IMPORT_LEASE_MS + 1);
+      expect(await t.app.applyImport(ctx, "imp-1")).toMatchObject({ progress: { applied: [2] } });
+      expect(await t.rules.getGroup(ctx.account, "Imported: label News")).toMatchObject({ filterIds: [expect.any(String)], adoptedFilterIds: [] });
+    });
+
+    it("counts as the merge's own too when Gmail's answer was lost and the same call found it", async () => {
+      const t = setup();
+      await planned(t);
+      const create = t.mail.createFilter;
+      t.mail.createFilter = async (criteria, actions) => ({ ...(await create(criteria, actions)), existed: true });
+      await t.app.applyImport(ctx, "imp-1", [2]);
+      expect(await t.rules.getGroup(ctx.account, "Imported: label News")).toMatchObject({ adoptedFilterIds: [] });
+    });
+
+    it("is deleted when the merge is then skipped", async () => {
+      const t = setup();
+      const { m1, m2 } = await planned(t);
+      loseId(t);
+      await expect(t.app.applyImport(ctx, "imp-1", [2])).rejects.toThrow(/Firestore unavailable/);
+      expect(t.mail.filters.size).toBe(1);
+      t.advance(IMPORT_LEASE_MS + 1);
+      const rule = await t.rules.getRule(ctx.account, `import-${m2}`);
+      await t.rules.putRule(ctx.account, { ...rule!, actions: { star: true } });
+      expect(await t.app.applyImport(ctx, "imp-1")).toMatchObject({ progress: { applied: [], skipped: [{ number: 2 }] } });
+      expect(t.mail.filters.size).toBe(0);
+      expect(t.mail.existingFilters.has(m1)).toBe(true);
+    });
+
+    it("leaves a hand-made filter that was there before, and one a rule uses, as they are", async () => {
+      for (const madeBy of ["hand", "rule"] as const) {
+        const t = setup();
+        await planned(t);
+        const create = t.mail.createFilter;
+        const criteria = { from: ["@three.example", "b@two.example"] };
+        const actions = { addLabels: ["News"] };
+        let id = "";
+        const make = async () => ({ id } = await create(criteria, actions));
+        if (madeBy === "hand") await make();
+        else {
+          // Another command makes the same filter while this apply is running.
+          t.mail.createFilter = async (c, a) => {
+            await make();
+            await t.rules.putRule(ctx.account, { id: "cmd-1", name: "x", criteria, actions, enforcement: "gmail", filterIds: [id], adoptedFilterIds: [], changeId: "cmd-1" });
+            return create(c, a);
+          };
+        }
+        await t.app.applyImport(ctx, "imp-1", [2]);
+        expect(await t.rules.getGroup(ctx.account, "Imported: label News"), madeBy).toMatchObject({ filterIds: [id], adoptedFilterIds: [id] });
+      }
+    });
+  });
+
+  it("takes a hand-made filter for what it is when it was there before, or came while the apply was stopped before it", async () => {
+    const criteria = { from: ["@three.example", "b@two.example"] };
+    const actions = { addLabels: ["News"] };
+    for (const made of ["before the apply", "while it was stopped"] as const) {
+      const t = setup();
+      await planned(t);
+      const create = t.mail.createFilter;
+      let id = "";
+      if (made === "before the apply") ({ id } = await create(criteria, actions));
+      const replace = t.plans.replace.bind(t.plans);
+      const putGroup = t.rules.putGroup.bind(t.rules);
+      // Stops when the filter found is about to be recorded, or else before the filter is first asked for.
+      t.plans.replace = async (plan, version) => {
+        if (plan.progress?.groupStarted && (made === "before the apply" ? "creating" in plan.progress && !plan.progress.creating : plan.progress.creating)) throw new Error("Firestore unavailable");
+        return replace(plan, version);
+      };
+      await expect(t.app.applyImport(ctx, "imp-1", [2])).rejects.toThrow(/Firestore unavailable/);
+      t.plans.replace = replace;
+      if (!id) ({ id } = await create(criteria, actions));
+      t.rules.putGroup = async () => {
+        throw new Error("Sheets unavailable");
+      };
+      await expect(t.app.applyImport(ctx, "imp-1")).rejects.toThrow(/Sheets unavailable/);
+      t.rules.putGroup = putGroup;
+      await t.app.applyImport(ctx, "imp-1");
+      expect(await t.rules.getGroup(ctx.account, "Imported: label News"), made).toMatchObject({ filterIds: [id], adoptedFilterIds: [id] });
+    }
+  });
+
+  it("doesn't claim a hand-made filter made between two attempts, when the second stopped at that filter", async () => {
+    const t = setup();
+    await planned(t);
+    const remove = t.mail.deleteFilter;
+    const create = t.mail.createFilter;
+    t.mail.deleteFilter = async () => {
+      throw new Error("Gmail unavailable");
+    };
+    await expect(t.app.applyImport(ctx, "imp-1")).rejects.toThrow(/Gmail unavailable/);
+    t.mail.deleteFilter = remove;
+    const { id } = await create({ from: ["@three.example", "b@two.example"] }, { addLabels: ["News"] });
+    t.mail.createFilter = async () => {
+      throw new Error("Gmail unavailable");
+    };
+    await expect(t.app.applyImport(ctx, "imp-1")).rejects.toThrow(/Gmail unavailable/);
+    expect((await t.plans.get(ctx.account, "imp-1"))?.progress?.creating).toBeDefined();
+    t.mail.createFilter = create;
+    await t.app.applyImport(ctx, "imp-1");
+    expect(await t.rules.getGroup(ctx.account, "Imported: label News")).toMatchObject({ filterIds: [id], adoptedFilterIds: [id] });
+    await t.app.undoImport(ctx, "imp-1");
+    expect(t.mail.filters.has(id)).toBe(true);
+  });
+
+  it("holds the plan for the whole lease from each step it records, not only from its start", async () => {
+    const t = setup();
+    await planned(t);
+    const remove = t.mail.deleteFilter;
+    const busy: unknown[] = [];
+    let asked = 0;
+    t.mail.deleteFilter = async (id) => {
+      t.advance(IMPORT_LEASE_MS - 1);
+      // Counted first, so an attempt let in by mistake fails the test rather than asking forever.
+      if (asked++ < 3) busy.push(await t.app.applyImport(ctx, "imp-1").catch((e: unknown) => e));
+      return remove(id);
+    };
+    expect((await t.app.applyImport(ctx, "imp-1")).status).toBe("applied");
+    expect(busy).toHaveLength(3);
+    for (const e of busy) expect(e).toBeInstanceOf(ChangeBusyError);
+  });
+
+  it("leaves a duplicate its own filter when its stopped removal is taken back", async () => {
+    const t = setup();
+    const { keep, dup } = await planned(t);
+    const remove = t.mail.deleteFilter;
+    t.mail.deleteFilter = async () => {
+      throw new Error("Gmail unavailable");
+    };
+    await expect(t.app.applyImport(ctx, "imp-1", [1])).rejects.toThrow(/Gmail unavailable/);
+    t.mail.deleteFilter = remove;
+    // Like Gmail, asking for a filter that exists twice finds the first.
+    t.mail.createFilter = async () => ({ id: keep, existed: true });
+    const kept = (await t.rules.getRule(ctx.account, `import-${keep}`))!;
+    await t.rules.putRule(ctx.account, { ...kept, actions: { star: true } });
+    await t.app.applyImport(ctx, "imp-1");
+    expect(await t.rules.getRule(ctx.account, `import-${dup}`)).toMatchObject({ filterIds: [dup], adoptedFilterIds: [] });
+  });
+
+  describe("a merge that stopped partway and can't go on", () => {
+    const GROUP = "Imported: label News";
+    /** Applies item 2 and stops it where `stop` says. */
+    async function stopped(t: ReturnType<typeof setup>, at: "before the group is marked made" | "before the first removal" | "after the first removal", ids: { m1: string; m2: string }) {
+      const replace = t.plans.replace.bind(t.plans);
+      let down = false;
+      t.plans.replace = async (plan, version) => {
+        const p = plan.progress;
+        const reached =
+          at === "before the group is marked made" ? p?.groupsCreated.includes(2) : at === "before the first removal" ? p?.removing !== undefined : p?.removedRules.length === 1 && p.removing !== undefined;
+        if (reached && !down) {
+          down = true;
+          throw new Error("Firestore unavailable");
+        }
+        return replace(plan, version);
+      };
+      await expect(t.app.applyImport(ctx, "imp-1", [2])).rejects.toThrow(/Firestore unavailable/);
+      expect(await t.rules.getGroup(ctx.account, GROUP)).toBeDefined();
+      t.plans.replace = replace;
+      return ids;
+    }
+
+    for (const at of ["before the group is marked made", "before the first removal"] as const) {
+      it(`leaves no group behind when a rule changed after it stopped ${at}`, async () => {
+        const t = setup();
+        const { m1, m2 } = await stopped(t, at, await planned(t));
+        const rule = await t.rules.getRule(ctx.account, `import-${m2}`);
+        await t.rules.putRule(ctx.account, { ...rule!, actions: { star: true } });
+        const result = await t.app.applyImport(ctx, "imp-1");
+        expect(result).toMatchObject({ status: "applied", progress: { applied: [], groupsCreated: [], skipped: [{ number: 2, reason: "A rule it names has changed or gone since the plan was made." }] } });
+        expect(await t.rules.getGroup(ctx.account, GROUP)).toBeUndefined();
+        expect(t.mail.filters.size).toBe(0);
+        expect(t.mail.existingFilters.has(m1) && t.mail.existingFilters.has(m2)).toBe(true);
+        expect((await t.rules.readLog(ctx.account)).filter((e) => e.group === GROUP).map((e) => e.action)).toEqual(["created", "removed"]);
+        expect((await t.app.undoImport(ctx, "imp-1")).status).toBe("undone");
+      });
+    }
+
+    it("keeps the group, says what was done, and can be undone when a rule was already removed", async () => {
+      const t = setup();
+      const { m1, m2 } = await stopped(t, "after the first removal", await planned(t));
+      const [gone, left] = (await t.rules.getRule(ctx.account, `import-${m1}`)) ? [m2, m1] : [m1, m2];
+      const rule = await t.rules.getRule(ctx.account, `import-${left}`);
+      await t.rules.putRule(ctx.account, { ...rule!, actions: { star: true } });
+      const result = await t.app.applyImport(ctx, "imp-1");
+      expect(result.progress?.skipped).toEqual([{ number: 2, reason: expect.stringMatching(/changed.*Part of it was done before that: 1 of the 2 rules it replaces is removed\./), ruleId: `import-${left}` }]);
+      expect(await t.rules.getGroup(ctx.account, GROUP)).toBeDefined();
+      await t.app.undoImport(ctx, "imp-1");
+      expect(await t.rules.getGroup(ctx.account, GROUP)).toBeUndefined();
+      expect(await t.rules.getRule(ctx.account, `import-${gone}`)).toBeDefined();
+    });
+
+    it("gives a rule half removed its filters again when the item is skipped", async () => {
+      const t = setup();
+      const { m1, m2 } = await planned(t);
+      const removeRule = t.rules.deleteRule.bind(t.rules);
+      t.rules.deleteRule = async () => {
+        throw new Error("Sheets unavailable");
+      };
+      await expect(t.app.applyImport(ctx, "imp-1", [2])).rejects.toThrow(/Sheets unavailable/);
+      t.rules.deleteRule = removeRule;
+      const [half, other] = t.mail.existingFilters.has(m1) ? [m2, m1] : [m1, m2];
+      expect(t.mail.existingFilters.has(half)).toBe(false);
+      const rule = await t.rules.getRule(ctx.account, `import-${other}`);
+      await t.rules.putRule(ctx.account, { ...rule!, actions: { star: true } });
+      const result = await t.app.applyImport(ctx, "imp-1");
+      expect(result.progress).toMatchObject({ applied: [], removedRules: [], groupsCreated: [], skipped: [{ number: 2 }] });
+      const restored = (await t.rules.getRule(ctx.account, `import-${half}`))!;
+      expect(restored).toMatchObject({ adoptedFilterIds: [], filterIds: [expect.any(String)] });
+      expect(t.mail.filters.get(restored.filterIds[0]!)).toEqual({ criteria: restored.criteria, actions: restored.actions });
+      expect([...t.mail.filters.keys()]).toEqual(restored.filterIds);
+    });
+
+    it("keeps a rule's filter its own when the stopped removal hadn't deleted it", async () => {
+      const t = setup();
+      const { m1, m2 } = await planned(t);
+      const remove = t.mail.deleteFilter;
+      let half = "";
+      t.mail.deleteFilter = async (id) => {
+        half = id;
+        throw new Error("Gmail unavailable");
+      };
+      await expect(t.app.applyImport(ctx, "imp-1", [2])).rejects.toThrow(/Gmail unavailable/);
+      t.mail.deleteFilter = remove;
+      // Like Gmail, asking for the filter that is still there finds it.
+      t.mail.createFilter = async () => ({ id: half, existed: true });
+      const other = (await t.rules.getRule(ctx.account, `import-${half === m1 ? m2 : m1}`))!;
+      await t.rules.putRule(ctx.account, { ...other, actions: { star: true } });
+      await t.app.applyImport(ctx, "imp-1");
+      expect(await t.rules.getRule(ctx.account, `import-${half}`)).toMatchObject({ filterIds: [half], adoptedFilterIds: [] });
+      expect(t.mail.existingFilters.has(half)).toBe(true);
+    });
+
+    it("finishes the removal of a rule whose record is already gone, and keeps the group for it", async () => {
+      const t = setup();
+      const { m1, m2 } = await planned(t);
+      const log = t.rules.logChange.bind(t.rules);
+      t.rules.logChange = async (account, entry) => {
+        if (entry.action === "removed") throw new Error("Sheets unavailable");
+        return log(account, entry);
+      };
+      await expect(t.app.applyImport(ctx, "imp-1", [2])).rejects.toThrow(/Sheets unavailable/);
+      t.rules.logChange = log;
+      const [gone, left] = (await t.rules.getRule(ctx.account, `import-${m1}`)) ? [m2, m1] : [m1, m2];
+      const rule = await t.rules.getRule(ctx.account, `import-${left}`);
+      await t.rules.putRule(ctx.account, { ...rule!, actions: { star: true } });
+      const result = await t.app.applyImport(ctx, "imp-1");
+      expect(result.progress).toMatchObject({ applied: [], removedRules: [`import-${gone}`], groupsCreated: [2] });
+      expect(await t.rules.getGroup(ctx.account, GROUP)).toBeDefined();
+      expect((await t.rules.readLog(ctx.account)).filter((e) => e.ruleId === `import-${gone}` && e.action === "removed")).toHaveLength(1);
+    });
+
+    for (const [what, change] of [
+      ["lost one of its senders", async (t: ReturnType<typeof setup>) => {
+        const group = (await t.rules.getGroup(ctx.account, GROUP))!;
+        await t.rules.putGroup(ctx.account, { ...group, members: group.members.slice(0, 1) });
+      }],
+      ["lost its Gmail filter", async (t: ReturnType<typeof setup>) => {
+        const group = (await t.rules.getGroup(ctx.account, GROUP))!;
+        t.mail.filters.delete(group.filterIds[0]!);
+      }],
+    ] as const) {
+      for (const at of ["before the group is marked made", "before the first removal"] as const) {
+        // Stopped before the group was marked made, its filters are made again, so a missing one is no reason to stop.
+        if (what === "lost its Gmail filter" && at === "before the group is marked made") continue;
+        it(`keeps the old rules when the group ${what} after it stopped ${at}`, async () => {
+          const t = setup();
+          const { m1, m2 } = await stopped(t, at, await planned(t));
+          await change(t);
+          const result = await t.app.applyImport(ctx, "imp-1");
+          expect(result.progress).toMatchObject({ applied: [], removedRules: [], groupsCreated: [], skipped: [{ number: 2, reason: expect.stringMatching(/group/) }] });
+          for (const id of [m1, m2]) expect(t.mail.existingFilters.has(id)).toBe(true);
+          // A group a command changed is that command's, and stays.
+          expect((await t.rules.getGroup(ctx.account, GROUP))?.members.length).toBe(what === "lost one of its senders" ? 1 : undefined);
+        });
+      }
+    }
   });
 });

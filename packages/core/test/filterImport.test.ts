@@ -70,6 +70,8 @@ describe("importing an existing filter as a rule", () => {
     const inbox = { removeLabels: [{ id: "INBOX" }] };
     expect(importFilter(filter({ criteria: { from: "a@b.example", size: 5000 }, ...inbox }))).toMatchObject({ reason: expect.stringMatching(/size/) });
     expect(importFilter(filter({ criteria: { from: "a@b.example", size: 5000, sizeComparison: "unspecified" }, ...inbox }))).toMatchObject({ reason: expect.stringMatching(/size/) });
+    // Dropping a size of 0 would make the rule match more mail than the filter did.
+    for (const sizeComparison of ["smaller", "larger"]) expect(importFilter(filter({ criteria: { from: "a@b.example", size: 0, sizeComparison }, ...inbox }))).toMatchObject({ reason: expect.stringMatching(/criteria can't be held/) });
     const unknown = { from: "a@b.example", someNewField: "x" } as unknown as ExistingFilter["criteria"];
     expect(importFilter(filter({ criteria: unknown, ...inbox }))).toMatchObject({ reason: expect.stringMatching(/someNewField/) });
   });

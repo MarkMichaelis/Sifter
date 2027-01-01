@@ -370,7 +370,7 @@ export async function rebuildGroup(
 }
 
 /** Every filter a stored rule or group names, as its own or adopted. */
-async function filterIdsInUse(deps: ApplyDependencies, ctx: CallerContext): Promise<Set<string>> {
+export async function filterIdsInUse(deps: Pick<ApplyDependencies, "rules">, ctx: CallerContext): Promise<Set<string>> {
   const [rules, groups] = await Promise.all([deps.rules.listRules(ctx.account), deps.rules.listGroups(ctx.account)]);
   return new Set([...rules, ...groups].flatMap((r) => [...r.filterIds, ...r.adoptedFilterIds]));
 }
