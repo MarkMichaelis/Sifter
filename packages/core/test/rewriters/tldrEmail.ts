@@ -9,11 +9,11 @@ export interface Story {
   text?: string[];
 }
 
-const LINK = "https://tracking.tldrnewsletter.com/CL0/invented";
+const LINK = "https://link.example/invented";
 const plain = (title: string) => title.replace(/<[^>]+>/g, "").replaceAll("&amp;", "&");
 
 /** What a story's table cell holds. */
-const cell = (s: Story) => `<td class="container"><div class="text-block"><span><a href="${LINK}"><span><strong>${s.title}</strong></span></a><br><br><span>${s.html ?? `About ${s.title}.`}</span></span></div></td>`;
+export const cell = (s: Story) => `<td class="container"><div class="text-block"><span><a href="${LINK}"><span><strong>${s.title}</strong></span></a><br><br><span>${s.html ?? `About ${s.title}.`}</span></span></div></td>`;
 export const story = (s: Story) => `<table align="center" width="100%"><tbody><tr>${cell(s)}</tr></tbody></table>\r\n`;
 
 /** Breaks a line as the sender's text part does. */

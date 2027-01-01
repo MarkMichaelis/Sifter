@@ -138,7 +138,7 @@ describe.each([
     const ad = { title: "Ship faster with Sample Corp (Sponsor)" };
     const arrive = async (parts: ReturnType<typeof issue>) => {
       now += 1000;
-      const raw = rawEmail({ parts, to: ACCOUNT, from: "TLDR <dan@tldrnewsletter.com>", signer: "tldrnewsletter.com", date: new Date(now).toUTCString().replace("GMT", "+0000") });
+      const raw = rawEmail({ parts, to: ACCOUNT, from: "TLDR <news@tldrnewsletter.com>", signer: "tldrnewsletter.com", date: new Date(now).toUTCString().replace("GMT", "+0000") });
       const id = t.mail.addRawMessage(raw, { internalDate: now });
       await t.notify();
       return id;
