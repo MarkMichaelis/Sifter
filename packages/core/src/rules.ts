@@ -19,12 +19,22 @@ export const LinkedContent = z.enum(["drive", "document", "spreadsheet", "presen
  * Nothing that could end the quotes or group (no quote, bracket or backslash of any kind, look-alikes included),
  * and nothing invisible.
  */
+const FILE_NAME = /^[\p{L}\p{N}\p{M}._'&+!#@$%=~](?:[\p{L}\p{N}\p{M}._'&+!#@$%=~-]| (?! ))*$/u;
+/** Letters and marks that draw nothing (fillers, variation selectors), and letters that look like a double quote. */
+const UNSAFE_LETTER = /[\p{Default_Ignorable_Code_Point}\u02ba\u02ee\u05f2]/u;
+const spaces = (text: string) => text.split(" ").length;
+/** Also holds the name to the rule as Gmail may fold it: U+2474, a digit, becomes "(1)", and some letters gain a space. */
+function isPlainFileName(name: string): boolean {
+  const folded = name.normalize("NFKC");
+  return !UNSAFE_LETTER.test(name) && FILE_NAME.test(name) && FILE_NAME.test(folded) && spaces(folded) === spaces(name);
+}
+
 const FileName = z
   .string()
   .trim()
   .min(1)
   .max(200)
-  .regex(/^[\p{L}\p{N}\p{M}._'&+!#@$%=~](?:[\p{L}\p{N}\p{M}._'&+!#@$%=~-]| (?! ))*$/u, "Must be a file name of letters, digits, spaces and . _ ' & + ! # @ $ % = ~ - only, not starting with a dash.");
+  .refine(isPlainFileName, "Must be a file name of letters, digits, spaces and . _ ' & + ! # @ $ % = ~ - only, not starting with a dash.");
 
 /** An address, domain (`@example.com`) or list ID: one token, no spaces, quotes, grouping or leading minus. */
 const Token = z
