@@ -30,7 +30,7 @@ describe("buildPrompt", () => {
 
   it("names each rewriter, with what it does, and none for any other sender", () => {
     const { system } = buildPrompt({ command: "Show each home once." }, context);
-    expect(system).toContain('"zillow-listings" for Zillow (show each zillow home once); "none" for any other sender');
+    expect(system).toContain('"zillow-listings" for Zillow (show each zillow home once), "tldr-sponsors" for TLDR (remove tldr\'s sponsored stories); "none" for any other sender');
   });
 
   it("says the body isn't shown, so what an email is about goes in the words for the whole email (#204)", () => {

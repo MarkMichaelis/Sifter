@@ -452,9 +452,9 @@ Steps:
 **The TLDR rewriter (`tldr-sponsors`).**
 
 - *Templates:* the daily issues of TLDR's newsletters.
-- *Blocks:* stories. TLDR marks each sponsored story with "(Sponsor)" at the end of its title. The issue's "Together with" sponsor banner under the masthead is a sponsored block too.
-- *Removed:* every sponsored story as a whole (its title and its description), and the "Together with" sponsor banner (the owner confirmed both, 2026-12-21). Section headings, other stories, and TLDR's own footer (referrals, advertising, jobs, unsubscribe) stay.
-- *Its own check:* each removed story has the marker in its title, in both parts, and the issue keeps at least one story.
+- *Blocks:* stories, each a table of its own that starts with its linked title. TLDR marks each sponsored story with "(Sponsor)" at the end of its title. The issue's "Together with" sponsor banner under the masthead is a sponsored block too, and so is the card between two sections that TLDR labels "Sponsor".
+- *Removed:* every sponsored story as a whole (its title and its description), the "Together with" sponsor banner (the owner confirmed both, 2026-12-21), and a card labelled "Sponsor" (found in real issues while building; the preview names it, so the owner approves it with the rest). Section headings, other stories, and TLDR's own footer (referrals, advertising, jobs, unsubscribe) stay. So does an advertisement that TLDR doesn't mark, such as one for its own jobs. The text part's list of links at the end keeps the numbers and addresses of the removed stories, since its numbers run through the whole issue.
+- *Its own check:* every block, sponsored or not, must say the same in both parts, in the same order: the same letters and digits, apart from capitals and the numbers the text part gives its links. So each removed story has the marker in its title in both parts. A "(Sponsor)" mark anywhere outside a story fails the check, since the layout changed. The issue keeps at least one story.
 - *Nothing left:* never; an issue that would be left with no story is left alone, since that means the layout changed.
 - *State:* none.
 

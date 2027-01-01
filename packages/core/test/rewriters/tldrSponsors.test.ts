@@ -1,0 +1,97 @@
+import { describe, expect, it } from "vitest";
+import { planRewrite, rewriterNamed, rewriteParts, type RewriteParts } from "../../src/index.js";
+import { BANNER, issue, story, textStory, type Story } from "./tldrEmail.js";
+
+const tldr = rewriterNamed("tldr-sponsors")!;
+const named = (...titles: string[]): Story[] => titles.map((title) => ({ title }));
+const AD: Story = { title: "Ship faster with Sample Corp (Sponsor)" };
+const NEWS = named("A chip that sips power (4 minute read)", "Seven ways to name a cat (GitHub Repo)");
+
+async function run(parts: RewriteParts) {
+  const decision = await planRewrite(tldr, parts, { seen: async () => new Set() });
+  return { decision, copy: decision.outcome === "replace" ? rewriteParts(tldr, parts, decision.removed) : undefined };
+}
+const outcomeOf = async (parts: RewriteParts) => {
+  const { decision } = await run(parts);
+  return decision.outcome === "failed" ? decision.check : decision.outcome;
+};
+
+describe("the TLDR rewriter", () => {
+  it("removes each sponsored story, the banner and the sponsor's card from both parts, and nothing else", async () => {
+    const quick: Story = { title: "Try the Sample CLI (Sponsor)", html: "Free for a month.", text: ["Free for a month."] };
+    const parts = issue(AD, NEWS, [NEWS[1]!, quick], { card: "Sponsor" });
+    const { copy } = await run(parts);
+    const clean = issue(undefined, NEWS, [NEWS[1]!], { banner: false });
+    // Besides the emptied places and the note, both parts are those of an issue that never had a sponsor.
+    const tidy = (html: string) => html.replace(/<table><tbody><tr id="sponsy-copy"><\/tr><\/tbody><\/table>|<div style="color:#777777[^>]*>[^<]*<\/div>|\s+/g, "");
+    expect(tidy(copy!.html)).toBe(tidy(clean.html));
+    expect(copy!.text).toBe(`${clean.text}\nSifter removed 4 sponsored parts.\n`);
+    expect(copy!.html).toContain("Sifter removed 4 sponsored parts.</div></body>");
+  });
+
+  it("reads lists, quotes, links and signs in a story as the text part writes them", async () => {
+    const rich: Story = {
+      title: "🚂 Caf&eacute; <em>says</em> Q&amp;A is free&trade; (Sponsor)",
+      html: 'Take control:<p></p><ul><li>Run it</li><li>Share <strong>it</strong></li></ul><p>&gt; <a href="https://example.net/">Start &#x2192;</a></p><p>It&#39;s &quot;new&quot;&nbsp;now</p>',
+      text: ["Take control:", "\t* Run it\n\t* Share IT", "> Start → [5]", `It's "new" now`],
+    };
+    const parts = issue(undefined, [rich, ...NEWS], NEWS, { banner: false });
+    parts.text = parts.text!.replace("CAF&EACUTE;", "CAFÉ").replace("SAYS", "_SAYS_").replace("&TRADE;", "(tm)");
+    const { copy } = await run(parts);
+    expect(copy!.text).toBe(`${issue(undefined, NEWS, NEWS, { banner: false }).text}\nSifter removed 1 sponsored part.\n`);
+  });
+
+  it("keeps an advertisement with no mark, and a story that only mentions one", async () => {
+    const hiring = named("TLDR is hiring curators! (TLDR Curator, 2 hrs/week)")[0]!;
+    const about: Story = { title: "How newsletters earn (3 minute read)", html: "Some mark each ad (Sponsor)", text: ["Some mark each ad (Sponsor)"] };
+    expect(await outcomeOf(issue(hiring, NEWS, [about], { banner: false }))).toBe("keep");
+    expect(await outcomeOf(issue(undefined, NEWS, NEWS, { banner: false, card: "Event" }))).toBe("keep");
+  });
+
+  it("tells two equal stories apart by their order", async () => {
+    const { copy } = await run(issue(AD, [NEWS[0]!, AD], [AD, NEWS[1]!], { banner: false }));
+    expect(copy!.text).not.toContain("SPONSOR");
+    expect(copy!.text).toContain("Sifter removed 3 sponsored parts.");
+  });
+
+  it("works on an issue with no text part", async () => {
+    const { html } = issue(AD, NEWS, NEWS);
+    const { copy } = await run({ html });
+    expect(copy!.html).not.toMatch(/\(Sponsor\)|Together/);
+    expect(copy).not.toHaveProperty("text");
+  });
+
+  it("works with the other line ending in the text part", async () => {
+    const { html, text } = issue(AD, NEWS, NEWS);
+    const { copy } = await run({ html, text: text!.replaceAll("\n", "\r\n") });
+    expect(copy!.text).not.toMatch(/[^\r]\n|\(SPONSOR/);
+  });
+
+  it("leaves an issue alone that would have no story left, and any other TLDR email", async () => {
+    expect(await outcomeOf(issue(AD, [AD], [AD]))).toBe("keep");
+    const { html } = issue(AD, NEWS, NEWS);
+    const leave = { outcome: "leave", reason: "template" };
+    expect((await run({ html: html.replace('id="date"', "") })).decision).toEqual(leave);
+    expect((await run({ html: html.replace('class="document"', "") })).decision).toEqual(leave);
+  });
+});
+
+describe("when the layout isn't the one it knows, the issue is left alone", () => {
+  const good = issue(AD, NEWS, [AD, NEWS[1]!]);
+  it.each([
+    ["a mark in a heading", { html: good.html.replace("Quick Links", "Quick Links (Sponsor)") }, "sponsor-outside-story"],
+    ["a mark after the title's link", { html: good.html.replace(story(AD), story(AD).replace(" (Sponsor)</strong></span></a>", "</strong></span></a> (Sponsor)")) }, "sponsor-outside-story"],
+    ["a sponsored story in a layout of its own", { html: good.html.replace(story(AD), `<div><a href="x">${AD.title}</a><br>words</div>`) }, "sponsor-outside-story"],
+    ["a mark in the text part that the HTML doesn't have", { ...good, text: good.text!.replace("QUICK LINKS", "QUICK LINKS (SPONSOR)") }, "sponsor-outside-story"],
+    ["a story that says something else in the text part", { ...good, text: good.text!.replace("About Seven ways", "About eight ways") }, "text-story"],
+    ["a story missing from the text part", { ...good, text: good.text!.replace(textStory(NEWS[0]!), "") }, "text-story"],
+    ["a story that runs on in the text part", { ...good, text: good.text!.replace("(Sponsor).", "(Sponsor). More.") }, "text-story"],
+    ["a banner that shares its table", { html: good.html.replace(BANNER, BANNER.replace("</tbody>", "<tr><td>News</td></tr></tbody>")) }, "sponsor-row"],
+    ["a banner outside a table of its own", { html: good.html.replace(BANNER, BANNER.replace('<tr id="together-with">', '<tr><td>News</td></tr><tr id="together-with">')) }, "sponsor-row"],
+    ["a very long story", { ...good, html: good.html.replace(story(NEWS[0]!), story({ ...NEWS[0]!, html: "x".repeat(6000) })) }, "story-length"],
+    ["a story that isn't a whole element", { html: good.html.replace(story(AD), story(AD).replace("</strong>", "")) }, "html-unbalanced-block"],
+  ])("%s", async (_, parts, check) => {
+    expect(await outcomeOf(good)).toBe("replace");
+    expect(await outcomeOf(parts)).toBe(check);
+  });
+});

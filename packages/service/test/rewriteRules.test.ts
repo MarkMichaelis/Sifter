@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { FakeMailProvider, GmailApiError } from "@sifter/gmail";
 import type { AiClient, Interpretation, InterpretRequest } from "@sifter/ai";
 import { InMemoryChangeStore, InMemoryRewriteStore, InMemoryRuleStore, type RewriteStore } from "@sifter/app";
+import { issue } from "../../core/test/rewriters/tldrEmail.js";
 import { alert, homes, recommended } from "../../core/test/rewriters/zillowEmail.js";
 import { rawEmail } from "../../gmail/test/rawEmail.js";
 import { parseConfig } from "../src/config.js";
@@ -121,6 +122,40 @@ describe.each([
     expect(undone.text).toContain("The original email is back in your inbox");
     expect(await t.labels(original)).toContain("INBOX");
     expect(await t.labels(copy!)).toContain("TRASH");
+  });
+
+  it("takes the sponsored stories out of TLDR's issues, and leaves the other rewrite rule's mail alone", async () => {
+    const t = setup({ store: store() });
+    await t.handlers.onDailyJob();
+    t.interpretation = { intent: "rewrite", rewriter: "tldr-sponsors" };
+    const preview = await t.say("Remove the sponsored stories from TLDR");
+    expect(preview.text).toContain(`"Remove TLDR's sponsored stories" changes new emails from TLDR in user@example.com:`);
+    expect(preview.text).toContain("An issue that would have no story left stays as it is.");
+    expect(preview.text).not.toContain("last 30 days to learn");
+    await t.say("yes", await t.last());
+
+    const news = [{ title: "A chip that sips power (4 minute read)" }];
+    const ad = { title: "Ship faster with Sample Corp (Sponsor)" };
+    const arrive = async (parts: ReturnType<typeof issue>) => {
+      now += 1000;
+      const raw = rawEmail({ parts, to: ACCOUNT, from: "TLDR <dan@tldrnewsletter.com>", signer: "tldrnewsletter.com", date: new Date(now).toUTCString().replace("GMT", "+0000") });
+      const id = t.mail.addRawMessage(raw, { internalDate: now });
+      await t.notify();
+      return id;
+    };
+    const original = await arrive(issue(ad, news, news));
+    expect(await t.labels(original)).toContain("TRASH");
+    const copy = await t.mail.getMessage(t.mail.inserted[0]!, { body: true });
+    expect(copy.labelIds).toContain("INBOX");
+    expect(copy.text).toContain("SIPS POWER");
+    expect(copy.text).toContain("Sifter removed 2 sponsored parts.");
+    expect(copy.text).not.toMatch(/sample corp/i);
+    // No sponsor, or nothing but sponsors: the issue stays as it came. Zillow's rule isn't on.
+    expect(await t.labels(await arrive(issue(undefined, news, news, { banner: false })))).toContain("INBOX");
+    expect(await t.labels(await arrive(issue(ad, [ad], [ad])))).toContain("INBOX");
+    await t.arrive();
+    expect(await t.labels(await t.arrive())).toContain("INBOX");
+    expect(t.mail.inserted).toHaveLength(1);
   });
 
   it("is listed, turned off by name with a preview, and turned on again by undo", async () => {

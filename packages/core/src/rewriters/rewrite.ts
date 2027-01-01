@@ -20,6 +20,8 @@ export interface RewriteBlock {
   text?: Range;
   /** The sender's own ID for what the block shows, for a rewriter that remembers what it has seen. */
   item?: string;
+  /** Whether the sender marks the block as an advertisement, for a rewriter that removes those. */
+  sponsored?: boolean;
 }
 
 /** What a rewriter may ask about its past; the caller keeps the state, per account. */
