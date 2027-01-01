@@ -28,6 +28,8 @@ describe("whose mail a definition covers", () => {
     ["nobody: only a narrower domain signed it", signedBy("mail.shop.example", "a@shop.example"), { refused: "signature" }],
     ["nobody: the owner's own domain, as for mail through a group", signedBy("example.com", "group@example.com"), { refused: "own" }],
     ["nobody: a part of the owner's own domain", signedBy("example.org", "a@example.org"), { refused: "own" }],
+    ["nobody: a name under the owner's own domain", signedBy("lists.example.com", "a@lists.example.com"), { refused: "own" }],
+    ["nobody: a public suffix signed it", signedBy("github.io", "a@shop.github.io"), { refused: "signature" }],
     ["nobody: it was sent to someone else", signedBy("shop.example", "a@shop.example", { To: "other@example.com" }), { refused: "recipient" }],
     ["nobody: no From address", signedBy("shop.example", ""), { refused: "sender" }],
   ])("is %s", (_, headers, sender) => {
@@ -41,6 +43,8 @@ describe("whose mail a definition covers", () => {
     const list = { "List-ID": "Chairs <chairs.shop.example>" };
     expect(check(signedBy("shop.example", "a@shop.example", list), "chairs.shop.example")).toMatchObject({ eligible: true });
     expect(check(signedBy("shop.example", "a@shop.example", list), "tables.shop.example")).toEqual({ eligible: false, reason: "sender" });
+    const two = headersFromList([...signedBy("shop.example", "a@shop.example", list)].flatMap(([name, values]) => values.map((value) => ({ name, value }))).concat({ name: "List-ID", value: "<tables.shop.example>" }));
+    expect(check(two, "chairs.shop.example")).toEqual({ eligible: false, reason: "sender" });
     expect(check(signedBy("shop.example", "a@shop.example", list, "To:From"), "chairs.shop.example")).toEqual({ eligible: false, reason: "signature" });
   });
 });
