@@ -76,7 +76,7 @@ These are identifiers, not secrets. Until they exist, the Deploy workflow skips 
 
 ## 4. Deploy
 
-Run the **CI** workflow from the repository's **Actions** tab on the `main` branch (or merge anything to `main`). When it passes, the **Deploy** workflow starts by itself. It builds the container from the commit CI tested, pushes it to Artifact Registry and releases it to Cloud Run. Deploys only work from `main`; Google Cloud rejects any other branch.
+Run the **CI** workflow from the repository's **Actions** tab on the `main` branch (or merge anything to `main`). When it passes, the **Deploy** workflow starts by itself. It builds the container from the commit CI tested, pushes it to Artifact Registry and releases it to Cloud Run. The workflow deploys only commits on `main`. Google Cloud refuses a sign-in from a workflow on any other branch.
 
 Cloud Run starts each new version and asks it for `/health` before it sends any mail to it. If the version doesn't answer, the earlier one goes on, and the Deploy run fails and says so. To undo a version that deployed but works badly, revert its pull request. To try a failed Deploy run again, re-run it.
 

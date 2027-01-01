@@ -14,7 +14,7 @@ interface World {
   /** Revision name (or LATEST) to percent. */
   traffic: Record<string, number>;
   ready: string;
-  fail?: "list" | "describe" | "probe" | "promote" | "unserved" | "restore";
+  fail?: "list" | "describe" | "probe" | "silent" | "promote" | "unserved" | "restore";
 }
 
 /** A small Cloud Run: a new revision gets traffic only when it is ready and the traffic follows LATEST. */
@@ -43,7 +43,7 @@ if (command === "run services list") {
   const name = "sifter-" + (names.length + 1);
   w.revisions[name] = flag("--image");
   if (!names.length) w.traffic = { LATEST: 100 };
-  if (w.fail !== "probe") w.ready = name;
+  if (w.fail !== "probe" && w.fail !== "silent") w.ready = name;
   save();
   if (w.fail === "probe") die("The user-provided container failed the configured startup probe checks.");
 } else if (command === "run services update-traffic sifter") {
@@ -130,9 +130,11 @@ describe("release.sh", () => {
   });
 
   it("fails and leaves the earlier revision serving when the new one doesn't answer", () => {
-    const { code, serving, output } = release(commits[1]!, { ...live(), fail: "probe" });
+    const { code, serving, traffic, output } = release(commits[1]!, { ...live(), fail: "probe" });
     expect(code).not.toBe(0);
     expect(serving).toEqual({ "sifter-1": 100 });
+    // Traffic never moved, so it isn't pinned.
+    expect(traffic).toEqual({ LATEST: 100 });
     expect(output).toContain("::error::");
   });
 
@@ -150,6 +152,12 @@ describe("release.sh", () => {
     const { code, serving } = release(commits[1]!, world);
     expect(code).not.toBe(0);
     expect(serving).toEqual({ "sifter-1": 30, "sifter-2": 70 });
+  });
+
+  it("fails when the newest revision isn't ready, though gcloud reported success", () => {
+    const { code, serving } = release(commits[1]!, { ...live(), fail: "silent" });
+    expect(code).not.toBe(0);
+    expect(serving).toEqual({ "sifter-1": 100 });
   });
 
   it("fails when the new revision is ready but has no traffic", () => {

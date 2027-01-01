@@ -9,8 +9,15 @@ on:
     workflows: [CI]
     types: [completed]
 
+# One release at a time. GitHub keeps only the newest waiting run of a group, so a run that
+# deploys nothing (the same condition as the job's) gets its own, or it would cancel a release.
 concurrency:
-  group: deploy
+  group: >-
+    ${{ github.event.workflow_run.conclusion == 'success' &&
+    (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
+    github.event.workflow_run.head_branch == 'main' &&
+    github.event.workflow_run.head_repository.full_name == github.repository
+    && 'deploy' || format('deploy-nothing-{0}', github.run_id) }}
   cancel-in-progress: false
 
 permissions:
@@ -30,6 +37,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
+      CLOUDSDK_CORE_PROJECT: ${{ vars.GCP_PROJECT_ID }}
       # The commit CI tested. github.sha is the newest commit on main, which can be a later one.
       COMMIT: ${{ github.event.workflow_run.head_sha }}
       IMAGE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/sifter/service:${{ github.event.workflow_run.head_sha }}
@@ -37,7 +45,7 @@ jobs:
       RUNTIME_SA: ${{ vars.GCP_RUNTIME_SA }}
     steps:
       # Actions are pinned by commit, because this job can sign in to Google Cloud.
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ env.COMMIT }}
           fetch-depth: 0 # release.sh compares commits
@@ -45,12 +53,12 @@ jobs:
       - name: Check that the commit is on main
         run: git merge-base --is-ancestor "$COMMIT" origin/main
 
-      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SA }}
 
-      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2.2.1
 
       - name: Build and push the image
         run: |

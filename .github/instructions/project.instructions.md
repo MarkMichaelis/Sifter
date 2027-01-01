@@ -84,7 +84,7 @@ Deployment is continuous: every merge to `main` goes live without an agent or a 
 2. `deploy.yml` builds that commit's image and runs `infra/release.sh`. Cloud Run gives the new revision traffic only after it answers `/health`, and the script confirms that the revision has all traffic.
 3. When a step fails, the script gives traffic back to the earlier revision and the Deploy run fails.
 
-After a merge, follow the Deploy run to its end. A commit whose CI run was cancelled by a later merge isn't deployed by itself; the later one holds it. If the Deploy run failed, the earlier version still serves: find the cause and fix it in a pull request. If a deployed version works badly, revert its pull request. The check covers the service's start, its settings file and `/health`, not Gmail, the AI or the Sheet.
+After a merge, follow the Deploy run to its end. A commit whose CI run was cancelled by a later merge isn't deployed by itself; the later one holds it. The same goes for the daily rules update, whose merge starts no CI. If the Deploy run failed, the earlier version still serves: find the cause and fix it in a pull request. If a deployed version works badly, revert its pull request. The check covers the service's start, its settings file and `/health`, not Gmail, the AI or the Sheet.
 
 ## Domain Glossary
 
