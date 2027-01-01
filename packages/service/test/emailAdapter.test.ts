@@ -2233,6 +2233,21 @@ describe('a command about "this sender" (#208)', () => {
     expect(t.requests[0]?.repliedTo?.suggestedMatch).toBeUndefined();
   });
 
+  it("suggests nothing for group mail whose sender only Reply-To names, since any such rule is refused (#79)", async () => {
+    for (const [header, suggested] of [["Reply-To", undefined], ["X-Original-Sender", expect.stringContaining("news@shop.example")]] as const) {
+      const t = setup([byDomain]);
+      t.mail.addMessage({
+        threadId: "t1",
+        labelIds: ["INBOX"],
+        headers: { From: "family@example.com", To: "family@example.com", "Delivered-To": "family@example.com", [header]: "news@shop.example", Subject: "Hi", "Message-ID": "<group-1@shop.example>" },
+        text: "Hi.",
+      });
+      await t.run(t.command("Archive these" + QUOTE, { inReplyTo: "<group-1@shop.example>" }));
+      expect(t.requests[0]?.repliedTo, header).toBeDefined();
+      expect(t.requests[0]?.repliedTo?.suggestedMatch, header).toEqual(suggested);
+    }
+  });
+
   it("holds through an answer to Sifter's question, and in a revision", async () => {
     const t = shop([{ intent: "unclear", question: "Which label?" }, byDomain, byDomain]);
     const asked = await t.run(t.ask("Label this sender."));

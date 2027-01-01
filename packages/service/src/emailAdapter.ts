@@ -812,7 +812,7 @@ function summarise(command: Command, ctx: CallerContext, senderWords: readonly s
     const unclear = !identity.appearsFromOwner && mentionsThisSender(senderWords) && !namesThisSender(senderWords, identity);
     if (!unclear) summary.suggestedMatch = toGmailSearchQuery(suggestMatch(identity, { thisSender: namesThisSender(senderWords, identity) }).criteria);
   } catch {
-    // No identifiable sender: the AI chooses from the headers alone.
+    // No identifiable sender, or no safe match for it: the AI chooses from the headers alone.
   }
   return summary;
 }
