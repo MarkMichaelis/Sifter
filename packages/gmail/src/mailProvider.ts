@@ -66,6 +66,20 @@ export interface MailProvider {
   /** Moves messages to Trash; never deletes permanently. A message already gone counts as trashed. */
   trash(ids: readonly string[]): Promise<void>;
 
+  /** Reads one message as it was received, byte for byte, with its labels (for a rewrite's copy). */
+  getRawMessage(id: string): Promise<RawMessage>;
+
+  /**
+   * Adds a message to the mailbox as it is, without sending it or checking it
+   * for spam: with these label IDs, in a thread of its own, dated from its
+   * Date header. Never retried after a failure that might have added it, so a
+   * caller looks for its Message-ID before adding it again.
+   */
+  insertMessage(raw: Uint8Array, labelIds: readonly string[]): Promise<{ id: string; threadId: string }>;
+
+  /** Takes a message out of Trash and puts it in the inbox, its other labels unchanged; false when it no longer exists. */
+  restore(id: string): Promise<boolean>;
+
   /** Puts messages in the inbox as unread, such as a reply Sifter sends that needs an answer. */
   showInInbox(ids: readonly string[]): Promise<void>;
 
@@ -114,6 +128,16 @@ export interface MailProvider {
 
   /** Starts or renews push notifications for messages with any of the named labels, which must exist. */
   watch(labelNames: readonly string[], topicName: string): Promise<{ historyId: string; expiration: number }>;
+}
+
+/** A message as it was received. */
+export interface RawMessage {
+  id: string;
+  threadId: string;
+  labelIds: string[];
+  /** When the message was received, in milliseconds since the epoch. */
+  internalDate: number;
+  raw: Buffer;
 }
 
 export interface ForwardingAddress {

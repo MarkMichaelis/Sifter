@@ -1,5 +1,6 @@
-import { Actions, COMMAND_LABEL, Criteria, firstHeader, headersFromList, parseAddress, parseListId, toGmailFilterAction, toGmailFilterCriteria, type ExistingFilter } from "@sifter/core";
+import { Actions, COMMAND_LABEL, Criteria, firstHeader, headersFromList, parseAddress, parseHeaderBlock, parseListId, toGmailFilterAction, toGmailFilterCriteria, type ExistingFilter } from "@sifter/core";
 import { assertFilterLabels, buildMime, GmailApiError, htmlTexts, linksIn } from "./gmailProvider.js";
+import { readMimeParts } from "./mimeCopy.js";
 import {
   HistoryExpiredError,
   type ForwardingAddress,
@@ -7,6 +8,7 @@ import {
   type MailMessage,
   type MailProvider,
   type OutgoingMessage,
+  type RawMessage,
   type SearchOptions,
 } from "./mailProvider.js";
 
@@ -15,6 +17,7 @@ interface StoredMessage extends MailMessage {
   /** The time Gmail searches by, which can be later than internalDate. */
   arrivedAt: number;
   html?: string;
+  raw?: Buffer;
 }
 
 /**
@@ -36,6 +39,8 @@ export class FakeMailProvider implements MailProvider {
   /** Every address Gmail emailed a confirmation link, in order. */
   readonly confirmationsSent: string[] = [];
   readonly sent: OutgoingMessage[] = [];
+  /** The ID of every message added with insertMessage, in order. */
+  readonly inserted: string[] = [];
   private readonly messages = new Map<string, StoredMessage>();
   private readonly labelIds = new Map<string, string>();
   private history = 1000n;
@@ -80,6 +85,42 @@ export class FakeMailProvider implements MailProvider {
       addedAt: this.history,
     });
     return id;
+  }
+
+  /** Adds a message from its raw MIME, with its headers and body read from it; returns its ID. */
+  addRawMessage(raw: Uint8Array, options: { labelIds?: string[]; internalDate?: number; arrivedAt?: number } = {}): string {
+    const parts = bodyOf(raw);
+    const id = this.addMessage({ ...options, ...parts });
+    const stored = this.require(id);
+    stored.headers = [...parseHeaderBlock(Buffer.from(raw).toString("latin1"))].flatMap(([name, values]) => values.map((value) => ({ name, value })));
+    stored.raw = Buffer.from(raw);
+    return id;
+  }
+
+  async getRawMessage(id: string): Promise<RawMessage> {
+    const { threadId, labelIds, internalDate, raw } = this.require(id);
+    if (!raw) throw new Error("FakeMailProvider has the raw form only of a message added with addRawMessage or insertMessage.");
+    return { id, threadId, labelIds: [...labelIds], internalDate, raw };
+  }
+
+  async insertMessage(raw: Uint8Array, labelIds: readonly string[]): Promise<{ id: string; threadId: string }> {
+    const date = Date.parse(firstHeader(parseHeaderBlock(Buffer.from(raw).toString("latin1")), "Date") ?? "");
+    if (!Number.isFinite(date)) throw new GmailApiError(400, "messages.insert", "Invalid Date header");
+    const id = this.addRawMessage(raw, { labelIds: [...labelIds], internalDate: date });
+    this.inserted.push(id);
+    return { id, threadId: this.require(id).threadId };
+  }
+
+  async restore(id: string): Promise<boolean> {
+    const m = this.messages.get(id);
+    if (!m) return false;
+    m.labelIds = [...m.labelIds.filter((l) => l !== "TRASH" && l !== "INBOX"), "INBOX"];
+    return true;
+  }
+
+  /** Deletes a message for good, as Gmail does 30 days after it went to Trash. */
+  deleteForever(id: string): void {
+    this.messages.delete(id);
   }
 
   /** The opaque ID of a user label, as Gmail would report it in a message's labelIds; created on first use. */
@@ -320,4 +361,13 @@ function matches(message: StoredMessage, criteria: Criteria): boolean {
   if (criteria.subjectWords && !contains(firstHeader(headers, "Subject"), criteria.subjectWords)) return false;
   if (criteria.hasWords && !contains(`${message.snippet} ${message.text ?? ""}`, criteria.hasWords)) return false;
   return true;
+}
+
+/** A raw message's body, as far as a rewrite can read it. */
+function bodyOf(raw: Uint8Array): { text?: string; html?: string } {
+  try {
+    return readMimeParts(raw);
+  } catch {
+    return {};
+  }
 }

@@ -1,0 +1,235 @@
+import { LayoutError, parseHtml, VOID_ELEMENTS, type HtmlDocument } from "./html.js";
+
+/** A run of a part's decoded content: `[start, end)`, in UTF-16 units. */
+export interface Range {
+  start: number;
+  end: number;
+}
+
+/** An email's decoded body: its one HTML part and, when it has one, its plain-text part. */
+export interface RewriteParts {
+  html: string;
+  text?: string;
+}
+
+/** One block (a listing card, a story) as a rewriter found it. */
+export interface RewriteBlock {
+  /** Where it is in the HTML: one or more whole elements. */
+  html: Range;
+  /** Where it is in the text part: whole lines. A block without one is always kept when there is a text part. */
+  text?: Range;
+  /** The sender's own ID for what the block shows, for a rewriter that remembers what it has seen. */
+  item?: string;
+}
+
+/** What a rewriter may ask about its past; the caller keeps the state, per account. */
+export interface RewriteState {
+  /** Which of these items an earlier email showed. */
+  seen(items: readonly string[]): Promise<ReadonlySet<string>>;
+}
+
+/**
+ * A reviewed rewriter (spec: Rewrite rules; decision 78). It only says what
+ * the blocks are and which go; `planRewrite` and `rewriteParts` check its
+ * answer. It imports nothing but this folder's shared files, never another
+ * rewriter, so its version hash covers all of its code.
+ */
+export interface Rewriter {
+  name: string;
+  /** The sender as the owner knows it, such as "Zillow". */
+  sender: string;
+  /** Domains whose DKIM signature the email must carry; a subdomain counts. */
+  senderDomains: readonly string[];
+  /** The templates it handles, for the preview. */
+  templates: readonly string[];
+  /** The preview's fixed words: what is removed, and what happens when nothing is left. */
+  removes: string;
+  whenNothingLeft: string;
+  /** Whether an email with every block removed goes to Trash; otherwise it is left alone. */
+  trashesEmpty: boolean;
+  /** Whether it uses a seen list, filled from the last 30 days on approval. */
+  remembers: boolean;
+  /** The line added to a copy, in plain text. */
+  note(removed: number): string;
+  /** The template the email uses, by its fixed marker; undefined for any other email. */
+  templateOf(document: HtmlDocument): string | undefined;
+  /** Finds every block, in order; throws a LayoutError when the layout isn't the one it knows. */
+  findBlocks(document: HtmlDocument, text: string | undefined): RewriteBlock[];
+  /** Which blocks to remove, by index. */
+  choose(blocks: readonly RewriteBlock[], state: RewriteState): Promise<ReadonlySet<number>>;
+}
+
+/** An email with more blocks than this is left alone. */
+export const MAX_REWRITE_BLOCKS = 100;
+
+export type RewriteDecision =
+  /** Not an email this rewriter handles. */
+  | { outcome: "leave"; reason: "template" | "no-blocks" | "too-many-blocks" }
+  /** A check failed, so the email is left alone; `check` names it. */
+  | { outcome: "failed"; check: string }
+  /** The checks passed: nothing to remove (`keep`), some of it (`replace`), or all of it (`trash`). */
+  | { outcome: "keep" | "replace" | "trash"; template: string; blocks: RewriteBlock[]; removed: number[] };
+
+/** Decides what becomes of an email, without changing anything. A `replace` has passed every check on its copy. */
+export async function planRewrite(rewriter: Rewriter, parts: RewriteParts, state: RewriteState): Promise<RewriteDecision> {
+  let blocks: RewriteBlock[];
+  let template: string | undefined;
+  try {
+    const document = parseHtml(parts.html);
+    template = rewriter.templateOf(document);
+    if (template === undefined) return { outcome: "leave", reason: "template" };
+    blocks = findChecked(rewriter, document, parts.text);
+  } catch (error) {
+    return failed(error);
+  }
+  if (!blocks.length) return { outcome: "leave", reason: "no-blocks" };
+  if (blocks.length > MAX_REWRITE_BLOCKS) return { outcome: "leave", reason: "too-many-blocks" };
+  const chosen = await rewriter.choose(blocks, state);
+  const removed = blocks.flatMap((_, i) => (chosen.has(i) ? [i] : []));
+  if (!removed.length) return { outcome: "keep", template, blocks, removed };
+  if (removed.length === blocks.length) {
+    if (!rewriter.trashesEmpty) return { outcome: "failed", check: "nothing-left" };
+    return { outcome: "trash", template, blocks, removed };
+  }
+  try {
+    rewriteParts(rewriter, parts, removed);
+  } catch (error) {
+    return failed(error);
+  }
+  return { outcome: "replace", template, blocks, removed };
+}
+
+function failed(error: unknown): RewriteDecision {
+  if (error instanceof LayoutError) return { outcome: "failed", check: error.check };
+  throw error;
+}
+
+/** The blocks a rewriter finds, each a run of whole elements and whole lines, in the same order in both parts, none overlapping. */
+function findChecked(rewriter: Rewriter, document: HtmlDocument, text: string | undefined): RewriteBlock[] {
+  const blocks = rewriter.findBlocks(document, text);
+  const starts = new Map(document.tokens.map((t, i) => [t.start, i]));
+  let htmlEnd = 0;
+  let textEnd = 0;
+  for (const block of blocks) {
+    if (block.html.start < htmlEnd || block.html.end <= block.html.start) throw new LayoutError("html-block-order");
+    htmlEnd = block.html.end;
+    if (!isWholeElements(document, starts, block.html)) throw new LayoutError("html-block-not-whole");
+    if (!block.text) continue;
+    if (text === undefined || block.text.start < textEnd || block.text.end <= block.text.start) throw new LayoutError("text-block-order");
+    textEnd = block.text.end;
+    const wholeLines = (block.text.start === 0 || text[block.text.start - 1] === "\n") && (block.text.end === text.length || text[block.text.end - 1] === "\n");
+    if (!wholeLines) throw new LayoutError("text-block-not-whole");
+  }
+  return blocks;
+}
+
+/** Whether a range holds only whole elements, with at most spaces between them. */
+function isWholeElements(document: HtmlDocument, starts: ReadonlyMap<number, number>, range: Range): boolean {
+  const first = starts.get(range.start);
+  if (first === undefined) return false;
+  const open: string[] = [];
+  let elements = 0;
+  for (let i = first; i < document.tokens.length; i++) {
+    const token = document.tokens[i]!;
+    if (token.start >= range.end) break;
+    if (token.end > range.end) return false;
+    if (token.kind === "open" && !VOID_ELEMENTS.has(token.name)) open.push(token.name);
+    else if (token.kind === "close") {
+      if (open.pop() !== token.name) return false;
+      if (!open.length) elements++;
+    } else if (!open.length && !/^\s*$/.test(document.source.slice(token.start, token.end))) return false;
+  }
+  return !open.length && elements > 0;
+}
+
+/**
+ * The body without the removed blocks, and with the rewriter's note. Both
+ * parts lose the same blocks. Then the copy is read again: it must hold
+ * exactly the blocks that were kept, unchanged and in order, and nothing else
+ * may differ from the original. Throws a LayoutError when any of it isn't so.
+ */
+export function rewriteParts(rewriter: Rewriter, parts: RewriteParts, removed: readonly number[]): RewriteParts {
+  const document = parseHtml(parts.html);
+  const blocks = findChecked(rewriter, document, parts.text);
+  const gone = new Set(removed);
+  if (!removed.length || removed.some((i) => !blocks[i]) || gone.size >= blocks.length) throw new LayoutError("removed-blocks");
+  if (parts.text !== undefined && removed.some((i) => !blocks[i]!.text)) throw new LayoutError("text-block-missing");
+  const note = rewriter.note(gone.size);
+  if (!/^[\w ,.'-]+$/.test(note)) throw new LayoutError("note");
+
+  const bodyEnd = document.tokens.filter((t) => t.kind === "close" && t.name === "body").at(-1)?.start;
+  if (bodyEnd === undefined || blocks.some((b) => b.html.end > bodyEnd)) throw new LayoutError("html-body-end");
+  const noteHtml = `<div style="color:#777777;font-family:Arial,sans-serif;font-size:12px;line-height:16px;padding:16px;text-align:center">${note}</div>`;
+  const html = without(parts.html, blocks, gone, "html", { at: bodyEnd, text: noteHtml });
+
+  let text: string | undefined;
+  let noteText = "";
+  if (parts.text !== undefined) {
+    const newline = parts.text.includes("\r\n") ? "\r\n" : "\n";
+    noteText = `${parts.text.endsWith("\n") ? "" : newline}${newline}${note}${newline}`;
+    text = without(parts.text, blocks, gone, "text", { at: parts.text.length, text: noteText });
+  }
+  const copy: RewriteParts = { html, ...(text === undefined ? {} : { text }) };
+  checkCopy(rewriter, parts, document, blocks, gone, copy, noteHtml, noteText);
+  return copy;
+}
+
+/** A part without the removed blocks' ranges, and with one insertion. */
+function without(source: string, blocks: readonly RewriteBlock[], gone: ReadonlySet<number>, part: "html" | "text", insertion: { at: number; text: string }): string {
+  const kept: string[] = [];
+  let from = 0;
+  blocks.forEach((block, i) => {
+    const range = block[part];
+    if (!gone.has(i) || !range) return;
+    kept.push(source.slice(from, range.start));
+    from = range.end;
+  });
+  kept.push(source.slice(from, insertion.at), insertion.text, source.slice(insertion.at));
+  return kept.join("");
+}
+
+/** Reads the copy afresh and compares it with the original, token by token and line by line. */
+function checkCopy(
+  rewriter: Rewriter,
+  original: RewriteParts,
+  document: HtmlDocument,
+  blocks: readonly RewriteBlock[],
+  gone: ReadonlySet<number>,
+  copy: RewriteParts,
+  noteHtml: string,
+  noteText: string,
+): void {
+  const copied = parseHtml(copy.html);
+  const removedRanges = blocks.flatMap((b, i) => (gone.has(i) ? [b.html] : []));
+  // The original's tokens outside the removed blocks, and the copy's outside the note, must be the same content.
+  let range = 0;
+  const expected: string[] = [];
+  for (const token of document.tokens) {
+    while (removedRanges[range] && token.start >= removedRanges[range]!.end) range++;
+    const current = removedRanges[range];
+    if (!current || token.start < current.start) expected.push(original.html.slice(token.start, token.end));
+  }
+  const noteAt = copy.html.lastIndexOf(noteHtml);
+  const actual = copied.tokens.flatMap((t) => (t.start >= noteAt && t.end <= noteAt + noteHtml.length ? [] : [copy.html.slice(t.start, t.end)]));
+  if (noteAt < 0 || expected.join("") !== actual.join("")) throw new LayoutError("html-content-changed");
+  if (rewriter.templateOf(copied) !== rewriter.templateOf(document)) throw new LayoutError("copy-template");
+
+  if (original.text !== undefined) {
+    const textRanges = blocks.flatMap((b, i) => (gone.has(i) && b.text ? [b.text] : []));
+    let at = 0;
+    const lines: string[] = [];
+    for (const line of original.text.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
+      if (!textRanges.some((r) => at >= r.start && at < r.end)) lines.push(line);
+      at += line.length;
+    }
+    if (copy.text !== lines.join("") + noteText) throw new LayoutError("text-content-changed");
+  }
+
+  const kept = blocks.filter((_, i) => !gone.has(i));
+  const again = findChecked(rewriter, copied, copy.text);
+  const same = (part: "html" | "text", a: RewriteBlock, b: RewriteBlock) =>
+    (original[part] ?? "").slice(a[part]?.start, a[part]?.end ?? 0) === (copy[part] ?? "").slice(b[part]?.start, b[part]?.end ?? 0);
+  if (again.length !== kept.length || kept.some((b, i) => b.item !== again[i]!.item || !same("html", b, again[i]!) || !same("text", b, again[i]!))) {
+    throw new LayoutError("copy-blocks");
+  }
+}
