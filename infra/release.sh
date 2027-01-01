@@ -42,14 +42,13 @@ deploy() {
 # A roll-back pins traffic to a revision, so each release points it at the newest one again.
 promote() { gcloud run services update-traffic "$SERVICE" --region="$REGION" --to-latest --quiet; }
 
-# The revision just made is ready and has all the traffic.
+# The revision just made has all the traffic, which Cloud Run gives only to a ready one.
 check() {
-  local now created ready
+  local now created
   now=$(describe) || return 1
   created=$(jq -r .status.latestCreatedRevisionName <<<"$now")
-  ready=$(jq -r .status.latestReadyRevisionName <<<"$now")
-  echo "Newest revision: $created. Newest ready revision: $ready. Traffic: $(traffic_of "$now")."
-  [ "$created" = "$ready" ] && [ "$(traffic_of "$now")" = "$created=100" ]
+  echo "Newest revision: $created. Traffic: $(traffic_of "$now")."
+  [ "$(traffic_of "$now")" = "$created=100" ]
 }
 
 # Gives traffic back to what served before, unless it never moved.
@@ -60,7 +59,7 @@ restore() {
   elif now=$(describe) && [ "$(traffic_of "$now")" = "$before" ]; then
     echo "::error::The release failed. The earlier revision still serves ($before)."
   elif gcloud run services update-traffic "$SERVICE" --region="$REGION" --to-revisions="$before" --quiet; then
-    echo "::error::The release failed. The earlier revision serves again ($before)."
+    echo "::error::The release failed. The earlier revision serves again ($before), and keeps the traffic until the next release that succeeds."
   else
     echo "::error::The release failed, and the script could not give traffic back to $before. Check the service now."
   fi

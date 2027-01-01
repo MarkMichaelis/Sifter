@@ -6,17 +6,31 @@ import { describe, expect, it } from "vitest";
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const deploy = read(".github/workflows/deploy.yml");
 
-/** Evaluates the deploy job's `if`, whose operators mean the same in JavaScript. */
-function starts(run: Record<string, unknown> = {}, vars: Record<string, string> = { GCP_PROJECT_ID: "p" }): boolean {
-  const condition = /^ {4}if: >-\n((?: {6}.*\n)+)/m.exec(deploy)![1]!;
+/** Evaluates an expression of the workflow, whose operators mean the same in JavaScript. */
+function evaluate(expression: string, run: Record<string, unknown>, vars: Record<string, string> = {}): unknown {
   const github = {
     repository: "me/Sifter",
+    run_id: 7,
     event: {
       workflow_run: { conclusion: "success", event: "push", head_branch: "main", head_repository: { full_name: "me/Sifter" }, ...run },
     },
   };
-  return new Function("vars", "github", `return (${condition});`)({ GCP_PROJECT_ID: "", ...vars }, github) as boolean;
+  const format = (text: string, value: unknown) => text.replace("{0}", String(value));
+  return new Function("vars", "github", "format", `return (${expression});`)({ GCP_PROJECT_ID: "", ...vars }, github, format);
 }
+
+const starts = (run: Record<string, unknown> = {}, vars: Record<string, string> = { GCP_PROJECT_ID: "p" }) =>
+  evaluate(/^ {4}if: >-\n((?: {6}.*\n)+)/m.exec(deploy)![1]!, run, vars);
+const group = (run: Record<string, unknown> = {}) =>
+  evaluate(/^ {2}group: >-\n {4}\$\{\{([\s\S]*?)\}\}$/m.exec(deploy)![1]!, run);
+
+const NOT_DEPLOYED: [string, Record<string, unknown>][] = [
+  ["CI failed", { conclusion: "failure" }],
+  ["CI was cancelled", { conclusion: "cancelled" }],
+  ["a pull request from a branch named main", { event: "pull_request" }],
+  ["a fork", { head_repository: { full_name: "other/Sifter" } }],
+  ["another branch", { head_branch: "feature" }],
+];
 
 describe("the Deploy workflow", () => {
   it("starts only when the CI workflow completed", () => {
@@ -32,14 +46,24 @@ describe("the Deploy workflow", () => {
     expect(starts({ event: "workflow_dispatch" })).toBe(true);
   });
 
-  it.each([
-    ["CI failed", { conclusion: "failure" }],
-    ["CI was cancelled", { conclusion: "cancelled" }],
-    ["a pull request from a branch named main", { event: "pull_request" }],
-    ["a fork", { head_repository: { full_name: "other/Sifter" } }],
-    ["another branch", { head_branch: "feature" }],
-  ])("doesn't deploy: %s", (_, run) => {
+  it.each(NOT_DEPLOYED)("doesn't deploy: %s", (_, run) => {
     expect(starts(run)).toBe(false);
+  });
+
+  it("runs one release at a time", () => {
+    expect(group()).toBe("deploy");
+    expect(group({ event: "workflow_dispatch" })).toBe("deploy");
+  });
+
+  // GitHub keeps one waiting run per group: a run that deploys nothing would cancel a release that waits.
+  it.each(NOT_DEPLOYED)("doesn't push a waiting release out of the queue: %s", (_, run) => {
+    expect(group(run)).toBe("deploy-nothing-7");
+  });
+
+  it("checks that the commit is on main before it signs in", () => {
+    const check = deploy.indexOf('git merge-base --is-ancestor "$COMMIT" origin/main');
+    expect(check).toBeGreaterThan(0);
+    expect(check).toBeLessThan(deploy.indexOf("uses: google-github-actions/auth@"));
   });
 
   it("skips itself until the Google Cloud variables are set", () => {
