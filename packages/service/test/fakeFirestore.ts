@@ -58,6 +58,13 @@ export class FakeFirestore {
         return doc ? { found: { name, fields: doc.fields } } : { missing: name };
       }));
     }
+    if (op === "runQuery") {
+      const [{ collectionId }] = (body.structuredQuery as { from: [{ collectionId: string }] }).from;
+      const under = `${this.database}/documents/${collectionId}/`;
+      const found = [...this.docs].filter(([name]) => name.startsWith(under) && !name.slice(under.length).includes("/"));
+      // Firestore answers an empty result with one element that holds no document.
+      return json(200, found.length ? found.map(([name, doc]) => ({ document: { name, fields: doc.fields }, readTime: "t" })) : [{ readTime: "t" }]);
+    }
     const tx = this.transactions.get(String(body.transaction));
     if (!tx || tx.done) return json(400, { error: { status: "INVALID_ARGUMENT", message: "bad transaction" } });
     if (op === "batchGet") {

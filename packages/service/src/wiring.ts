@@ -1,22 +1,26 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createVertexAiClient, type AiClient } from "@sifter/ai";
 import { createApp, createRewrites, type Rewrites, type RewriteStore, type BackupStore, type CallerContext, type ChangeStore, type ImportPlanStore, type RuleCodes, type RuleStore, type StatusLog, type StatusWork } from "@sifter/app";
-import { DelegatedTokenSource, GmailProvider, RuntimeTokenSource, type MailProvider } from "@sifter/gmail";
+import { DelegatedTokenSource, GmailProvider, RuntimeTokenSource, SignInTokenSource, type MailProvider, type TokenSource } from "@sifter/gmail";
 import { createRuleSpreadsheet, DriveBackupStore, SheetsRuleStore } from "@sifter/sheets";
 import { cleanUpArchivedThread } from "./cleanup.js";
 import { createCommandHandler } from "./commandIntake.js";
-import { ownerFor, type SifterConfig } from "./config.js";
-import { DAILY_JOB_BUDGET_MS, runDailyJob } from "./dailyJob.js";
+import { MAILBOX_SCOPES, ownerFor, type AccountSettings, type SifterConfig } from "./config.js";
+import { DAILY_JOB_BUDGET_MS, renewWatch, runDailyJob } from "./dailyJob.js";
 import { finishWaiting, refuseUnlistedSender, respondToCommand } from "./emailAdapter.js";
 import { FirestoreAccountSettingsStore, FirestoreChangeStore, FirestoreImportPlanStore, FirestoreProcessingStateStore } from "./firestoreStore.js";
 import { offerFirstImport, type ImportOffers } from "./firstRun.js";
 import { FirestoreRewriteStore } from "./firestoreRewriteStore.js";
+import { DelegationOnlyTokenSource, Mailboxes, MailboxTokenSource } from "./mailboxes.js";
+import { FirestoreMailboxStore } from "./mailboxStore.js";
 import { createMessageHandler, passing } from "./messageHandler.js";
 import { sendRewriteNotices } from "./rewriteCommands.js";
 import { NotificationProcessor, type ProcessingStateStore } from "./notifications.js";
 import { pushVerificationCode, verificationCodeNote } from "./verificationCodes.js";
 import { createPushoverNotifier, pushForReply, type Notifier, type ReplyKind } from "./pushover.js";
 import { log, RetryLaterError, type ServiceHandlers } from "./server.js";
+import type { SignInConfig } from "./signInConfig.js";
+import { TokenKey } from "./tokenKey.js";
 
 /** The signal of the message or daily job being worked on, kept for the calls made for it, which don't take one. */
 const running = new AsyncLocalStorage<AbortSignal>();
@@ -32,17 +36,6 @@ export const STATUS_WAIT_MS = 15_000;
 export const BACKFILL_WAIT_MS = 15_000;
 /** How long one call to the AI may take, so a hung call can't outlast the message's time budget. */
 export const AI_TIMEOUT_MS = 60_000;
-
-/**
- * The scopes each Workspace admin authorizes for the runtime account (domain-
- * wide delegation; docs/hosting-setup.md, step 6): Gmail, its filters, and the
- * Drive files Sifter itself makes (the rules Sheet and filter backups).
- */
-export const DELEGATED_SCOPES = [
-  "https://www.googleapis.com/auth/gmail.modify",
-  "https://www.googleapis.com/auth/gmail.settings.basic",
-  "https://www.googleapis.com/auth/drive.file",
-] as const;
 
 /**
  * The scope for adding a forwarding address (decision 82), asked for in a
@@ -67,6 +60,8 @@ export interface WiringDependencies {
   processing: ProcessingStateStore;
   /** The Pushover notifier for an account's keys (spec: Notifications); without it, no notifications. */
   notifierFor?(keys: { userKey: string; appToken: string }): Notifier;
+  /** The mailboxes connected by signing in with Google (decision 117); without it, the settings file's accounts are the only ones. */
+  mailboxes?: Mailboxes;
   /** Makes an account ready before its mail is handled (its rules Sheet exists). */
   prepareAccount?(account: string): Promise<void>;
   now?: () => number;
@@ -77,15 +72,24 @@ export interface WiringDependencies {
  * each new message through the command handler and then Sifter's own rules,
  * once, and the daily job renews every account's watch and catches up.
  */
-export function createHandlers(config: SifterConfig, deps: WiringDependencies): ServiceHandlers {
+export function createHandlers(config: SifterConfig, deps: WiringDependencies): ServiceHandlers & { manages(account: string): Promise<boolean> } {
   const now = deps.now ?? Date.now;
   const mail = new Map<string, MailProvider>();
   const apps = new Map<string, ReturnType<typeof createApp>>();
 
+  /** The accounts Sifter manages now; signing in and disconnecting change it between notifications. */
+  let accounts: AccountSettings[] = config.accounts;
+  async function refreshAccounts(): Promise<void> {
+    if (!deps.mailboxes) return;
+    await deps.mailboxes.refresh();
+    accounts = deps.mailboxes.managed(config.accounts);
+  }
+  const onWatched = async (account: string, until: number) => deps.mailboxes?.watched(account, until);
+
   function owner(account: string) {
-    const found = ownerFor(config, account);
-    // The server only passes on configured accounts, so this is a programming error.
-    if (!found) throw new Error("Not a configured account.");
+    const found = ownerFor({ accounts }, account);
+    // The server only passes on managed accounts, so the mailbox was disconnected while its mail was handled.
+    if (!found) throw new Error("Not an account Sifter manages.");
     return found;
   }
   function mailFor(account: string): MailProvider {
@@ -169,7 +173,7 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
    */
   function notifierOf(account: string, use: "codes" | "replies" | "rules"): Notifier | undefined {
     const key = account.toLowerCase();
-    const settings = config.accounts.find((a) => a.address === key)?.pushover;
+    const settings = accounts.find((a) => a.address === key)?.pushover;
     if (!settings || (use !== "rules" && !settings[use]) || !deps.notifierFor) return undefined;
     let notifier = notifiers.get(key);
     if (!notifier) notifiers.set(key, (notifier = deps.notifierFor({ userKey: settings.userKey, appToken: settings.appToken })));
@@ -241,9 +245,12 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     },
   );
 
+  const jobAccount = (account: string) => ({ account, owner: owner(account), mail: mailFor(account) });
   const handlers: ServiceHandlers = {
     async onGmailNotification(notification) {
       owner(notification.emailAddress);
+      // A mailbox that was just connected is set up now rather than by the next daily job.
+      if (deps.mailboxes?.needsSetUp(notification.emailAddress)) await renewWatch(jobAccount(notification.emailAddress), { topicName: config.topicName, onWatched });
       await processor.process(notification);
       const rewrites = rewritesFor(notification.emailAddress);
       if (!rewrites) return;
@@ -257,7 +264,8 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     },
     async onDailyJob() {
       // An account that can't be made ready still has its watch renewed; its mail fails in the second pass, so the job is retried.
-      const accounts = config.accounts.map((a) => ({ account: a.address, owner: owner(a.address), mail: mailFor(a.address) }));
+      await refreshAccounts();
+      const jobs = accounts.map((a) => jobAccount(a.address));
       const deadline = now() + DAILY_JOB_BUDGET_MS;
       let failure: unknown;
       // A real failure is reported over a retry-later, so it is logged and retried as an error.
@@ -265,12 +273,12 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
         if (failure === undefined || (failure instanceof RetryLaterError && !(error instanceof RetryLaterError))) failure = error;
       };
       try {
-        await runDailyJob(accounts, { processor, topicName: config.topicName, now });
+        await runDailyJob(jobs, { processor, topicName: config.topicName, now, onWatched });
       } catch (error) {
         fail(error);
       }
       // Then rules that wait for a forwarding address to confirm, in the account's queue as a "yes" would be.
-      for (const { account } of accounts) {
+      for (const { account } of jobs) {
         try {
           if (!(await deps.changes.listWaiting(account)).length) continue;
           if (now() >= deadline) throw new RetryLaterError("The daily job used its time budget; waiting rules are checked on a retry.");
@@ -284,7 +292,7 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
         }
       }
       // Then what rewrite rules still owe: emails about a pause or a new version, and reading earlier mail.
-      for (const { account } of accounts) {
+      for (const { account } of jobs) {
         try {
           const rewrites = rewritesFor(account);
           if (!rewrites) continue;
@@ -305,7 +313,7 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
           fail(error);
         };
         const waiting: { account: string; attemptedAt: number }[] = [];
-        for (const { account } of accounts) {
+        for (const { account } of jobs) {
           try {
             const { offered, attemptedAt = 0 } = await offers.status(account);
             if (!offered) waiting.push({ account, attemptedAt });
@@ -331,7 +339,11 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
       if (failure !== undefined) throw failure;
     },
   };
-  return { ...handlers, onDailyJob: () => running.run(AbortSignal.timeout(DAILY_JOB_BUDGET_MS), () => handlers.onDailyJob()) };
+  const manages = async (account: string) => {
+    await refreshAccounts();
+    return ownerFor({ accounts }, account) !== undefined;
+  };
+  return { ...handlers, manages, onDailyJob: () => running.run(AbortSignal.timeout(DAILY_JOB_BUDGET_MS), () => handlers.onDailyJob()) };
 }
 
 /**
@@ -374,15 +386,14 @@ export function createRuleSheets(
 }
 
 /**
- * The real dependencies: Gmail, Sheets and Drive through domain-wide
- * delegation, Firestore and Vertex AI as the runtime service account.
+ * The real dependencies: Gmail, Sheets and Drive through the owner's sign-in
+ * or domain-wide delegation (decision 117), Firestore and Vertex AI as the runtime service account.
  * Building them calls nothing.
  */
-export function productionDependencies(config: SifterConfig, options: { fetch?: typeof fetch } = {}): WiringDependencies {
+export function productionDependencies(config: SifterConfig, options: { fetch?: typeof fetch; signIn?: SignInConfig } = {}): WiringDependencies {
   const fetchFn = options.fetch ?? fetch;
-  const tokens = new DelegatedTokenSource({ scopes: DELEGATED_SCOPES, fetch: fetchFn });
-  const sharingTokens = new DelegatedTokenSource({ scopes: [SHARING_SCOPE], fetch: fetchFn });
   const runtime = new RuntimeTokenSource({ fetch: fetchFn });
+  const { tokens, sharingTokens, mailboxes } = mailboxAccess(options.signIn, runtime, fetchFn);
   const firestore = {
     projectId: config.projectId,
     ...(config.firestoreDatabase === undefined ? {} : { databaseId: config.firestoreDatabase }),
@@ -410,7 +421,32 @@ export function productionDependencies(config: SifterConfig, options: { fetch?: 
     rules: new SheetsRuleStore({ tokens, fetch: fetchFn, signal: runningSignal, spreadsheetFor: sheets.spreadsheetFor }),
     backups: new DriveBackupStore({ tokens, fetch: fetchFn, signal: runningSignal }),
     processing: new FirestoreProcessingStateStore(firestore),
+    ...(mailboxes ? { mailboxes } : {}),
     prepareAccount: sheets.prepare,
     notifierFor: (keys) => createPushoverNotifier({ ...keys, fetch: fetchFn }),
   };
+}
+
+/** Where mailboxes' tokens come from: delegation alone, or the owner's sign-in for each mailbox that has one. */
+function mailboxAccess(signIn: SignInConfig | undefined, runtime: RuntimeTokenSource, fetchFn: typeof fetch): { tokens: TokenSource; sharingTokens: TokenSource; mailboxes?: Mailboxes } {
+  const delegated = new DelegatedTokenSource({ scopes: MAILBOX_SCOPES, fetch: fetchFn });
+  const delegatedSharing = new DelegatedTokenSource({ scopes: [SHARING_SCOPE], fetch: fetchFn });
+  if (!signIn) return { tokens: delegated, sharingTokens: delegatedSharing };
+  const asRuntime = { projectId: signIn.projectId, getToken: () => runtime.getToken(), fetch: fetchFn };
+  const store = new FirestoreMailboxStore(asRuntime);
+  const key = new TokenKey(asRuntime);
+  const mailboxes = new Mailboxes(store, signIn);
+  const signedIn = new SignInTokenSource({
+    clientId: signIn.clientId,
+    clientSecret: signIn.clientSecret,
+    fetch: fetchFn,
+    refreshTokenFor: async (account) => {
+      const stored = (await store.get(account))?.refreshToken;
+      return stored === undefined ? undefined : { token: await key.decrypt(account, stored), stored };
+    },
+    onRefused: async (account, stored) => {
+      if (await store.disconnect(account, stored)) log("ERROR", "Google no longer accepts a mailbox's sign-in, so Sifter stopped managing it. Its owner can sign in again.", { account });
+    },
+  });
+  return { tokens: new MailboxTokenSource(mailboxes, signedIn, delegated), sharingTokens: new DelegationOnlyTokenSource(mailboxes, delegatedSharing), mailboxes };
 }

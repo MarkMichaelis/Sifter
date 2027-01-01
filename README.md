@@ -48,7 +48,7 @@ Later phases: newsletter digests and a reader, Outlook (Microsoft Graph), and a 
 
 - **Language:** TypeScript.
 - **Hosting:** one Google Cloud Run service, using Gmail push notifications through Pub/Sub and a daily Cloud Scheduler job. Fits in the free tiers at personal volume.
-- **Access:** Google Workspace domain-wide delegation, authorized once per domain by its admin.
+- **Access:** Google Workspace domain-wide delegation, authorized once per domain by its admin. Signing in with Google, one person at a time, is being added.
 - **AI:** Gemini through Vertex AI by default, with Claude on Vertex AI as an alternative.
 - **Layout:** `core` (provider-neutral rules, query compiler, sender identity), `gmail` (a `MailProvider` implementation), `ai` (an `AiClient` interface), and `service` (Cloud Run entry points).
 

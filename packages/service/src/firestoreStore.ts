@@ -148,6 +148,19 @@ export abstract class FirestoreDocuments {
     return this.retrying((deadline) => this.batchGet(names, deadline));
   }
 
+  /** Every document directly in a top-level collection. */
+  protected async listCollection(collectionId: string): Promise<{ id: string; fields: Fields }[]> {
+    type Found = { document?: { name: string; fields?: Fields }; error?: StatusBody; done?: boolean };
+    const answer = await this.retrying(async (deadline) => {
+      const items = await this.call<Found[]>("runQuery", { structuredQuery: { from: [{ collectionId }] } }, deadline);
+      const streamed = Array.isArray(items) ? items.find((i) => i.error)?.error : undefined;
+      // An answer that stopped partway must not look like a shorter list.
+      if (!Array.isArray(items) || streamed) throw new FirestoreApiError(streamed?.code ?? 503, "runQuery", errorDetail(streamed) || "not a list");
+      return items;
+    });
+    return answer.flatMap(({ document }) => (document ? [{ id: document.name.slice(document.name.lastIndexOf("/") + 1), fields: document.fields ?? {} }] : []));
+  }
+
   /** Runs `attempt` again after a passing failure, until its attempts or its time (`deadline`, epoch ms) run out. */
   private async retrying<T>(attempt: (deadline: number) => Promise<T>): Promise<T> {
     const deadline = this.now() + OPERATION_BUDGET_MS;
