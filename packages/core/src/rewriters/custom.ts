@@ -1,5 +1,5 @@
 import { addressOf, LayoutError, VOID_ELEMENTS, type HtmlDocument, type HtmlToken } from "./html.js";
-import { MAX_REWRITE_BLOCKS, unsafePlaces, type Range, type RewriteBlock, type Rewriter } from "./rewrite.js";
+import { closesParent, MAX_REWRITE_BLOCKS, unsafePlaces, type Range, type RewriteBlock, type Rewriter } from "./rewrite.js";
 
 /**
  * A person's own rewriter, as data (spec: Custom rewriters for each user;
@@ -135,6 +135,10 @@ interface Page {
   text: string;
   /** Where each token's text starts in `text`; one more at the end. */
   offsets: number[];
+  /** How many tokens before each one show something; one more at the end. */
+  shown: number[];
+  /** How many rows each table has. */
+  rows: ReadonlyMap<Element, number>;
 }
 
 const HIDDEN = new Set(["style", "script", "title"]);
@@ -147,8 +151,12 @@ function readPage(document: HtmlDocument): Page {
   const root: Element = { name: "", open: -1, close: tokens.length, parent: undefined, children: [], removable: false };
   const offsets: number[] = [];
   const said: string[] = [];
+  const shown: number[] = [];
+  const rows = new Map<Element, number>();
   let length = 0;
+  let showing = 0;
   const say = (words: string) => {
+    if (words.trim()) showing++;
     said.push(words);
     length += words.length;
   };
@@ -162,15 +170,21 @@ function readPage(document: HtmlDocument): Page {
 
   tokens.forEach((token, i) => {
     offsets.push(length);
+    shown.push(showing);
     const parent = open.at(-1)!;
     if (token.kind === "text") {
       if (!HIDDEN.has(parent.name)) say(decoded(source.slice(token.start, token.end)));
     } else if (token.kind === "open") {
       if (!INLINE.has(token.name)) say(" ");
-      if (token.name === "img") say(`${pictureText(token)} `);
+      if (token.name === "img") {
+        if (!isSpacer(token)) showing++;
+        say(`${pictureText(token)} `);
+      }
       if (VOID_ELEMENTS.has(token.name)) return;
       const element: Element = { name: token.name, open: i, close: i, parent, children: [], removable: !unsafe.has(token.start) };
       parent.children.push(element);
+      const table = token.name === "tr" && tableOf(element);
+      if (table) rows.set(table, (rows.get(table) ?? 0) + 1);
       open.push(element);
       count(token.name, 1);
     } else if (token.kind === "close") {
@@ -193,11 +207,15 @@ function readPage(document: HtmlDocument): Page {
     }
   });
   offsets.push(length);
+  shown.push(showing);
   for (const element of open) element.removable = false;
-  return { document, root, text: said.join(""), offsets };
+  return { document, root, text: said.join(""), offsets, shown, rows };
 }
 
 const textBetween = (page: Page, first: number, last: number) => page.text.slice(page.offsets[first], page.offsets[last + 1]);
+/** Whether a run of tokens shows something: text, or a picture that isn't a spacer. */
+const shows = (page: Page, first: number, last: number) => page.shown[last + 1]! > page.shown[first]!;
+const isSpacer = (picture: HtmlToken) => ["width", "height"].some((size) => Number.parseInt(picture.attributes.get(size) ?? "99", 10) <= 10);
 const pictureText = (token: HtmlToken) => decoded(token.attributes.get("alt") ?? "");
 
 const MANY = Symbol("many");
@@ -238,15 +256,16 @@ function keptEnd(page: Page, kept: readonly string[], element: Element, whole: b
 }
 
 /** A cell may go only from a table of one row: in others, what stands above and below it would no longer be its own. */
-function canGo(element: Element): boolean {
-  return !/^t[dh]$/.test(element.name) || rowsBeside(element.parent!).length === 1;
+function canGo(page: Page, element: Element): boolean {
+  if (!/^t[dh]$/.test(element.name)) return true;
+  const table = tableOf(element.parent!);
+  return table !== undefined && page.rows.get(table) === 1;
 }
 
-/** The rows of the table that a row is in. */
-function rowsBeside(row: Element): Element[] {
-  const body = row.parent!;
-  const table = body.name === "table" ? body : body.parent!;
-  return table.children.flatMap((c) => (c.name === "tr" ? [c] : c.children.filter((r) => r.name === "tr")));
+/** The table that a row is in, if it is where a row belongs. */
+function tableOf(row: Element): Element | undefined {
+  const around = row.parent;
+  return [around, around?.parent].find((e) => e?.name === "table");
 }
 
 /** For each element, the one thing it holds of those given for some of them, or MANY. */
@@ -358,7 +377,7 @@ function linkBlocks(page: Page, identity: Identity, kept: readonly string[] | un
     if (id !== undefined) links.set(element, id);
   }
   const holds = held(page.root, links);
-  const blocks = partsOf(page, holds, (e) => (kept ? keptEnd(page, kept, e, true) !== undefined : canGo(e))).map(({ element, thing: item }) => {
+  const blocks = partsOf(page, holds, (e) => (kept ? keptEnd(page, kept, e, true) !== undefined : canGo(page, e))).map(({ element, thing: item }) => {
     // What holds only this item but can't go whole must say no more than the part, or some of the item would stay.
     let around = element;
     while (!kept && around.parent && !WRAPPERS.has(around.parent.name) && holds.get(around.parent) === item) around = around.parent;
@@ -373,30 +392,36 @@ function linkBlocks(page: Page, identity: Identity, kept: readonly string[] | un
   }
   if (new Set(blocks.map((b) => b.block.item)).size !== blocks.length) throw new LayoutError("item-twice");
   // The engine leaves an email with too many alone.
-  if (!kept && blocks.length <= MAX_REWRITE_BLOCKS) refuseLooseText(page, blocks.map((b) => b.element), holds);
+  if (!kept && blocks.length <= MAX_REWRITE_BLOCKS) {
+    const parts = blocks.map((b) => b.element);
+    refuseLoose(page, parts);
+    refuseGrids(page, parts, holds);
+  }
   return blocks.map((b) => b.block);
 }
 
-/** Whether a run of tokens shows something: text, or a picture that isn't a spacer. */
-function shows(page: Page, first: number, last: number): boolean {
-  if (textBetween(page, first, last).trim()) return true;
-  return page.document.tokens.slice(first, last + 1).some((t) => t.kind === "open" && t.name === "img" && !["width", "height"].some((size) => Number.parseInt(t.attributes.get(size) ?? "99", 10) <= 10));
+/** Refuses a layout in which something of an item seems to stand outside its part, where it would stay and seem to be another item's. */
+function refuseLoose(page: Page, parts: readonly Element[]): void {
+  // What stands between two parts can be a section's heading; between most of them it is the items' own.
+  const loose = parts.slice(1).filter((part, i) => shows(page, parts[i]!.close + 1, part.open - 1)).length;
+  if (loose && loose * 2 > parts.length - 1) throw new LayoutError("text-between-parts");
 }
 
-/** Refuses a layout in which an item's text seems to stand outside its part, where it would stay and seem to be another item's. */
-function refuseLooseText(page: Page, parts: readonly Element[], holds: Held<string>): void {
-  // One text between two parts can be a section's heading; text between most of them is the items' own.
-  const loose = parts.slice(1).filter((part, i) => part.open > parts[i]!.close + 1 && textBetween(page, parts[i]!.close + 1, part.open - 1).trim()).length;
-  if (loose && loose * 2 > parts.length - 1) throw new LayoutError("text-between-parts");
-  // A grid: a row with several items, over or under a row of as many cells with text and no item.
-  const rows = new Set<Element>();
+/** Refuses parts in a layout that says more about them than the elements they are in. */
+function refuseGrids<T>(page: Page, parts: readonly Element[], holds: Held<T>): void {
+  const grids = new Set<Element>();
   for (const part of parts) {
-    let element: Element | undefined = part;
-    while (element && !WRAPPERS.has(element.name) && !(element.name === "tr" && holds.get(element) === MANY)) element = element.parent;
-    if (element?.name === "tr") rows.add(element);
+    for (let e = part.parent; e; e = e.parent) {
+      // A list item or cell with no end tag: where it ends isn't where its element does.
+      if (e.children.some((c) => closesParent(c.name, e!.name))) throw new LayoutError("part-not-whole");
+      if (e.name === "tr" && e.children.filter((c) => holds.has(c)).length > 1) grids.add(e);
+    }
   }
-  for (const row of rows) {
-    if (rowsBeside(row).some((r) => !holds.has(r) && r.children.length === row.children.length && textBetween(page, r.open, r.close).trim())) throw new LayoutError("part-in-grid");
+  if (!grids.size) return;
+  // Right above or below items side by side, a row of several cells with none is about those items.
+  const others = [...elementsIn(page.root)].filter((e) => e.name === "tr" && !holds.has(e) && e.children.filter((c) => shows(page, c.open, c.close)).length > 1);
+  for (const grid of grids) {
+    if (others.some((o) => (o.open > grid.close ? !shows(page, grid.close + 1, o.open - 1) : !shows(page, o.close + 1, grid.open - 1)))) throw new LayoutError("part-in-grid");
   }
 }
 
@@ -415,11 +440,13 @@ function headingBlocks(page: Page, texts: readonly string[], kept: readonly stri
     after = element.close;
   }
   const { tokens } = page.document;
-  const starts = partsOf(page, held(page.root, headings), (e) => (kept ? keptEnd(page, kept, e, false) !== undefined : canGo(e)));
+  const holds = held(page.root, headings);
+  const starts = partsOf(page, holds, (e) => (kept ? keptEnd(page, kept, e, false) !== undefined : canGo(page, e)));
   if (starts.length !== headings.size) throw new LayoutError("heading-place");
   const title = (heading: Element) => textBetween(page, heading.open, heading.close);
   // The engine leaves an email with so many alone, so where each ends doesn't matter.
   if (starts.length > MAX_REWRITE_BLOCKS) return starts.map((s) => blockOf(page, s.element.open, s.element.close, title(s.thing)));
+  if (!kept) refuseGrids(page, starts.map((s) => s.element), holds);
 
   const runs = starts.map(({ element, thing: heading }, i) => {
     const next = starts[i + 1]?.element;
