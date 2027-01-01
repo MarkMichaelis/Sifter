@@ -332,7 +332,7 @@ export const MAX_RECORD_BYTES = 1_000_000;
  * rule it removed and every filter it made, and undoing it records more.
  * A record that outgrew the limit midway would be stuck where it stopped.
  * Reasons never quote names, so this is bounded by the item and filter
- * counts: about 180 KB at Gmail's 1,000 filters (500 merges applied, then undone with every group kept).
+ * counts: about 210 KB at Gmail's 1,000 filters (500 merges applied, then undone with every group kept).
  */
 export const MAX_NEW_RECORD_BYTES = 750_000;
 

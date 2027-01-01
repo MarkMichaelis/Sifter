@@ -2,6 +2,7 @@ export * from "./types.js";
 export * from "./changeStore.js";
 export * from "./ruleStore.js";
 export * from "./importPlanStore.js";
+export { IMPORT_LEASE_MS } from "./importRun.js";
 export * from "./validate.js";
 export * from "./preview.js";
 export { FORWARDING_WAIT_MS, holdsAddress, type ForwardingFilter } from "./forwarding.js";

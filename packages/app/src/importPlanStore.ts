@@ -1,5 +1,6 @@
 import type { Actions, ConsolidationPlan, Criteria } from "@sifter/core";
 import { ChangeConflictError } from "./changeStore.js";
+import type { PlannedFilter } from "./types.js";
 
 /**
  * A plan to take over and consolidate an account's existing filters (spec:
@@ -28,17 +29,27 @@ export interface ImportPlan {
   progress?: ImportProgress;
   /** Set once undoing starts: how far it got, so a retry finishes rather than redoes. */
   undo?: ImportUndoProgress;
+  /** The attempt applying or undoing it now: no other takes it before `leaseUntil`. Gone once the attempt ends. */
+  attempt?: { id: string; leaseUntil: number };
 }
 
-export interface ImportUndoProgress {
+/** What an apply or an undo records about the Gmail filters it makes. */
+export interface FilterRecord {
+  /** Filters it created, so a retry never takes them for ones that existed before. */
+  createdFilterIds: string[];
+  /** Gmail's filters when it started, or last went on with none in the making, each ID shortened (see importRun.ts); missing on a plan started before they were recorded. */
+  filtersBefore?: string[];
+  /** The filter being created, so a retry knows its own even if its ID was never recorded. */
+  creating?: PlannedFilter;
+}
+
+export interface ImportUndoProgress extends FilterRecord {
   /** Removed rules already brought back. */
   restoredRules: string[];
   /** Merge items whose group is already removed. */
   groupsRemoved: number[];
   /** Merge items whose group was changed by a command while an undo that stopped was waiting for its retry, so it was kept, with why. */
   groupsKept?: Array<{ number: number; reason: string }>;
-  /** Filters this undo created, so a retry never takes them for ones that existed before. */
-  createdFilterIds: string[];
 }
 
 export interface RuleSnapshot {
@@ -47,7 +58,7 @@ export interface RuleSnapshot {
   filterIds: string[];
 }
 
-export interface ImportProgress {
+export interface ImportProgress extends FilterRecord {
   /** The item numbers approved, fixed when applying starts. */
   selected: number[];
   /** Items finished. */
@@ -58,8 +69,6 @@ export interface ImportProgress {
   removedRules: string[];
   /** Merge items whose group is already recorded. */
   groupsCreated: number[];
-  /** Filters this apply created, so a retry never takes them for ones that existed before. */
-  createdFilterIds: string[];
   /** The merge item whose group is being made, so a retry takes the group it finds as its own. */
   groupStarted?: number;
   /** The rule being removed, so a retry finishes it even if its record is already gone. */

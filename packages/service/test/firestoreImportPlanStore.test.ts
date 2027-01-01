@@ -157,6 +157,9 @@ describe("the size of a stored record", () => {
     return make(senders);
   }
   const selected = ids.map((_, i) => i + 1);
+  /** As applying and undoing each record Gmail's 1,000 filters, and the filter being made. */
+  const filtersBefore = Array.from({ length: 1000 }, (_, i) => `${i}`.padEnd(10, "x"));
+  const creating = { criteria: { from: ["x".repeat(1500)] }, actions: { skipInbox: true } };
 
   it("leaves room to record every item skipped, though the names are long and non-Latin", async () => {
     const { store } = firestore();
@@ -165,9 +168,9 @@ describe("the size of a stored record", () => {
     await store.replace({
       ...big, version: 2, status: "applied",
       progress: {
-        selected, applied: [], groupsCreated: [], removedRules: [], createdFilterIds: [],
+        selected, applied: [], groupsCreated: [], removedRules: [], createdFilterIds: [], filtersBefore, creating,
         // The longest reason applying gives; reasons name the rule by ID, never by name.
-        skipped: ids.map((id, i) => ({ number: i + 1, reason: "A Gmail filter of a rule it names has changed or gone since the plan was made.", ruleId: id })),
+        skipped: ids.map((id, i) => ({ number: i + 1, reason: "A Gmail filter of a rule it names has changed or gone since the plan was made. Part of it was done before that: 499 of the 500 rules it replaces are removed.", ruleId: id })),
       },
     }, 1);
     expect((await store.get(ACCOUNT, "imp-1"))?.status).toBe("applied");
@@ -179,8 +182,8 @@ describe("the size of a stored record", () => {
     await store.createIfAbsent(big);
     await store.replace({
       ...big, version: 2, status: "undone",
-      progress: { selected, applied: selected, skipped: [], groupsCreated: [], removedRules: [...ids], createdFilterIds: [] },
-      undo: { restoredRules: [...ids], groupsRemoved: [], createdFilterIds: ids.map(filterId) },
+      progress: { selected, applied: selected, skipped: [], groupsCreated: [], removedRules: [...ids], createdFilterIds: [], filtersBefore },
+      undo: { restoredRules: [...ids], groupsRemoved: [], createdFilterIds: ids.map(filterId), filtersBefore, creating },
     }, 1);
     expect((await store.get(ACCOUNT, "imp-1"))?.status).toBe("undone");
   });

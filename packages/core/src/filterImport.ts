@@ -75,8 +75,8 @@ export function importFilter(filter: ExistingFilter): { rule: ImportedRule } | {
   if (c.negatedQuery) criteria.doesNotHave = c.negatedQuery;
   if (c.hasAttachment !== undefined) criteria.hasAttachment = c.hasAttachment;
   if (c.excludeChats !== undefined) criteria.excludeChats = c.excludeChats;
-  if (c.size && c.sizeComparison === "larger") criteria.largerThanBytes = c.size;
-  if (c.size && c.sizeComparison === "smaller") criteria.smallerThanBytes = c.size;
+  if (c.size !== undefined && c.sizeComparison === "larger") criteria.largerThanBytes = c.size;
+  if (c.size !== undefined && c.sizeComparison === "smaller") criteria.smallerThanBytes = c.size;
   const parsedCriteria = Criteria.safeParse(criteria);
   if (!parsedCriteria.success) return { reason: `Its criteria can't be held by a rule: ${parsedCriteria.error.issues.map((i) => i.message).join("; ")}` };
 

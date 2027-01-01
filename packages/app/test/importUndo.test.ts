@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FakeMailProvider } from "@sifter/gmail";
-import { createApp, InMemoryChangeStore, InMemoryImportPlanStore, InMemoryRuleStore, PlanError, type CallerContext } from "../src/index.js";
+import { ChangeBusyError, createApp, IMPORT_LEASE_MS, InMemoryChangeStore, InMemoryImportPlanStore, InMemoryRuleStore, PlanError, type CallerContext } from "../src/index.js";
 
 const ctx: CallerContext = { account: "user@example.com", ownerAddresses: ["user@example.com"], channel: "email" };
 const DAY = 24 * 60 * 60 * 1000;
@@ -11,7 +11,7 @@ function setup() {
   const mail = new FakeMailProvider("user@example.com");
   const rules = new InMemoryRuleStore();
   const plans = new InMemoryImportPlanStore();
-  const time = Date.UTC(2026, 11, 7);
+  let time = Date.UTC(2026, 11, 7);
   const app = createApp({ mail, changes: new InMemoryChangeStore(), rules, backups: { save: async () => "file" }, importPlans: plans, now: () => time });
   const calls: string[] = [];
   const create = mail.createFilter.bind(mail);
@@ -19,7 +19,7 @@ function setup() {
   mail.createFilter = async (criteria, actions) => (calls.push("create"), create(criteria, actions));
   mail.deleteFilter = async (id) => (calls.push(`delete ${id}`), remove(id));
   const recent = (from: string) => mail.addMessage({ headers: { From: from }, internalDate: time - DAY });
-  return { mail, rules, plans, app, calls, recent };
+  return { mail, rules, plans, app, calls, recent, advance: (ms: number) => (time += ms) };
 }
 
 /** A duplicate (item 1), a merge of two senders into a group (item 2) and a Trash conflict (item 3). */
@@ -194,5 +194,54 @@ describe("undoing an applied import plan", () => {
     await t.rules.putRule(ctx.account, { ...before.dup!, actions: { star: true } });
     await expect(t.app.undoImport(ctx, "imp-1")).rejects.toThrow(PlanError);
     expect(await t.rules.getRule(ctx.account, `import-${dup}`)).toMatchObject({ actions: { star: true } });
+  });
+
+  it("keeps a second delivery out while an undo is running", async () => {
+    const t = setup();
+    await planned(t);
+    await t.app.applyImport(ctx, "imp-1");
+    const results = await Promise.allSettled([t.app.undoImport(ctx, "imp-1"), t.app.undoImport(ctx, "imp-1")]);
+    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect((results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason).toBeInstanceOf(ChangeBusyError);
+    expect((await t.app.undoImport(ctx, "imp-1")).status).toBe("undone");
+  });
+
+  it("doesn't claim a hand-made filter made between two attempts, when the second stopped at that filter", async () => {
+    const t = setup();
+    const { before } = await planned(t);
+    await t.app.applyImport(ctx, "imp-1", [1]);
+    const create = t.mail.createFilter;
+    const replace = t.plans.replace.bind(t.plans);
+    // Stops before the first filter is recorded as in the making, then before Gmail is asked.
+    t.plans.replace = async (plan, version) => {
+      if (plan.undo?.creating) throw new Error("Firestore unavailable");
+      return replace(plan, version);
+    };
+    await expect(t.app.undoImport(ctx, "imp-1")).rejects.toThrow(/Firestore unavailable/);
+    t.plans.replace = replace;
+    const { id } = await create(before.dup!.criteria, before.dup!.actions);
+    t.mail.createFilter = async () => {
+      throw new Error("Gmail unavailable");
+    };
+    await expect(t.app.undoImport(ctx, "imp-1")).rejects.toThrow(/Gmail unavailable/);
+    t.mail.createFilter = create;
+    await t.app.undoImport(ctx, "imp-1");
+    expect(await t.rules.getRule(ctx.account, before.dup!.id)).toMatchObject({ filterIds: [id], adoptedFilterIds: [id] });
+  });
+
+  it("owns a filter it made even if its ID was lost before it was recorded", async () => {
+    const t = setup();
+    await planned(t);
+    await t.app.applyImport(ctx, "imp-1", [2]);
+    const replace = t.plans.replace.bind(t.plans);
+    t.plans.replace = async (plan, version) => {
+      if (plan.undo?.createdFilterIds.length || (plan.status === "undoing" && !plan.attempt)) throw new Error("Firestore unavailable");
+      return replace(plan, version);
+    };
+    await expect(t.app.undoImport(ctx, "imp-1")).rejects.toThrow(/Firestore unavailable/);
+    t.plans.replace = replace;
+    t.advance(IMPORT_LEASE_MS + 1);
+    expect((await t.app.undoImport(ctx, "imp-1")).status).toBe("undone");
+    for (const rule of await t.rules.listRules(ctx.account)) expect(rule.adoptedFilterIds).toEqual([]);
   });
 });
