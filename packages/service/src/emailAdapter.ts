@@ -403,7 +403,7 @@ async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comma
     // Errors meant for the person are answered, so a retry doesn't fail the same way forever.
     const lasting = error instanceof PlanError || isPermanent(error);
     const current = lasting ? await deps.app.getChange(ctx, change.id) : undefined;
-    // No attempt holds it (its lease is cleared), yet it can't go back to pending (decision 26): the owner finishes or reverses it (decision 100).
+    // No attempt holds it (its lease is cleared), yet it can't go back to pending (decision 26): the owner finishes or reverses it (decision 104).
     if (current?.status === "applying" && current.progress?.leaseUntil === 0) {
       if (error instanceof PlanError) {
         // What it was planned on has changed, so neither "yes" nor "undo" would get further.

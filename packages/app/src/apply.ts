@@ -31,7 +31,9 @@ export const APPLY_LEASE_MS = 5 * 60_000;
  * failure deletes the filters Sifter created and returns the change to
  * pending; once recording has started (marked on the change, so it holds
  * across attempts), a failure leaves the change applying for a retry to
- * finish, so a record never outlives its filters.
+ * finish, so a record never outlives its filters. An attempt doesn't start
+ * while it can't tell whether another rule uses a filter left by an earlier
+ * one. A cleared lease (0) says that no attempt holds the change.
  */
 export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, changeId: string, expectedVersion: number, options: { finishing?: boolean } = {}): Promise<Change> {
   const stored = await deps.changes.get(ctx.account, changeId);
