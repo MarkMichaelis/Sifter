@@ -35,6 +35,31 @@ describe("a rule that forwards", () => {
     expect(await t.mail.listFilters()).toEqual([]);
   });
 
+  it("matches a header in the Gmail filter that forwards, also when Sifter notifies (#33)", async () => {
+    const t = setup();
+    const criteria = { from: ["billing@acme.example"], header: { name: "X-Kind", value: "invoice" } };
+    t.mail.addMessage({ headers: { From: "billing@acme.example", "X-Kind": "invoice", Subject: "Bill" } });
+    t.mail.addMessage({ headers: { From: "billing@acme.example", "X-Kind": "offer", Subject: "Sale" } });
+    const change = await t.plan({ ...rule, criteria });
+    expect(change.enforcement).toBe("gmail");
+    expect(change.filters).toEqual([{ criteria, actions: expect.objectContaining({ forwardTo: BOOKS }) }]);
+    expect(change.preview.rows.map((r) => r.subject)).toEqual(["Bill"]);
+    const both = await t.plan({ ...rule, criteria, actions: { forwardTo: BOOKS, notify: true, trash: true } }, SAID, "c2");
+    expect(both.enforcement).toBe("sifter");
+    expect(both.filters).toEqual([{ criteria, actions: { forwardTo: BOOKS } }]);
+    expect(both.preview.rows.map((r) => r.subject)).toEqual(["Bill"]);
+  });
+
+  it("warns, and never hands the rule to Sifter, when Gmail misses the replied-to email by its header", async () => {
+    const t = setup();
+    const messageId = t.mail.addMessage({ headers: { From: "billing@acme.example", "X-Kind": "invoice" } });
+    const search = t.mail.search.bind(t.mail);
+    t.mail.search = async (c, o) => (c.header ? { ids: [], estimatedTotal: 0 } : search(c, o));
+    const change = await t.app.planRule(ctx, { ...rule, criteria: { from: ["billing@acme.example"], header: { name: "X-Kind", value: "invoice" } } }, { changeId: "c1", messageId, processInbox: true, ownWords: SAID });
+    expect(change.enforcement).toBe("gmail");
+    expect(change.missesRepliedTo).toEqual(["header"]);
+  });
+
   it("touches no existing mail when forwarding is all it does", async () => {
     const t = setup();
     const old = t.mail.addMessage({ headers: { From: "billing@acme.example" } });
@@ -58,14 +83,31 @@ describe("a rule that forwards", () => {
     await expect(to("user+x@example.com")).rejects.toThrow(/own address/);
   });
 
-  it("refuses to forward nearly everything, to join a group, or to match a header", async () => {
+  it("refuses to forward nearly everything, to join a group, or to match a header Gmail can't check", async () => {
     const t = setup();
     for (const criteria of [{ to: ["user@example.com"] }, { deliveredTo: ["shop@else.example", "User@example.com"] }, { to: ["@example.com"] }, { hasAttachment: true }, { largerThanBytes: 1 }, { category: "primary" }]) {
       await expect(t.plan({ ...rule, criteria }), JSON.stringify(criteria)).rejects.toThrow(/nearly all your mail/);
     }
     await expect(t.plan({ ...rule, group: "Books" })).rejects.toThrow(/can't join a group/);
-    // The filter would ignore the header and forward too much, so two rules are no way out either.
-    await expect(t.plan({ ...rule, criteria: { ...rule.criteria, header: { name: "X-Kind", value: "invoice" } } })).rejects.toThrow(/can't match one\. Match the sender/);
+    // A filter that read the header some other way would forward too much.
+    for (const value of ["a|b", "invoice*", "OR", "from:x"]) {
+      await expect(t.plan({ ...rule, criteria: { ...rule.criteria, header: { name: "X-Kind", value } } }), value).rejects.toThrow(PlanError);
+    }
+    // Some headers are on nearly all mail.
+    for (const criteria of [{}, { to: ["user@example.com"] }]) {
+      await expect(t.plan({ ...rule, criteria: { ...criteria, header: { name: "MIME-Version", value: "1.0" } } })).rejects.toThrow(/A header alone isn't enough/);
+    }
+    // Nor does your own address as the sender, or the group an email came through, narrow it.
+    for (const from of ["user@example.com", "user+shop@example.com", "@example.com"]) {
+      await expect(t.plan({ ...rule, criteria: { from: [from], header: { name: "X-Campaign", value: "spring" } } }), from).rejects.toThrow(/A header alone isn't enough/);
+    }
+    const messageId = t.mail.addMessage({ headers: { From: "'Shop' via Family <family@example.org>", To: "family@example.org", "X-Original-From": "news@shop.example" } });
+    for (const criteria of [
+      { from: ["family@example.org"], header: { name: "X-Original-From", value: "news@shop.example" } },
+      { from: ["@example.org"], header: { name: "X-Campaign", value: "spring" } },
+    ]) {
+      await expect(t.app.planRule(ctx, { ...rule, criteria }, { changeId: "c9", messageId, processInbox: false, ownWords: SAID }), criteria.from[0]).rejects.toThrow(/A header alone isn't enough/);
+    }
     expect((await t.plan({ ...rule, criteria: { to: ["user+shop@example.com"] } })).status).toBe("pending");
   });
 

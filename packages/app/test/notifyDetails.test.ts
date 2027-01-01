@@ -62,13 +62,13 @@ describe("a notifying rule and mail a Gmail filter archived (#214)", () => {
 
   it("leaves archived mail alone for a rule that doesn't notify", async () => {
     const t = await setup({ notify: true });
-    const header = { name: "Tagged", criteria: { from: ["billing@pay.example"], header: { name: "X-Kind", value: "bill" } }, actions: { star: true } };
+    const header = { name: "Tagged", criteria: { from: ["billing@pay.example"], header: { name: "X-Kind", value: "bill!" } }, actions: { star: true } };
     await t.app.planRule(ctx, header, { changeId: "c2", processInbox: false });
     await t.app.apply(ctx, "c2", 1);
-    const archived = t.receive(["UNREAD"], BODY, { "X-Kind": "bill" });
+    const archived = t.receive(["UNREAD"], BODY, { "X-Kind": "bill!" });
     expect(await t.app.enforceRules(ctx, archived)).toEqual(["c1"]);
     expect((await t.mail.getMessage(archived)).labelIds).not.toContain("STARRED");
-    expect((await t.app.enforceRules(ctx, t.receive(["INBOX"], BODY, { "X-Kind": "bill" }))).sort()).toEqual(["c1", "c2"]);
+    expect((await t.app.enforceRules(ctx, t.receive(["INBOX"], BODY, { "X-Kind": "bill!" }))).sort()).toEqual(["c1", "c2"]);
   });
 });
 

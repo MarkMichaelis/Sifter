@@ -97,6 +97,8 @@ export interface Change {
   droppedTo?: string[];
   /** The owner asked for more than this sender, such as its domain, so a later mention of "this sender" doesn't narrow the rule (#208). */
   beyondSender?: true;
+  /** Little but a header Gmail matches narrows the rule, so it always gets a preview (decision 113). */
+  reliesOnHeader?: true;
   /** Words the owner's command has in quotes that the rule uses nowhere (#205). */
   unusedWords?: string[];
   channel: CallerContext["channel"];

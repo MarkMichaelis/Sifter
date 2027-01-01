@@ -1,3 +1,4 @@
+import { gmailHeaderTerm } from "./gmailQuery.js";
 import { allHeaders, domainOf, firstHeader, parseAddressList, parseListId, type HeaderMap } from "./headers.js";
 import type { Actions, Criteria, Enforcement } from "./rules.js";
 
@@ -22,13 +23,13 @@ export function plainSubjectWords(words: string): boolean {
 }
 
 /**
- * Who enforces a rule. A header condition goes to Sifter: Gmail search
- * documents `header:`, but whether filters honor it is untested (issue #33),
- * and a filter that silently matched nothing would look like a working rule.
+ * Who enforces a rule. A Gmail filter can match a header (#33), but only a
+ * value Gmail's search reads as plain text: any other is left to Sifter,
+ * which compares the value itself.
  */
 export function enforcementFor(criteria: Criteria, actions?: Actions): Enforcement {
   // A Gmail filter can't send a notification, and one that trashed the mail first would leave Sifter nothing to see.
-  return criteria.header || actions?.notify ? "sifter" : "gmail";
+  return actions?.notify || (criteria.header && !gmailHeaderTerm(criteria.header)) ? "sifter" : "gmail";
 }
 
 /**

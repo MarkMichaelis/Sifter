@@ -9,7 +9,7 @@ import type { RuleStore, StatusLog, StoredGroup, StoredRule, UnmanagedFilter } f
 import type { ImportPlan, ImportPlanStore } from "./importPlanStore.js";
 import { buildPreview, getIfExists } from "./preview.js";
 import { ChangeNotPendingError, ImportUnfinishedError, PlanError, RuleInput, type CallerContext, type Change } from "./types.js";
-import { checkForwarding, filtersStillForwarding, type ForwardingFilter } from "./forwarding.js";
+import { checkForwarding, filtersStillForwarding, narrowed, type ForwardingFilter } from "./forwarding.js";
 import { echoedRecipients, unusedQuotes } from "./commandCheck.js";
 import { asBodyWords, missedConditions } from "./repliedTo.js";
 import { validateRuleInput } from "./validate.js";
@@ -114,11 +114,11 @@ function membersFor({ address, listId, domain }: SenderIdentity): GroupMember[] 
 
 const isSender = (member: GroupMember, evidence: SenderIdentity) => membersFor(evidence).some((m) => sameMember(m, member));
 
-/** Whether a message's headers alone decide if it meets the criteria. */
-const checkableByHeaders = (criteria: Criteria) => Object.entries(criteria).every(([k, v]) => v === undefined || (SIFTER_CRITERIA.has(k as keyof Criteria) && (k !== "subjectWords" || plainSubjectWords(v as string))));
+/** Whether a message's usual headers alone decide if it meets the criteria. A header of the rule's own is left to Gmail, which may read it more loosely than Sifter. */
+const checkableByHeaders = (criteria: Criteria) => Object.entries(criteria).every(([k, v]) => v === undefined || (k !== "header" && SIFTER_CRITERIA.has(k as keyof Criteria) && (k !== "subjectWords" || plainSubjectWords(v as string))));
 
 /** Whose matching the preview shows: Gmail's for a rule that forwards, since its filter decides what is sent on. */
-const previewedBy = (rule: RuleInput, enforcement: Enforcement): Enforcement => (rule.actions.forwardTo ? "gmail" : enforcement);
+export const previewedBy = (rule: Pick<RuleInput, "actions">, enforcement: Enforcement): Enforcement => (rule.actions.forwardTo ? "gmail" : enforcement);
 
 /**
  * The rule without the recipients the AI made up from its sender (#205). Only
@@ -149,7 +149,7 @@ export function createApp(deps: AppDependencies) {
   async function plan(ctx: CallerContext, input: unknown, messageId: string | undefined, ownWords: readonly string[], senderWords?: readonly string[]) {
     const evidence = await evidenceFor(ctx, messageId);
     let rule = validateRuleInput(forThisSender(input, senderWords, evidence), ctx, evidence);
-    const forwarding = await checkForwarding(deps.mail, ctx, rule, ownWords);
+    const forwarding = await checkForwarding(deps.mail, ctx, rule, ownWords, evidence?.via?.address);
     // A rule joining an existing group takes the group's actions, so the preview shows what will happen.
     const group = rule.group ? await deps.rules.getGroup(ctx.account, rule.group) : undefined;
     if (group) rule = { ...rule, actions: group.actions };
@@ -161,10 +161,14 @@ export function createApp(deps: AppDependencies) {
     if (rule.actions.notify && !deps.notifier) {
       throw new PlanError('Pushover isn\'t set up for this mailbox, so Sifter can\'t send notifications. Add "pushover": { "userKey", "appToken" } to its settings, then send the command again.');
     }
-    const enforcement = enforcementFor(rule.criteria, rule.actions);
-    const matchedBy = previewedBy(rule, enforcement);
-    const preview = await buildPreview(deps.mail, ctx, rule.criteria, matchedBy);
-    const missesRepliedTo = messageId ? await missedConditions(deps.mail, messageId, rule.criteria, matchedBy) : undefined;
+    let enforcement = enforcementFor(rule.criteria, rule.actions);
+    let missesRepliedTo = messageId ? await missedConditions(deps.mail, messageId, rule.criteria, previewedBy(rule, enforcement)) : undefined;
+    if (messageId && missesRepliedTo?.includes("header") && (await sifterFinds(ctx, rule, evidence, messageId, enforcement))) {
+      enforcement = "sifter";
+      missesRepliedTo = undefined;
+    }
+    const preview = await buildPreview(deps.mail, ctx, rule.criteria, previewedBy(rule, enforcement));
+    const reliesOnHeader = rule.criteria.header && enforcement === "gmail" && !narrowed(rule.criteria, ctx, evidence?.via?.address);
     return {
       rule,
       enforcement,
@@ -173,7 +177,25 @@ export function createApp(deps: AppDependencies) {
       ...(evidence && senderWords && asksBeyondSender(senderWords, evidence) ? { beyondSender: true as const } : {}),
       ...(forwarding ? { forwarding } : {}),
       ...(missesRepliedTo ? { missesRepliedTo } : {}),
+      ...(reliesOnHeader ? { reliesOnHeader: true as const } : {}),
     };
+  }
+
+  /**
+   * Whether Sifter's own check finds the replied-to email by a header when
+   * Gmail's search for the same rule misses it, so the rule works only if
+   * Sifter enforces it (decision 113). Never for a rule that forwards:
+   * Gmail's filter does that, so the preview warns instead.
+   */
+  async function sifterFinds(ctx: CallerContext, rule: RuleInput, evidence: SenderIdentity | undefined, messageId: string, enforcement: Enforcement): Promise<boolean> {
+    if (enforcement === "sifter" || rule.actions.forwardTo) return false;
+    try {
+      validateRuleInput(rule, ctx, evidence, "sifter");
+    } catch (error) {
+      if (error instanceof PlanError) return false;
+      throw error;
+    }
+    return (await missedConditions(deps.mail, messageId, rule.criteria, "sifter")) === undefined;
   }
 
   /**
@@ -271,7 +293,7 @@ export function createApp(deps: AppDependencies) {
         ...(change.rule.actions.forwardTo ? [change.rule.actions.forwardTo] : []),
       ], staysWide ? undefined : words);
       // A revised rule needs a new yes, so it no longer waits on the old one; what was found wrong with the old rule goes with it.
-      const { forwarding: _forwarding, waitingSince: _waiting, missesRepliedTo: _misses, movedFromSubject: _moved, droppedTo: _dropped, unusedWords: _unused, beyondSender: _beyond, ...rest } = change;
+      const { forwarding: _forwarding, waitingSince: _waiting, missesRepliedTo: _misses, movedFromSubject: _moved, droppedTo: _dropped, unusedWords: _unused, beyondSender: _beyond, reliesOnHeader: _relies, ...rest } = change;
       const revised: Change = {
         ...rest,
         ...(evidenceMessageId ? { evidenceMessageId } : {}),

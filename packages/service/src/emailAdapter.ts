@@ -12,6 +12,7 @@ import {
   withoutSignOff,
   type Actions,
   type Criteria,
+  type Enforcement,
   type GroupMember,
 } from "@sifter/core";
 import { GmailApiError, type MailMessage, type MailProvider } from "@sifter/gmail";
@@ -28,6 +29,7 @@ import {
   OwnAddressError,
   ImportPlanOverError,
   PlanError,
+  previewedBy,
   type App,
   type CallerContext,
   type Change,
@@ -192,6 +194,9 @@ function confirmOrPreview(deps: EmailAdapterDeps, ctx: CallerContext, confirmed:
   if (!confirmed) return preview(deps, command, change);
   if (change.missesRepliedTo || change.movedFromSubject !== undefined) {
     return preview(deps, command, change, "The rule didn't match the email you replied to as Sifter first read it, so nothing was applied yet.");
+  }
+  if (change.reliesOnHeader) {
+    return preview(deps, command, change, "Some headers are on nearly all mail, so a rule that matches little else waits for your yes. Nothing was applied yet.");
   }
   if (change.droppedTo || change.unusedWords) {
     return preview(deps, command, change, "Sifter may have misread your command, so nothing was applied yet.");
@@ -849,7 +854,7 @@ function previewIntro(change: Change): string[] {
     change.enforcement === "sifter" && change.rule.actions.forwardTo
       ? `Filter: \`${clean(preview.query, 1300)}\` → forward to ${change.rule.actions.forwardTo}. Sifter does the rest itself (${describeActions(withoutForward(change.rule.actions))}), on new inbox mail within about a minute, and only while Sifter is running. Gmail forwards every match, even mail another filter keeps out of your inbox.${change.rule.actions.notify ? ARCHIVED_MAIL : ""}`
       : change.enforcement === "sifter"
-      ? `Sifter checks this rule itself, with no Gmail filter, since Gmail filters can't ${change.rule.criteria.header ? "match the header" : "send a notification"}: \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}. It acts on new inbox mail within about a minute, and only while Sifter is running.${change.rule.actions.notify ? ARCHIVED_MAIL : ""}`
+      ? `Sifter checks this rule itself, with no Gmail filter, since ${change.rule.actions.notify ? "Gmail filters can't send a notification" : "a Gmail filter may not find this header the way Sifter does"}: \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}. It acts on new inbox mail within about a minute, and only while Sifter is running.${change.rule.actions.notify ? ARCHIVED_MAIL : ""}`
       : `Filter: \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}.`,
     ...(change.rule.actions.notify
       ? [
@@ -916,6 +921,9 @@ function matchCell({ found, snippet }: PreviewRow): string {
   return shownParts(found.excerpts[0] ?? found.subject, MAX_EXCERPT_SHOWN).map((p) => (p.hit ? `**${p.text}**` : p.text)).join("").trim();
 }
 
+/** Whose matching the change's preview, and so its link, shows. */
+const matchedBy = (change: Change): Enforcement => previewedBy(change.rule, change.enforcement);
+
 /** The criteria the preview's link searches for: the member's own for a removal, otherwise the rule's. */
 const previewCriteria = (change: Change): Criteria => (change.kind === "remove_member" ? memberCriteria([change.member!]) : change.rule.criteria);
 
@@ -924,7 +932,7 @@ const previewCriteria = (change: Change): Criteria => (change.kind === "remove_m
  * the mailbox, then what the change does, then the matching messages (decision 74).
  */
 export function renderPreview(change: Change): string {
-  const lines = [...linkLines(change.account, previewCriteria(change), "these messages"), `Mailbox: ${change.account}`, "", ...previewIntro(change)];
+  const lines = [...linkLines(change.account, previewCriteria(change), "these messages", matchedBy(change)), `Mailbox: ${change.account}`, "", ...previewIntro(change)];
   const table = previewTable(change);
   if (table) {
     lines.push("", table.caption, "", table.columns.join(" | "));
@@ -934,7 +942,7 @@ export function renderPreview(change: Change): string {
 }
 
 /** What a search looks for, in words, for a link's text: "from acme.example with "invoice" in the subject". */
-function describeSearch(criteria: Criteria): string | undefined {
+function describeSearch(criteria: Criteria, withoutHeader: boolean): string | undefined {
   const parts = [
     criteria.from && `from ${someOf(criteria.from)}`,
     criteria.listId && `from the list ${someOf(criteria.listId)}`,
@@ -943,8 +951,9 @@ function describeSearch(criteria: Criteria): string | undefined {
     criteria.deliveredTo && `delivered to ${someOf(criteria.deliveredTo)}`,
     criteria.subjectWords && `with "${clean(criteria.subjectWords, 80)}" in the subject`,
     criteria.hasWords && `containing "${clean(criteria.hasWords, 80)}"`,
+    criteria.header && !withoutHeader && `with "${clean(criteria.header.value, 80)}" in the ${clean(criteria.header.name, 80)} header`,
   ].filter((part): part is string => !!part);
-  // The header is left out because the link's search leaves it out; excludeChats changes no mail a person reads.
+  // A header the link's search leaves out isn't named; excludeChats changes no mail a person reads.
   const described = new Set(["from", "listId", "to", "cc", "deliveredTo", "subjectWords", "hasWords", "header", "excludeChats"]);
   const more = Object.entries(criteria).some(([key, value]) => !described.has(key) && value !== undefined && value !== false);
   if (!parts.length) return undefined;
@@ -1020,15 +1029,15 @@ const cardLine = (name: string, value: string) => `<div><strong>${escapeHtml(nam
 export function renderPreviewHtml(change: Change, note?: string): string {
   const { preview } = change;
   const p = paragraph;
-  const link = gmailSearchLink(change.account, previewCriteria(change));
+  const link = gmailSearchLink(change.account, previewCriteria(change), matchedBy(change));
   const many = preview.checkedNewest || !preview.total || (!link.missing && link.withoutHeader) ? "messages" : `${preview.total} message${preview.total === 1 ? "" : "s"}`;
-  const linkText = `Open the ${many} ${describeSearch(previewCriteria(change)) ?? (!link.missing && link.withoutHeader ? "the rest of this rule matches" : "this rule matches")} in Gmail`;
+  const linkText = `Open the ${many} ${describeSearch(previewCriteria(change), !link.missing && link.withoutHeader) ?? (!link.missing && link.withoutHeader ? "the rest of this rule matches" : "this rule matches")} in Gmail`;
   const parts = [
     ...(note ? [p(note)] : []),
     link.missing
-      ? linkLines(change.account, previewCriteria(change), "these messages").map(p).join("")
+      ? linkLines(change.account, previewCriteria(change), "these messages", matchedBy(change)).map(p).join("")
       : `<p style="font-size:16px"><a href="${escapeHtml(link.url)}">${escapeHtml(linkText)}</a></p>` +
-        (link.withoutHeader ? p("Gmail can't search the header, so the link shows the mail the rest of the rule matches, which can be more.") : "") +
+        (link.withoutHeader ? p("Sifter checks the header itself, so the link leaves it out and shows the mail the rest of the rule matches, which can be more.") : "") +
         `<p><a href="${escapeHtml(link.phoneUrl)}">On your phone, open them here</a></p>`,
     p(`Mailbox: ${change.account}`),
     ...previewIntro(change).filter((line) => line !== "").map(p),
@@ -1330,24 +1339,24 @@ export function renderGroup(account: string, group: StoredGroup, entries: Stored
  * you use it): for a header rule, the search leaves the header out, so it
  * says the link shows more; a search too long to link is said, not dropped.
  */
-export function linkLines(account: string, criteria: Criteria, what: string): string[] {
-  const link = gmailSearchLink(account, criteria);
+export function linkLines(account: string, criteria: Criteria, what: string, by: Enforcement = "gmail"): string[] {
+  const link = gmailSearchLink(account, criteria, by);
   if (link.missing === "too-long") return [`No Gmail link for ${what}: the search is too long. Search Gmail for the filter above instead.`];
-  if (link.missing === "header-only") return [`No Gmail link for ${what}: Gmail can't search a header, and the rule matches nothing else.`];
+  if (link.missing === "header-only") return [`No Gmail link for ${what}: Sifter checks its header itself, and the rule matches nothing else.`];
   if (link.missing) return [];
   return [
     `Open ${what} in Gmail: ${link.url}`,
     `On your phone: ${link.phoneUrl}`,
-    ...(link.withoutHeader ? ["Gmail can't search the header, so the link shows the mail the rest of the rule matches, which can be more."] : []),
+    ...(link.withoutHeader ? ["Sifter checks the header itself, so the link leaves it out and shows the mail the rest of the rule matches, which can be more."] : []),
   ];
 }
 
 /** An item's Gmail links: in the text part on the next lines, indented, and in the HTML part as a card's line; or why there are none. */
-function itemLink(account: string, criteria: Criteria): Rendered {
-  const link = gmailSearchLink(account, criteria);
+function itemLink(account: string, criteria: Criteria, by: Enforcement = "gmail"): Rendered {
+  const link = gmailSearchLink(account, criteria, by);
   if (link.missing === "account") return { text: "", html: "" };
   if (link.missing) {
-    const why = `no link, ${link.missing === "too-long" ? "the search is too long" : "Gmail can't search a header"}.`;
+    const why = `no link, ${link.missing === "too-long" ? "the search is too long" : "Sifter checks its header itself"}.`;
     return { text: `\n  Gmail: ${why}`, html: cardLine("Gmail", why) };
   }
   const note = link.withoutHeader ? " (without the header)" : "";
@@ -1394,7 +1403,7 @@ function groupItem(account: string, group: StoredGroup, bullet: string): Rendere
 function ruleItem(account: string, rule: StoredRule, withActions = true): Rendered {
   const name = clean(rule.name);
   const query = clean(toGmailSearchQuery(rule.criteria), 300);
-  const link = itemLink(account, rule.criteria);
+  const link = itemLink(account, rule.criteria, previewedBy(rule, rule.enforcement));
   const does = withActions ? describeRuleActions(rule) : "";
   return { text: `- "${name}": \`${query}\`${does ? ` → ${does}` : ""}${link.text}`, html: card("rule", escapeHtml(name), does, [cardLine("Filter", query), link.html]) };
 }
@@ -1498,7 +1507,7 @@ export function renderApplied(change: Change, left?: readonly ForwardingFilter[]
   ];
   if (change.rule.actions.forwardTo) lines.push(`Gmail now sends each new matching email to ${change.rule.actions.forwardTo}.`);
   if (change.processInbox) lines.push(`${result?.processed ?? 0} message${result?.processed === 1 ? "" : "s"} in your inbox updated.`);
-  lines.push(...linkLines(change.account, change.rule.criteria, "the mail it matches"));
+  lines.push(...linkLines(change.account, change.rule.criteria, "the mail it matches", matchedBy(change)));
   lines.push('Reply "undo" to reverse it.');
   return lines.join("\n");
 }

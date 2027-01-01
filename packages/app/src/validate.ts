@@ -6,6 +6,7 @@ import {
   isPublicSuffix,
   isSharedDomain,
   type Criteria,
+  type Enforcement,
   type SenderIdentity,
   signatureCovers,
 } from "@sifter/core";
@@ -101,9 +102,10 @@ const blankQuotes = (text: string) => text.replace(/"[^"]*"/g, '""');
 /**
  * Checks a rule against the schema and the sender invariants the schema
  * can't express (spec: "Same rules for every door"). `evidence` is the
- * identity of the message the command is about, when there is one.
+ * identity of the message the command is about, when there is one;
+ * `enforcement` says who is to enforce the rule, when that is settled.
  */
-export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?: SenderIdentity): RuleInput {
+export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?: SenderIdentity, enforcement?: Enforcement): RuleInput {
   const parsed = RuleInput.safeParse(input);
   if (!parsed.success) throw new PlanError(`That rule isn't valid: ${parsed.error.issues.map((i) => i.message).join("; ")}`);
   const rule = parsed.data;
@@ -183,10 +185,10 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
   }
   const narrowedByContent = hasContentTerm(criteria, own);
 
-  const sifter = enforcementFor(criteria, rule.actions) === "sifter";
-  // Who the refusals below are about: Sifter checks a rule itself when it matches a header or sends a notification.
-  const kind = criteria.header ? "A rule that matches a header" : "A rule that sends a notification";
-  // Sifter checks a header and the From together, so your own address in From narrowed by
+  const sifter = (enforcement ?? enforcementFor(criteria, rule.actions)) === "sifter";
+  // Who the refusals below are about: Sifter checks a rule itself when it sends a notification or matches a header Gmail can't check.
+  const kind = rule.actions.notify ? "A rule that sends a notification" : "A rule that matches this header";
+  // A rule's header and From are checked together, so your own address in From narrowed by
   // a sender header naming someone else is the group-and-original-sender rule (spec: mail that appears to be from you).
   const namesOther = (v: string) => (isAddress(v) ? !owners.has(canonicalAddress(v)) : !ownerDomains.has(v.replace(/^@/, "").toLowerCase()));
   // Only the group a message came through, alone in From, with a header that carries the original sender:
@@ -196,7 +198,7 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
   const originalHeader = !!senderHeader && ORIGINAL_SENDER_HEADERS.has(senderHeader.name.toLowerCase());
   // And the header names the message's own original sender, not anyone else.
   const namesEvidenceOriginal = !!evidence?.address && isAddress(senderHeader?.value ?? "") && canonicalAddress(senderHeader!.value) === canonicalAddress(evidence.address);
-  const narrowedBySender = sifter && fromIsVia && originalHeader && namesEvidenceOriginal && namesOther(senderHeader!.value);
+  const narrowedBySender = fromIsVia && originalHeader && namesEvidenceOriginal && namesOther(senderHeader!.value);
   const ownAddress = !narrowedBySender && from.some((f) => isAddress(f) && owners.has(canonicalAddress(f)));
   const ownDomain = !narrowedBySender && from.some((f) => !isAddress(f) && ownerDomains.has(f.replace(/^@/, "").toLowerCase()));
   if ((ownAddress || ownDomain) && !narrowedByContent) {
@@ -227,8 +229,8 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
       const domain = f.replace(/^@/, "").toLowerCase();
       return originalDomain === domain || originalDomain.endsWith(`.${domain}`);
     });
-    // From is a list of alternatives, so it narrows only when it is the group alone and Sifter checks the header with it.
-    const fromIsGroup = sifter && !!criteria.from?.length && criteria.from.every((a) => isAddress(a) && canonicalAddress(a) === via);
+    // From is a list of alternatives, so it narrows only when it is the group alone and a header is checked with it.
+    const fromIsGroup = (sifter || !!senderHeader) && !!criteria.from?.length && criteria.from.every((a) => isAddress(a) && canonicalAddress(a) === via);
     const narrowedByGroup =
       fromIsGroup || !!criteria.listId || [...(criteria.to ?? []), ...(criteria.deliveredTo ?? [])].some((a) => canonicalAddress(a) === via);
     if (namesOriginal && !narrowedByGroup) {
@@ -244,6 +246,7 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
   if (rule.actions.notifyDetails !== undefined && !rule.actions.notify) {
     throw new PlanError("An amount or date to include in the notification needs the rule to send a notification.");
   }
+  if (rule.group && criteria.header) throw new PlanError("A rule that matches a header can't join a group, which holds only senders and mailing lists. Send it without the group.");
   if (sifter) {
     // Sifter acts only on inbox mail, so it can never rescue a message from spam.
     if (rule.actions.neverSpam) throw new PlanError(`${kind} is checked by Sifter on inbox mail, so it can't keep mail out of spam.`);

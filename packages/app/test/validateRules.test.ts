@@ -169,11 +169,11 @@ describe("addresses and headers", () => {
 });
 
 describe("a rule that Sifter checks itself", () => {
-  const header = { header: { name: "X-Campaign", value: "daily" } };
+  const header = { header: { name: "X-Campaign", value: "a|b" } };
   const notify = { actions: { notify: true } };
 
   it.each([
-    ["A rule that matches a header", header, {}, "a rule that matches a header"],
+    ["A rule that matches this header", header, {}, "a rule that matches this header"],
     ["A rule that sends a notification", {}, notify, "a rule that sends a notification"],
   ])("%s has limits, and says why", (kind, criteria, extra, inSentence) => {
     const from = ["x@one.example"];
@@ -181,7 +181,9 @@ describe("a rule that Sifter checks itself", () => {
     expect(check({ from, ...criteria }, { actions })).toBe("ok");
     expect(check({ from, ...criteria }, { actions: { ...actions, neverSpam: true } })).toBe(`${kind} is checked by Sifter on inbox mail, so it can't keep mail out of spam.`);
     expect(check({ from, ...criteria }, { actions, group: "News" })).toBe(
-      `${kind} is checked by Sifter itself, so it can't join a group, whose senders become Gmail filters. Send it without the group.`,
+      "header" in criteria
+        ? "A rule that matches a header can't join a group, which holds only senders and mailing lists. Send it without the group."
+        : `${kind} is checked by Sifter itself, so it can't join a group, whose senders become Gmail filters. Send it without the group.`,
     );
     expect(check({ from, to: ["B.example"], ...criteria }, { actions })).toBe(`Write the whole domain as @b.example in ${inSentence}.`);
     expect(check({ from, hasAttachment: true, ...criteria }, { actions })).toBe(
@@ -195,6 +197,13 @@ describe("a rule that Sifter checks itself", () => {
 
   it.each([{ to: ["@b.example"] }, { cc: ["b@b.example"] }, { deliveredTo: ["b@b.example"] }, { listId: ["news.b.example"] }])("is enough with %j", (criteria) => {
     expect(check({ ...criteria, ...header })).toBe("ok");
+  });
+
+  it("leaves a header Gmail can check to its filter, without those limits, but not in a group (#33)", () => {
+    const plain = { header: { name: "X-Campaign", value: "daily" } };
+    expect(check(plain)).toBe("ok");
+    expect(check({ ...plain, hasAttachment: true }, { actions: { neverSpam: true } })).toBe("ok");
+    expect(check({ from: ["x@one.example"], ...plain }, { group: "News" })).toMatch(/can't join a group/);
   });
 
   it("sends a link only with a notification, on one line", () => {
