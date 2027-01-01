@@ -34,15 +34,16 @@ const NONE: ReadonlyMap<string, string> = new Map();
 /** Elements whose content is text up to their own closing tag. */
 const RAW_TEXT = new Set(["script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes"]);
 /** Elements that change how what follows is read, which this reader doesn't follow. */
-const UNREADABLE = new Set(["plaintext", "svg", "math", "template", "frameset", "select"]);
+const UNREADABLE = new Set(["plaintext", "svg", "math", "template", "frameset", "select", "noscript"]);
 /** Elements that never have a closing tag. */
 export const VOID_ELEMENTS: ReadonlySet<string> = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
 
-const TAG_NAME = /[^\s\/>]+/y;
-const BEFORE_ATTRIBUTE = /[\s\/]*/y;
-const ATTRIBUTE_NAME = /=?[^\s\/>=]*/y;
-const EQUALS = /\s*=\s*/y;
-const BARE_VALUE = /[^\s>]+/y;
+// HTML's own spaces; "\s" would also match ones that a browser reads as part of a name.
+const TAG_NAME = /[^\t\n\f\r \/>]+/y;
+const BEFORE_ATTRIBUTE = /[\t\n\f\r \/]*/y;
+const ATTRIBUTE_NAME = /=?[^\t\n\f\r \/>=]*/y;
+const EQUALS = /[\t\n\f\r ]*=[\t\n\f\r ]*/y;
+const BARE_VALUE = /[^\t\n\f\r >]+/y;
 
 function match(pattern: RegExp, source: string, at: number): string | undefined {
   pattern.lastIndex = at;
@@ -125,10 +126,12 @@ export function parseHtml(source: string): HtmlDocument {
     if (UNREADABLE.has(tag.name)) throw new LayoutError("html-unreadable-element");
     add(closes ? "close" : "open", start, at, tag.name, closes ? NONE : tag.attributes);
     if (!closes && RAW_TEXT.has(tag.name)) {
-      const closing = new RegExp(`</${tag.name}(?=[\\s/>])`, "gi");
+      const closing = new RegExp(`</${tag.name}(?=[\\t\\n\\f\\r />])`, "gi");
       closing.lastIndex = at;
       const end = closing.exec(source)?.index;
       if (end === undefined) throw new LayoutError("html-unclosed-element");
+      // A comment in a script can hide the script's closing tag from a browser.
+      if (tag.name === "script" && source.slice(at, end).includes("<!--")) throw new LayoutError("html-unreadable-element");
       add("text", at, end);
       at = end;
     }
@@ -158,5 +161,5 @@ export function elementEnd(document: HtmlDocument, open: number): number {
 
 /** An attribute's value with its character references decoded, as far as an address needs: "&" written as a reference. */
 export function addressOf(token: HtmlToken, attribute: string): string | undefined {
-  return token.attributes.get(attribute)?.replace(/&(?:amp;?|#38;?|#x26;?)/gi, "&").trim();
+  return token.attributes.get(attribute)?.replace(/&(?:amp(?:;|(?![a-z0-9=]))|#0*38(?:;|(?!\d))|#x0*26(?:;|(?![0-9a-f])))/gi, "&").trim();
 }

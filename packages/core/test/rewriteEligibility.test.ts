@@ -27,6 +27,7 @@ describe("which emails a rewrite rule may touch", () => {
     ["another server's stamp", { "Authentication-Results": "mx.example.com; dkim=pass header.s=s1 header.b=AbCd1234" }, "signature"],
     ["a failed signature", { "Authentication-Results": "mx.google.com; dkim=fail header.s=s1 header.b=AbCd1234" }, "signature"],
     ["a stamp for another signature", { "Authentication-Results": "mx.google.com; dkim=pass header.s=s1 header.b=ZZZZZZZZ" }, "signature"],
+    ["a forged signature beside the one that passed", { "Authentication-Results": "mx.google.com; dkim=pass header.i=@attacker.example header.s=s1 header.b=AbCd1234" }, "signature"],
     ["another domain's signature", { "DKIM-Signature": "d=zillow.example; s=s1; h=To; b=AbCd1234" }, "signature"],
     ["a signature over part of the body", { "DKIM-Signature": "d=mail.zillow.com; s=s1; h=To; l=10; b=AbCd1234" }, "signature"],
     ["a signature that leaves To out", { "DKIM-Signature": "d=mail.zillow.com; s=s1; h=From:Date; b=AbCd1234" }, "recipient"],

@@ -92,6 +92,12 @@ describe("when the layout isn't the one it knows, the email is left alone", () =
   it.each([
     ["a listing link outside a card", { ...good, html: good.html.replace("<h2>", `<h2><a href="${listingLink("77")}">x</a>`) }, "listing-outside-card"],
     ["a listing hidden in a comment outside a card", { ...good, html: good.html.replace("<h2>", "<!-- https://www.zillow.com/homedetails/77_zpid/ --><h2>") }, "listing-outside-card"],
+    ["a listing whose ID is written in escapes outside a card", { ...good, html: good.html.replace("<h2>", '<h2><a href="https://www.zillow.com/homedetails/77&#95;zpid/"></a>') }, "listing-outside-card"],
+    ["a card that names a second home in escapes", { html: good.html.replace("<h5>", '<h5 title="/77%5Fzpid/">') }, "card-listing-id"],
+    ["a text card with no line of its own", { ...good, text: `${"=".repeat(60)}\nwords\nView this listing -\n${listingLink("11")}\n` }, "text-card"],
+    ["a loose < that would start a tag once the card after it is gone", { html: good.html.replace(card(homes(11)[0]!), `<${card(homes(11)[0]!).trimEnd()}div style="display:none">`) }, "html-content-changed"],
+    ["a card in an open, hidden paragraph that the card's table closes", { html: good.html.replace(card(homes(11)[0]!), `<p style="display:none">${card(homes(11)[0]!)}`) }, "html-block-place"],
+    ["a card straight inside a hidden table that the card's table closes", { html: good.html.replace(card(homes(11)[0]!), `<table style="display:none"><tr>${card(homes(11)[0]!)}<td>`) }, "html-block-place"],
     ["a card with two listings", { html: good.html.replace(listingLink("12"), listingLink("11")) }, "card-listing-id"],
     ["a card whose links go elsewhere", { html: good.html.replaceAll("click.mail.zillow.com/f", "click.mail.zillow.com.example/f") }, "card-listing-id"],
     ["a card whose target is another site", { html: good.html.replaceAll("www.zillow.com%2Fattr%2Femail%2Fhomedetails", "zillow.example%2Fattr%2Femail%2Fhomedetails") }, "card-listing-id"],
@@ -125,6 +131,17 @@ describe("the shared checks on a rewriter's answer", () => {
   });
   it("leaves an email alone that would be left empty, for a rewriter that doesn't trash", async () => {
     expect(await planRewrite({ ...zillow, trashesEmpty: false }, parts, seen(11, 12))).toEqual({ outcome: "failed", check: "nothing-left" });
+  });
+  it("refuses a copy that no longer reads as the same template", async () => {
+    let calls = 0;
+    expect(await plan({ templateOf: (d) => (++calls === 2 ? "other" : zillow.templateOf(d)) })).toEqual({ outcome: "failed", check: "copy-template" });
+  });
+  it("takes time in proportion to the length of a hostile email", async () => {
+    const started = performance.now();
+    for (const filler of ["7".repeat(900_000), "&#".repeat(400_000), "%".repeat(900_000)]) {
+      await planRewrite(zillow, { html: parts.html.replace("<h2>", `<h2>${filler}`), text: `${filler}\n${"View this listing -\n".repeat(30_000)}` }, seen(11));
+    }
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
   it("refuses a copy in which the rewriter finds other blocks", async () => {
     let calls = 0;
