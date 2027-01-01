@@ -19,8 +19,9 @@ This is a **public** repository. Never commit real email content, personal addre
 - `packages/ai`: the `AiClient` interface (Gemini on Vertex AI by default, Claude on Vertex AI as an alternative), the prompt with the replied-to message as escaped untrusted data, and validation of every answer against `core`'s schemas.
 - `packages/app`: the application API both doors call. So far `planRule`, `planRuleChange`, `revise`, previews, the sender invariants, `apply`, `undo`, `planDelete`, `planRemoveMember` and the list reads, over a `ChangeStore` and a `RuleStore`.
 - `packages/sheets`: `SheetsRuleStore`, rules, groups and the log in one Google Sheet per account (values written RAW, rows validated with `core`'s schemas when read).
+- `packages/mcp`: the MCP tools (`createSifterMcpServer`), each mapped to one `app` call, over a per-person `McpSession`; what the owner must confirm on Sifter's page (`Confirmations`). The service that serves it isn't built yet (issue #21).
 - `packages/service/src/emailAdapter.ts`: the email command adapter (interpret, plan, preview reply, yes or revise, confirm).
-- Planned: the rest of the `app` package holding every use case (the one application API), and an `mcp` package exposing it as MCP tools. The email command flow and the MCP tools are both thin adapters over `app`; see **MCP server and the application API** in `docs/phase-1-plan.md`.
+- Planned: the service that serves the MCP tools (`sifter-mcp`), with its sign-in and confirmation page. The email command flow and the MCP tools are both thin adapters over `app`; see **MCP server and the application API** in `docs/phase-1-plan.md`.
 - `infra/Setup-GoogleCloud.ps1`: idempotent Google Cloud setup. Keyless throughout: Workload Identity Federation for GitHub deploys, and domain-wide delegation by the runtime service account signing its own tokens. It also makes the key, the database and the public service for signing in with Google.
 
 Invariants agents must preserve:
