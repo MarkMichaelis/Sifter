@@ -300,6 +300,12 @@ describe("GmailProvider.search", () => {
     expect(requests[0]?.url.searchParams.get("q")).toBe("(list:news.example.com) after:999 before:1002");
   });
 
+  it("searches for one message by its Message-ID, when asked", async () => {
+    const { provider, requests } = harness([at("GET", "/messages", () => json({ messages: [], resultSizeEstimate: 0 }))]);
+    await provider.search({ listId: ["news.example.com"] }, { rfcMessageId: "a1@news.example.com", includeSpamTrash: true });
+    expect(requests[0]?.url.searchParams.get("q")).toBe("(list:news.example.com) rfc822msgid:a1@news.example.com");
+  });
+
   it("searches Trash too, without Spam or Sifter's own trashed mail, when asked", async () => {
     const { provider, requests } = harness([at("GET", "/messages", () => json({ messages: [], resultSizeEstimate: 0 }))]);
     await provider.search({ listId: ["news.example.com"] }, { includeTrash: true });

@@ -1,24 +1,31 @@
 import { Criteria, headersFromList, matchesHeaders, type Enforcement } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
+import { messageIdOf } from "./notify.js";
 import { getIfExists } from "./preview.js";
 
 /** The headers matchesHeaders reads, besides a rule's own header. */
-const MATCHED_HEADERS = ["From", "To", "Cc", "Delivered-To", "List-Id", "Subject"];
+const MATCHED_HEADERS = ["From", "To", "Cc", "Delivered-To", "List-Id", "Subject", "Message-ID"];
+/** How much later than its own date an email without a usable Message-ID may have arrived. */
+const LATE_MS = 60_000;
 
 /**
  * The conditions the replied-to email doesn't meet, when the rule doesn't
  * match it (#204); undefined when it does, or the email is gone. The list is
  * empty when no one condition can be named. Matched as the rule itself is: by
- * headers for one Sifter enforces, else by Gmail's own search, limited to the
- * second the email arrived, so newer mail can't push it off the page.
+ * headers for one Sifter enforces, else by Gmail's own search, limited to that
+ * email, so newer mail can't push it off the page. The limit is its Message-ID,
+ * not its time: Gmail searches by arrival, which for mail through a group can
+ * be seconds after internalDate (#213).
  */
 export async function missedConditions(mail: MailProvider, messageId: string, criteria: Criteria, enforcement: Enforcement): Promise<Array<keyof Criteria> | undefined> {
   const message = await getIfExists(mail, messageId, [...MATCHED_HEADERS, ...(criteria.header ? [criteria.header.name] : [])]);
   if (!message) return undefined;
   const headers = headersFromList(message.headers);
+  const rfcMessageId = messageIdOf(headers);
+  const only = rfcMessageId ? { rfcMessageId } : { receivedSince: message.internalDate - 1000, receivedBefore: message.internalDate + LATE_MS };
   const matches = async (c: Criteria): Promise<boolean> => {
     if (enforcement === "sifter") return matchesHeaders(c, headers);
-    const { ids } = await mail.search(c, { receivedSince: message.internalDate - 1000, receivedBefore: message.internalDate + 1000, includeSpamTrash: true });
+    const { ids } = await mail.search(c, { ...only, includeSpamTrash: true });
     return ids.includes(messageId);
   };
   if (await matches(criteria)) return undefined;

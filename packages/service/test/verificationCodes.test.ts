@@ -62,6 +62,34 @@ describe("pushing verification codes", () => {
     expect(t.notes).toEqual([]);
   });
 
+  it("doesn't push the old code that a reply or a forward quotes (#217)", async () => {
+    const t = setup();
+    const quoted = "I did get this.\n\nOn Mon, Dec 28, 2026 at 8:43 PM Acme <no-reply@acme.example> wrote:\n> Your sign-in code is 482913.";
+    for (const subject of ["Re: Your Acme sign-in code", "RE: Fwd: Your Acme sign-in code", "FW: Your Acme sign-in code", "[External] Re: Your Acme sign-in code", "[EXT] [Acme] Re: Your sign-in code", "Re： Your sign-in code", "Re[2]: Your sign-in code 482913", ...["AW", "WG", "SV", "VS", "VB", "Antw", "Doorst", "TR", "RV", "RES", "ENC", "Rif", "Odp", "VL", "PD"].map((p) => `${p}: Your sign-in code`)]) {
+      expect(await pushVerificationCode(t.deps, t.add({ headers: { Subject: subject }, text: quoted }))).toBe("skipped");
+    }
+    // A reply whose subject was changed still quotes the original.
+    for (const name of ["In-Reply-To", "References"]) {
+      expect(await pushVerificationCode(t.deps, t.add({ headers: { [name]: "<a1@acme.example>", Subject: "That sign-in code" }, text: quoted }))).toBe("skipped");
+    }
+    const outlook = "I did get this.\n\n________________________________\nFrom: Acme <no-reply@acme.example>\nSent: Monday, December 28, 2026 8:52 PM\n\nYour sign-in code is 482913.";
+    expect(await pushVerificationCode(t.deps, t.add({ headers: { "In-Reply-To": "<a1@acme.example>", Subject: "That sign-in code" }, text: outlook }))).toBe("skipped");
+    // A forward whose subject was changed, which has no reply header.
+    const forwarded = "See below.\n\n---------- Forwarded message ---------\nFrom: Acme <no-reply@acme.example>\n\nYour sign-in code is 482913.";
+    expect(await pushVerificationCode(t.deps, t.add({ headers: { Subject: "That sign-in code" }, text: forwarded }))).toBe("skipped");
+    expect(t.notes).toEqual([]);
+  });
+
+  it("still pushes a new code whose sender threads its emails, or whose subject only looks like a reply", async () => {
+    const t = setup();
+    expect(await pushVerificationCode(t.deps, t.add({ headers: { References: "<thread@acme.example>", "In-Reply-To": "<thread@acme.example>" } }))).toBe("pushed");
+    const arrow = { headers: { "In-Reply-To": "<thread@acme.example>" }, text: "Your sign-in code is 482913.  > Manage your account" };
+    expect(await pushVerificationCode(t.deps, t.add(arrow))).toBe("pushed");
+    for (const subject of ["Ref: your sign-in code", "Regarding: your sign-in code", "Acme re: your sign-in code", "Reset: your sign-in code"]) {
+      expect(await pushVerificationCode(t.deps, t.add({ headers: { Subject: subject } }))).toBe("pushed");
+    }
+  });
+
   it("logs and skips when Gmail fails, rather than holding up the account's mail", async () => {
     const t = setup();
     t.mail.getMessage = async () => {
@@ -125,6 +153,7 @@ describe("pushing verification codes", () => {
     expect(await run({ internalDate: NOW - CODE_MAX_AGE_MS - 1 })).toEqual(["Not sent: the email reached Sifter more than 10 minutes after it arrived."]);
     expect(await run({ headers: { "Authentication-Results": "" } })).toEqual(["Not sent: the email isn't signed by its sender's domain, so it could be forged."]);
     expect(await run({ text: "Your sign-in code is in the app." })).toEqual(["Not sent: Sifter found no single code in the email."]);
+    expect(await run({ headers: { Subject: "Re: Your Acme sign-in code" } })).toEqual(["Not sent: the email is a reply or a forward, so the code in it may be an old one."]);
     // Ordinary mail gets no row.
     expect(await run({ headers: { Subject: "Hello" }, text: "Lunch?" })).toEqual([]);
   });
