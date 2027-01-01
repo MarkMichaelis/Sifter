@@ -435,6 +435,78 @@ describe("a personal rule that may move emails to Trash", () => {
     expect(await rewrites().run(ctx, shop("a100", "a200"))).toEqual({ outcome: "trashed" });
   });
 
+  it("doesn't come back by the undo of an old turning off once another rule was approved, running or paused", async () => {
+    await trashing();
+    await rewrites().planOff(ctx, (await state()).rewriter, "off");
+    await yes("off");
+    await planned({ ...ONCE, operation: { kind: "once", days: 7 } }, shop("a100", "a200"), "cmd-9");
+    await yes("cmd-9");
+    await expect(rewrites().undoChange(ctx, "off")).rejects.toThrow(/does something else now/);
+    await store.updateRule(ACCOUNT, (await state()).rewriter, (s) => ({ ...s, paused: "layout" }));
+    await expect(rewrites().undoChange(ctx, "off")).rejects.toThrow(/does something else now/);
+    expect(await rules.listRewrites(ACCOUNT)).toMatchObject([{ definition: { operation: { days: 7 } } }]);
+    expect((await state()).trash).toBeUndefined();
+  });
+
+  it("takes a yes only to the question of the trial that runs, and not while it is paused", async () => {
+    await trial();
+    const ask = async () => {
+      for (let i = 0; i < 3; i++) await rewrites().run(ctx, shop("a100", "a200"));
+      now += 14 * DAY;
+      const asked = (await due("trial"))!;
+      await rewrites().told(ctx, asked.name, asked.notice);
+      return (asked.notice as { changeId: string }).changeId;
+    };
+    const old = await ask();
+    await rewrites().planOff(ctx, (await state()).rewriter, "off");
+    await yes("off");
+    await rewrites().undoChange(ctx, "off");
+    await rewrites().backfill(ctx, Infinity);
+    await expect(yes(old)).rejects.toThrow(/turned off or changed since/);
+    const fresh = await ask();
+    await store.updateRule(ACCOUNT, (await state()).rewriter, (s) => ({ ...s, paused: "layout", owed: [{ kind: "paused", why: "layout" }] }));
+    await expect(yes(fresh)).rejects.toThrow(/is paused/);
+    await yes((await due("paused"))!.resumeId);
+    // Asked again, since the approval is new.
+    await yes((((await due("trial"))!).notice as { changeId: string }).changeId);
+    expect((await state()).trash).toMatchObject({ mode: "on" });
+  });
+
+  it("lists an email that reached Trash only after a list was made, and keeps nothing once all were listed", async () => {
+    await trashing();
+    await rewrites().run(ctx, shop("a100", "a200"));
+    now += 8 * DAY;
+    const trash = mail.trash.bind(mail);
+    const controller = new AbortController();
+    mail.trash = async () => {
+      controller.abort();
+      throw new Error("stopped");
+    };
+    const late = shop("a100", "a200");
+    await expect(rewrites().run(ctx, late, controller.signal)).rejects.toThrow("stopped");
+    mail.trash = trash;
+    const first = (await due("trashed"))!;
+    await rewrites().told(ctx, first.name, first.notice);
+    expect(await rewrites().run(ctx, late)).toEqual({ outcome: "trashed" });
+    now += 8 * DAY;
+    const next = (await due("trashed"))!;
+    expect(next.notice).not.toEqual(first.notice);
+    expect(await rewrites().restoreListed(ctx, (next.notice as { changeId: string }).changeId, "all")).toMatchObject({ restored: [1] });
+    expect(await labels(late)).toContain("INBOX");
+    expect((await state()).trashed!.emails).toEqual([]);
+  });
+
+  it("pauses when 200 wait for one list, and lists them at once", async () => {
+    await trashing();
+    const { rewriter } = await state();
+    const ids = Array.from({ length: 200 }, () => shop("a100", "a200"));
+    await mail.trash(ids);
+    await store.updateRule(ACCOUNT, rewriter, (s) => ({ ...s, trash: { ...s.trash!, peak: 500 }, trashed: { title: "T", from: now, emails: ids.map((id) => ({ id, at: now })) } }));
+    expect(await rewrites().run(ctx, shop("a100", "a200"))).toEqual({ outcome: "left", why: "may-not-trash" });
+    const list = (await due("trashed"))!;
+    expect(await rewrites().emailsIn(ctx, (list.notice as { changeId: string }).changeId)).toHaveLength(200);
+  });
+
   it("notes an email once when the move to Trash stopped halfway", async () => {
     await trashing();
     const trash = mail.trash.bind(mail);

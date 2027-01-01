@@ -38,8 +38,8 @@ export interface RewriteTrash {
   would: RewriteTrashed[];
   /** The most emails the trial labelled in any 24 hours. */
   peak?: number;
-  /** The trial's question was asked. */
-  asked?: true;
+  /** The change that the trial's question is about, once it was asked. */
+  asked?: string;
 }
 
 /** An email by its Gmail ID, and when Sifter handled it. */

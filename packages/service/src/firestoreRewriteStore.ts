@@ -105,10 +105,10 @@ export class FirestoreRewriteStore extends FirestoreDocuments implements Rewrite
   }
 }
 
-/** A preview nobody answered is forgotten; an applied change stays for undo, and so does a request to approve a new version. */
+/** A preview nobody answered is forgotten, and a list of trashed emails after its time; an applied change stays for undo, and so does a request to approve a new version. */
 function changeFields(change: RewriteChange): Fields {
   const fields: Fields = { json: { stringValue: JSON.stringify(change) } };
-  if (change.status === "pending" && change.expiresAt !== undefined) fields["expireAt"] = { timestampValue: new Date(change.expiresAt + PROCESSED_RETENTION_MS).toISOString() };
+  if ((change.status === "pending" || change.kind === "list") && change.expiresAt !== undefined) fields["expireAt"] = { timestampValue: new Date(change.expiresAt + PROCESSED_RETENTION_MS).toISOString() };
   return fields;
 }
 
