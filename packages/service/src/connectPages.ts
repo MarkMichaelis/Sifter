@@ -76,7 +76,7 @@ export const privacy = page(
 <li>Previews waiting for your answer, which are deleted about 30 days after they expire, and applied changes, so that you can undo them.</li>
 <li>Technical logs, which name your address and message IDs but hold no mail content.</li></ul>
 <h2>How to stop</h2>
-<p><a href="/disconnect">Disconnect your mailbox</a> at any time, or remove Sifter on ${PERMISSIONS}. Sifter deletes your stored sign-in when you disconnect, or when Google next refuses it. To have the remaining records deleted too, ask the person who runs this Sifter for you.</p>`,
+<p><a href="/disconnect">Disconnect your mailbox</a> at any time, or remove Sifter on ${PERMISSIONS}. Sifter deletes your stored sign-in when you disconnect, or when Google next refuses it. It remembers your address as disconnected, so that it stays away. To have the remaining records deleted too, ask the person who runs this Sifter for you.</p>`,
 );
 
 export function connected(address: string, watching: boolean): string {
