@@ -67,13 +67,15 @@ function passingSignatures(headers: HeaderMap): Signature[] {
       const start = /^[A-Za-z0-9+\/=]{6,}$/.exec(stamped(part, "b") ?? "")?.[0];
       return identity && selector && start ? [{ identity, selector, start }] : [];
     });
-  return allHeaders(headers, "DKIM-Signature").flatMap((value) => {
-    const tags = tagsOf(value);
-    const domain = tags.get("d")?.toLowerCase();
-    const covers = new Set((tags.get("h") ?? "").split(":").map((h) => h.trim().toLowerCase()));
-    if (!domain) return [];
-    const isPassed = passed.some((p) => (p.identity === domain || p.identity.endsWith(`.${domain}`)) && p.selector === tags.get("s")?.toLowerCase() && tags.get("b")?.startsWith(p.start));
-    return isPassed && !tags.has("l") ? [{ domain, covers }] : [];
+  const signatures = allHeaders(headers, "DKIM-Signature").map(tagsOf);
+  return passed.flatMap((p) => {
+    // Two that fit one result: one of them may be a forgery with other tags, and the stamp doesn't say which one passed.
+    const fitting = signatures.filter((tags) => tags.get("s")?.toLowerCase() === p.selector && tags.get("b")?.startsWith(p.start));
+    const [tags] = fitting;
+    const domain = tags?.get("d")?.toLowerCase();
+    if (fitting.length !== 1 || !tags || !domain || tags.has("l")) return [];
+    if (p.identity !== domain && !p.identity.endsWith(`.${domain}`)) return [];
+    return [{ domain, covers: new Set((tags.get("h") ?? "").split(":").map((h) => h.trim().toLowerCase())) }];
   });
 }
 
