@@ -49,9 +49,12 @@ export type RewriteDraft = z.infer<typeof RewriteDraft>;
 
 const MAX_DEFINITION = 4_096;
 
+/** A List-ID as lists write it. The sender chooses it and it names the rule, so one that could read as an address or a sentence is refused. */
+const ListId = z.string().max(200).regex(/^[a-z0-9._+=-]+$/, "must be a plain List-ID");
+
 /** A personal rewriter as it is stored (spec: Custom rewriters for each user, item 1). */
 export const RewriteDefinition = z
-  .object({ domain: Host, listId: z.string().min(1).max(200).optional(), ...drafted })
+  .object({ domain: Host, listId: ListId.optional(), ...drafted })
   .strict()
   .refine(fits, NEEDS_ID)
   .refine((d) => Buffer.byteLength(JSON.stringify(d)) <= MAX_DEFINITION, { message: "is too long" });
@@ -88,7 +91,7 @@ export function sampleSender(headers: HeaderMap, options: { addresses: readonly 
   const domain = signed.signingDomain;
   if (isSharedDomain(domain)) {
     const listId = parseListId(allHeaders(headers, "List-ID")[0]);
-    const pinned = listId !== undefined && listId.length <= 200 && rewriteEligibility(headers, { ...options, senderDomains: [domain], aligned: true, listId }).eligible;
+    const pinned = listId !== undefined && ListId.safeParse(listId).success && rewriteEligibility(headers, { ...options, senderDomains: [domain], aligned: true, listId }).eligible;
     return pinned ? { domain, listId } : { refused: "shared" };
   }
   const isOwn = options.addresses.some((a) => domainOf(a) === domain || domainOf(a).endsWith(`.${domain}`) || domain.endsWith(`.${domainOf(a)}`));

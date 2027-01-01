@@ -154,6 +154,17 @@ describe("a personal rewrite rule", () => {
     expect(await rewrites().run(ctx, receive(recommended(homes(1, 2)), { signer: "zillow.com" }))).toEqual({ outcome: "left", why: "template" });
   });
 
+  it("still runs beside a rule whose row was deleted by hand", async () => {
+    await rewrites().planOn(ctx, "zillow-listings", "z");
+    await yes("z");
+    await rules.deleteRewrite(ACCOUNT, "rewrite-zillow-listings");
+    const alerts = { from: "Zillow <alerts@mail.zillow.com>", signer: "zillow.com" };
+    await turnOn(MARKED, receive(stories([{ title: "One" }, { title: "Two (Sponsor)" }, { title: "Last" }]), alerts));
+    const email = stories([{ title: "Three" }, { title: "Four (Sponsor)" }, { title: "Five" }]);
+    expect(await rewrites().run(ctx, receive(email, alerts))).toEqual({ outcome: "replaced" });
+    expect(await rewrites().run(ctx, receive(email, { ...alerts, signer: "other.example" }))).toEqual({ outcome: "left", why: "signature" });
+  });
+
   it("is replaced only after it was turned off", async () => {
     const sample = receive(items(["a100", "a200"]), SHOP);
     const other: RewriteDraft = { ...ONCE, operation: { kind: "once", days: 7 } };
@@ -220,6 +231,8 @@ describe("the sample and the dry run", () => {
     expect(await refusal(receive(parts, { ...SHOP, to: "someone@example.net" }))).toEqual({ refused: "recipient" });
     expect(await refusal(receive(parts, { from: "Colleague <c@example.com>", signer: "example.com" }))).toEqual({ refused: "own" });
     expect(await refusal(receive(parts, { from: "N <n@substack.com>", signer: "substack.com" }))).toEqual({ refused: "shared" });
+    // The list's own name is the sender's to choose, and would be the rule's.
+    expect(await refusal(receive(parts, { from: "N <n@substack.com>", signer: "substack.com", covers: "To:Date:Subject:From:List-ID", extra: ["List-ID: <locked.sign-in-at-https://evil.example/login?x=1>"] }))).toEqual({ refused: "shared" });
     expect(await refusal(receive({ ...parts, html: `${parts.html}<!--${"x".repeat(2_000_001)}-->` }, SHOP))).toEqual({ refused: "size" });
     expect(await refusal(receive(parts, { ...SHOP, messageId: `<${"a".repeat(40)}@rewrite.sifter.invalid>` }))).toEqual({ refused: "sifter" });
     // One the owner just deleted is fine.
