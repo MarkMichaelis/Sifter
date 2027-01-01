@@ -1,5 +1,5 @@
 import { addressOf, LayoutError, VOID_ELEMENTS, type HtmlDocument, type HtmlToken } from "./html.js";
-import { canStandIn, MAX_REWRITE_BLOCKS, opensParagraph, type Range, type RewriteBlock, type Rewriter } from "./rewrite.js";
+import { MAX_REWRITE_BLOCKS, unsafePlaces, type Range, type RewriteBlock, type Rewriter } from "./rewrite.js";
 
 /**
  * A person's own rewriter, as data (spec: Custom rewriters for each user;
@@ -36,7 +36,7 @@ export interface CustomBlock extends RewriteBlock {
   title: string;
   /** Everything it says. */
   says: string;
-  /** Never removed: its end isn't certain, or it holds an unsubscribe link. */
+  /** Never removed: its end isn't certain, or it holds an unsubscribe link or styles for the rest of the page. */
   keep: boolean;
 }
 
@@ -49,6 +49,8 @@ const MAX_LINES = 5_000;
 const MAX_LETTERS = 5_000;
 /** A title shorter than this, in letters, says nothing when the text part has it too. */
 const MIN_TITLE = 8;
+/** A text part that shows none of the parts holds at most this many letters. */
+const MAX_OTHER_TEXT = 500;
 /** A heading given by its text is at most this long. */
 const MAX_HEADING = 200;
 
@@ -81,9 +83,9 @@ export function customRewriter(name: string, definition: CustomDefinition, optio
     findBlocks(document, text, kept) {
       const page = readPage(document);
       const blocks = definition.blocks.kind === "links" ? linkBlocks(page, identityOf(definition.blocks), kept) : headingBlocks(page, definition.blocks.texts ?? [], kept);
-      if (operation.kind === "marked") for (const b of blocks) b.sponsored = !b.keep && endsWith(b.title, operation.marker);
       // The engine leaves an email with so many blocks alone.
-      if (text !== undefined && blocks.length <= MAX_REWRITE_BLOCKS) matchText(blocks, text, definition.blocks.kind === "links" ? identityOf(definition.blocks) : undefined);
+      if (text !== undefined && blocks.length <= MAX_REWRITE_BLOCKS) matchText(blocks, text, definition.blocks.kind === "links" ? identityOf(definition.blocks) : undefined, kept !== undefined);
+      if (operation.kind === "marked") for (const b of blocks) b.sponsored = !b.keep && endsWith(b.title, operation.marker);
       return blocks;
     },
 
@@ -150,8 +152,9 @@ function readPage(document: HtmlDocument): Page {
     said.push(words);
     length += words.length;
   };
-  /** The open elements, how many of each name, and whether a paragraph is open. */
-  const open: { element: Element; inParagraph: boolean }[] = [{ element: root, inParagraph: false }];
+  const unsafe = unsafePlaces(document);
+  /** The open elements, and how many of each name. */
+  const open = [root];
   const counts = new Map<string, number>();
   /** Elements up to this depth aren't whole: something in them isn't closed in order. */
   let broken = 0;
@@ -159,23 +162,23 @@ function readPage(document: HtmlDocument): Page {
 
   tokens.forEach((token, i) => {
     offsets.push(length);
-    const { element: parent, inParagraph } = open.at(-1)!;
+    const parent = open.at(-1)!;
     if (token.kind === "text") {
       if (!HIDDEN.has(parent.name)) say(decoded(source.slice(token.start, token.end)));
     } else if (token.kind === "open") {
       if (!INLINE.has(token.name)) say(" ");
       if (token.name === "img") say(`${pictureText(token)} `);
       if (VOID_ELEMENTS.has(token.name)) return;
-      const element: Element = { name: token.name, open: i, close: i, parent, children: [], removable: canStandIn(token.name, parent.name, inParagraph) };
+      const element: Element = { name: token.name, open: i, close: i, parent, children: [], removable: !unsafe.has(token.start) };
       parent.children.push(element);
-      open.push({ element, inParagraph: opensParagraph(token.name, inParagraph) });
+      open.push(element);
       count(token.name, 1);
     } else if (token.kind === "close") {
       if (!INLINE.has(token.name)) say(" ");
       // It closes nothing, so what holds it isn't closed in order.
       if (!counts.get(token.name)) return void (broken = open.length);
       for (;;) {
-        const { element } = open.pop()!;
+        const element = open.pop()!;
         count(element.name, -1);
         element.close = i;
         if (open.length < broken) {
@@ -190,7 +193,7 @@ function readPage(document: HtmlDocument): Page {
     }
   });
   offsets.push(length);
-  for (const { element } of open) element.removable = false;
+  for (const element of open) element.removable = false;
   return { document, root, text: said.join(""), offsets };
 }
 
@@ -220,12 +223,30 @@ function partsOf<T>(page: Page, holds: Held<T>, fits: (element: Element) => bool
 
 /**
  * In a copy, a part may stand alone where others stood beside it, so its
- * outermost element could be a wider one than in the original. There a part
- * is an element that starts as one of those `kept` does: the source that
- * starts at it, or undefined.
+ * outermost element could be a wider one than in the original. There, a part
+ * is an element that starts as one of those `kept` does. Gives the end of
+ * that source, or undefined; `whole` when the element must be all of it.
  */
-function keptAt(page: Page, kept: readonly string[], element: Element): string | undefined {
-  return kept.find((k) => page.document.source.startsWith(k, page.document.tokens[element.open]!.start));
+function keptEnd(page: Page, kept: readonly string[], element: Element, whole: boolean): number | undefined {
+  const { source, tokens } = page.document;
+  const start = tokens[element.open]!.start;
+  const length = tokens[element.close]!.end - start;
+  const room = (tokens[element.parent!.close]?.start ?? source.length) - start;
+  // By length first: a sender can make a great many elements start alike.
+  const found = kept.find((k) => (whole ? k.length === length : k.length >= length && k.length <= room) && source.startsWith(k, start));
+  return found === undefined ? undefined : start + found.length;
+}
+
+/** A cell may go only from a table of one row: in others, what stands above and below it would no longer be its own. */
+function canGo(element: Element): boolean {
+  return !/^t[dh]$/.test(element.name) || rowsBeside(element.parent!).length === 1;
+}
+
+/** The rows of the table that a row is in. */
+function rowsBeside(row: Element): Element[] {
+  const body = row.parent!;
+  const table = body.name === "table" ? body : body.parent!;
+  return table.children.flatMap((c) => (c.name === "tr" ? [c] : c.children.filter((r) => r.name === "tr")));
 }
 
 /** For each element, the one thing it holds of those given for some of them, or MANY. */
@@ -249,10 +270,14 @@ function* elementsIn(root: Element): Generator<Element> {
   }
 }
 
-/** Whether a run of tokens offers to unsubscribe. */
-function unsubscribes(page: Page, first: number, last: number): boolean {
-  if (/unsubscribe/i.test(textBetween(page, first, last))) return true;
-  return page.document.tokens.slice(first, last + 1).some((t) => t.kind === "open" && t.name === "a" && /unsubscribe/i.test(t.attributes.get("href") ?? ""));
+const UNSUBSCRIBE = /unsubscribe/i;
+/** Elements whose effect reaches past the part they are in. */
+const PAGE_WIDE = new Set(["style", "link", "base", "meta"]);
+
+/** Whether a run of tokens offers to unsubscribe, or holds something the rest of the page needs. */
+function isNeeded(page: Page, first: number, last: number): boolean {
+  if (UNSUBSCRIBE.test(textBetween(page, first, last))) return true;
+  return page.document.tokens.slice(first, last + 1).some((t) => t.kind === "open" && (PAGE_WIDE.has(t.name) || (t.name === "a" && UNSUBSCRIBE.test(t.attributes.get("href") ?? ""))));
 }
 
 function blockOf(page: Page, first: number, last: number, title: string, certain = true): CustomBlock {
@@ -261,7 +286,7 @@ function blockOf(page: Page, first: number, last: number, title: string, certain
     html: { start: tokens[first]!.start, end: tokens[last]!.end },
     title: spaced(title),
     says: spaced(textBetween(page, first, last)),
-    keep: !certain || unsubscribes(page, first, last),
+    keep: !certain || isNeeded(page, first, last),
   };
 }
 
@@ -333,11 +358,11 @@ function linkBlocks(page: Page, identity: Identity, kept: readonly string[] | un
     if (id !== undefined) links.set(element, id);
   }
   const holds = held(page.root, links);
-  const blocks = partsOf(page, holds, (e) => !kept || keptAt(page, kept, e)?.length === tokens[e.close]!.end - tokens[e.open]!.start).map(({ element, thing: item }) => {
+  const blocks = partsOf(page, holds, (e) => (kept ? keptEnd(page, kept, e, true) !== undefined : canGo(e))).map(({ element, thing: item }) => {
     // What holds only this item but can't go whole must say no more than the part, or some of the item would stay.
     let around = element;
     while (!kept && around.parent && !WRAPPERS.has(around.parent.name) && holds.get(around.parent) === item) around = around.parent;
-    if (textBetween(page, around.open, element.open - 1).trim() || textBetween(page, element.close + 1, around.close).trim()) throw new LayoutError("part-not-whole");
+    if (shows(page, around.open, element.open - 1) || shows(page, element.close + 1, around.close)) throw new LayoutError("part-not-whole");
     const titles = [...elementsIn(element), element].filter((e) => links.has(e)).map((e) => textBetween(page, e.open, e.close));
     return { element, block: { ...blockOf(page, element.open, element.close, titles.find((t) => t.trim()) ?? ""), item } };
   });
@@ -347,7 +372,32 @@ function linkBlocks(page: Page, identity: Identity, kept: readonly string[] | un
     if (!blocks[inBlock] || blocks[inBlock]!.element.open > link.open) throw new LayoutError("link-outside-part");
   }
   if (new Set(blocks.map((b) => b.block.item)).size !== blocks.length) throw new LayoutError("item-twice");
+  // The engine leaves an email with too many alone.
+  if (!kept && blocks.length <= MAX_REWRITE_BLOCKS) refuseLooseText(page, blocks.map((b) => b.element), holds);
   return blocks.map((b) => b.block);
+}
+
+/** Whether a run of tokens shows something: text, or a picture that isn't a spacer. */
+function shows(page: Page, first: number, last: number): boolean {
+  if (textBetween(page, first, last).trim()) return true;
+  return page.document.tokens.slice(first, last + 1).some((t) => t.kind === "open" && t.name === "img" && !["width", "height"].some((size) => Number.parseInt(t.attributes.get(size) ?? "99", 10) <= 10));
+}
+
+/** Refuses a layout in which an item's text seems to stand outside its part, where it would stay and seem to be another item's. */
+function refuseLooseText(page: Page, parts: readonly Element[], holds: Held<string>): void {
+  // One text between two parts can be a section's heading; text between most of them is the items' own.
+  const loose = parts.slice(1).filter((part, i) => part.open > parts[i]!.close + 1 && textBetween(page, parts[i]!.close + 1, part.open - 1).trim()).length;
+  if (loose && loose * 2 > parts.length - 1) throw new LayoutError("text-between-parts");
+  // A grid: a row with several items, over or under a row of as many cells with text and no item.
+  const rows = new Set<Element>();
+  for (const part of parts) {
+    let element: Element | undefined = part;
+    while (element && !WRAPPERS.has(element.name) && !(element.name === "tr" && holds.get(element) === MANY)) element = element.parent;
+    if (element?.name === "tr") rows.add(element);
+  }
+  for (const row of rows) {
+    if (rowsBeside(row).some((r) => !holds.has(r) && r.children.length === row.children.length && textBetween(page, r.open, r.close).trim())) throw new LayoutError("part-in-grid");
+  }
 }
 
 // --- Parts under a heading ---
@@ -365,7 +415,7 @@ function headingBlocks(page: Page, texts: readonly string[], kept: readonly stri
     after = element.close;
   }
   const { tokens } = page.document;
-  const starts = partsOf(page, held(page.root, headings), (e) => !kept || keptAt(page, kept, e) !== undefined);
+  const starts = partsOf(page, held(page.root, headings), (e) => (kept ? keptEnd(page, kept, e, false) !== undefined : canGo(e)));
   if (starts.length !== headings.size) throw new LayoutError("heading-place");
   const title = (heading: Element) => textBetween(page, heading.open, heading.close);
   // The engine leaves an email with so many alone, so where each ends doesn't matter.
@@ -375,7 +425,7 @@ function headingBlocks(page: Page, texts: readonly string[], kept: readonly stri
     const next = starts[i + 1]?.element;
     const siblings = element.parent!.children;
     if (kept) {
-      const end = tokens[element.open]!.start + keptAt(page, kept, element)!.length;
+      const end = keptEnd(page, kept, element, false);
       const last = siblings.find((s) => tokens[s.close]?.end === end);
       if (!last) throw new LayoutError("copy-part");
       return { element, heading, last, certain: true };
@@ -408,6 +458,7 @@ interface Line extends Range {
   to: number;
   blank: boolean;
   addresses: string[];
+  unsubscribes: boolean;
 }
 
 const ADDRESS = /https?:\/\/[^\s<>()[\]"]+/gi;
@@ -423,19 +474,20 @@ function lettersOf(text: string): string {
 }
 
 /** Gives each block its lines in the text part, which must say the same as the block, in the same order and as often. */
-function matchText(blocks: readonly CustomBlock[], text: string, identity: Identity | undefined): void {
+function matchText(blocks: readonly CustomBlock[], text: string, identity: Identity | undefined, isCopy: boolean): void {
   const lines: Line[] = [];
   const letters: string[] = [];
   let at = 0;
   let count = 0;
   for (const line of text.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
     const own = lettersOf(line);
-    lines.push({ start: at, end: at + line.length, from: count, to: count + own.length, blank: !line.trim(), addresses: line.match(ADDRESS) ?? [] });
+    lines.push({ start: at, end: at + line.length, from: count, to: count + own.length, blank: !line.trim(), addresses: line.match(ADDRESS) ?? [], unsubscribes: UNSUBSCRIBE.test(line) });
     letters.push(own);
     at += line.length;
     count += own.length;
   }
-  if (lines.length > MAX_LINES) throw new LayoutError("text-length");
+  // A copy has the note's lines too.
+  if (lines.length > MAX_LINES + (isCopy ? 3 : 0)) throw new LayoutError("text-length");
   const all = letters.join("");
   const saying = lines.flatMap((l, i) => (l.to > l.from ? [i] : []));
   const ends = new Map(saying.map((i) => [lines[i]!.to, i]));
@@ -449,7 +501,10 @@ function matchText(blocks: readonly CustomBlock[], text: string, identity: Ident
   const wanted = blocks.map((b) => lettersOf(b.says));
   if (wanted.some((w) => w.length > MAX_LETTERS)) throw new LayoutError("part-length");
   // A text part such as "See this email in your browser" shows none of the parts, so it stays as it is.
-  const mentions = lines.some((l) => l.addresses.some((a) => identity?.(a) !== undefined)) || blocks.some((b) => lettersOf(b.title).length >= MIN_TITLE && all.includes(lettersOf(b.title)));
+  const mentions =
+    all.length > MAX_OTHER_TEXT + (isCopy ? 100 : 0) ||
+    lines.some((l, i) => l.addresses.some((a) => identity?.(a) !== undefined) || (letters[i]!.length >= MIN_TITLE && wanted.some((w) => w.includes(letters[i]!)))) ||
+    blocks.some((b) => lettersOf(b.title).length >= MIN_TITLE && all.includes(lettersOf(b.title)));
   if (!mentions && !wanted.some((w) => w && runsOf(w).length)) return;
   const runs = new Map<string, { first: number; last: number }[]>();
   let free = 0;
@@ -463,18 +518,19 @@ function matchText(blocks: readonly CustomBlock[], text: string, identity: Ident
     }
     let { first, last } = runs.get(words)!.shift()!;
     if (first < free) throw new LayoutError("text-order");
-    const isOwn = (line: Line) => line.to === line.from && line.addresses.length > 0 && line.addresses.every((a) => block.item !== undefined && identity?.(a) === block.item);
+    const isOwn = (line: Line) => !line.unsubscribes && line.to === line.from && line.addresses.length > 0 && line.addresses.every((a) => block.item !== undefined && identity?.(a) === block.item);
     // Lines that hold only an address: its own, above or below it, or any that follows at once.
     for (let n = first - 1; n >= free && (lines[n]!.blank || isOwn(lines[n]!)); n--) if (!lines[n]!.blank) first = n;
     for (let n = last + 1; n < lines.length; n++) {
       const line = lines[n]!;
       if (line.blank) continue;
-      if (!isOwn(line) && !(n === last + 1 && line.to === line.from && line.addresses.length)) break;
+      if (!isOwn(line) && !(n === last + 1 && line.to === line.from && line.addresses.length && !line.unsubscribes)) break;
       last = n;
     }
     // The blank lines after it go with it.
     while (lines[last + 1]?.blank) last++;
     block.text = { start: lines[first]!.start, end: lines[last]!.end };
+    if (lines.slice(first, last + 1).some((l) => l.unsubscribes)) block.keep = true;
     free = last + 1;
   });
   if (!identity) return;

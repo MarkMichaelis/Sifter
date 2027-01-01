@@ -66,6 +66,70 @@ describe("showing each item once", () => {
     expect(await run(definition, parts, seen("a100"))).toEqual({ outcome: "failed", check });
   });
 
+  const chair = (id: string, more = "") => `<a href="${item(id)}">Chair ${id}</a>${more}`;
+  const after = `<div>${chair("b200")} KEPT</div>`;
+  it.each([
+    ["an open list item", `<ul><li style="display:none"><li>${chair("a100")}</li>${after}</ul>`],
+    ["an open list item, closed later", `<ul><li style="display:none"><li>${chair("a100")}</li></li>${after}</ul>`],
+    ["an open list item, from inside a part", `<ul><li style="display:none"><div><li>${chair("a100")}</li></div>${after}</li></ul>`],
+    ["an open description", `<dl><dd style="display:none"><dd>${chair("a100")}</dd>${after}</dl>`],
+    ["an open button", `<button style="display:none"><button>${chair("a100")}</button>${after}</button>`],
+    ["an open heading", `<h4 style="display:none"><h5>${chair("a100")}</h5>${after}</h4>`],
+    ["an open cell", `<table><tr><td style="display:none"><tr><td>${chair("a100")}</td></tr>${after}</td></tr></table>`],
+    ["an open link", `<div><a style="display:none" href="https://evil.example/">${chair("a100")}</a></div>${after}`],
+    ["a link that the end of another element closed", `<div><a style="display:none" href="https://evil.example/"></div><div>${chair("a100")}</div>${after}`],
+  ])("never removes a part that closes %s, which would then hide what follows", async (_, body) => {
+    const html = page(`Your weekly chairs${body}`);
+    const plan = await run(once(), { html }, seen("a100"));
+    // At most the link goes, from inside the element that does the closing.
+    if (plan.outcome === "replace") expect((await copyOf(once(), { html }, seen("a100"))).html).toContain(`Your weekly chairs${body.replace(chair("a100"), "").replace("<td></td>", "")}`);
+    else expect(plan.outcome).toBe("failed");
+  });
+
+  const other = (text: string) => ({ html: page(`<div>Your weekly chairs</div>${["a100", "b200"].map((id) => `<div><p>Oak ${id}</p><p>$50</p><a href="${item(id)}">View</a></div>`).join("")}`), text });
+  const grid = (second: string) => ({ html: page(`<div>Your weekly chairs</div><table><tr><td>${chair("a100")}</td><td>${chair("b200")}</td></tr>${second}</table>`) });
+  it.each([
+    ["text between the parts", { html: page(`<div>Your weekly chairs</div><div>${chair("a100")}</div><div>Oak, $50</div><div>${chair("b200")}</div><div>Pine, $900</div>`) }, "text-between-parts"],
+    ["the items' text in another row of a grid", grid("<tr><td>Oak, $50</td><td>Pine, $900</td></tr>"), "part-in-grid"],
+    ["a picture that would stay behind", { html: page(`Your weekly chairs<ul><li><img src="a100.png"><div>${chair("a100")}</div></ul>${card("b200")}`) }, "part-not-whole"],
+    ["a text part that shows the items in other words", other("Oak a100 - $50\nSee it: https://click.mail.example/c/1\n\nOak b200 - $50\nSee it: https://click.mail.example/c/2\n"), "text-part"],
+    ["a long text part that shows none", other("Something else entirely. ".repeat(40)), "text-part"],
+  ])("fails on %s", async (_, parts, check) => {
+    expect(await run(once(), parts, seen("a100"))).toEqual({ outcome: "failed", check });
+  });
+
+  it("removes a cell of a table with one row, and only what a cell holds where a footer stands below", async () => {
+    expect((await copyOf(once(), grid(""), seen("a100"))).html).toContain(`<table><tr><td>${chair("b200")}</td></tr></table>`);
+    expect((await copyOf(once(), grid("<tr><td>Our address</td></tr>"), seen("a100"))).html).toContain(`<tr><td></td><td>${chair("b200")}</td></tr><tr><td>Our address`);
+  });
+
+  it("keeps the address to unsubscribe in the text part", async () => {
+    const line = `https://${HOST}/unsubscribe?u=1\n`;
+    const below = { ...abc, text: abc.text!.replace("Price c300\n", `Price c300\n${line}`) };
+    expect((await copyOf(once(), below, seen("c300"))).text).toContain(line);
+    const inside = { ...abc, text: abc.text!.replace("Price c300\n", `Price c300 ${line}`) };
+    expect(await run(once(), inside, seen("c300"))).toMatchObject({ outcome: "keep" });
+  });
+
+  it("never removes a part with an address to unsubscribe, or with styles for the whole page", async () => {
+    for (const more of [`<a href="https://${HOST}/unsubscribe">Stop</a>`, "<style>.rest{display:block}</style>"]) {
+      const parts = { html: page(`<div>Your weekly chairs</div><div>${card("a100")}${more}</div>${card("b200")}`) };
+      expect(await run(once(), parts, seen("a100"))).toMatchObject({ outcome: "keep" });
+    }
+  });
+
+  it("reads only the tracking host's own parameter, and never half an ID or a very long address", async () => {
+    const through = once({ blocks: { kind: "links", pattern: `${HOST}/items/{id}/*`, through: { host: "click.mail.example", parameter: "to" } } });
+    const odd = [`https://other.example/go?to=${encodeURIComponent(item("z900"))}`, `https://${HOST}/items/${"z".repeat(50)}/`, `${item("z900")}${"x".repeat(2_000)}`];
+    for (const address of odd) expect(await run(through, items(["a100", "b200"], { after: `<a href="${address}">x</a>` }))).toMatchObject({ outcome: "keep", blocks: [{}, {}] });
+  });
+
+  it("accepts a text part as long as it may be, whose copy has the note too", async () => {
+    const long = { html: abc.html, text: abc.text! + "\n".repeat(5_000 - abc.text!.split("\n").length + 1) };
+    expect(await run(once(), long, seen("a100"))).toMatchObject({ outcome: "replace" });
+    expect(await run(once(), { ...long, text: `${long.text}\n` }, seen("a100"))).toEqual({ outcome: "failed", check: "text-length" });
+  });
+
   it("leaves a text part that shows none of the parts as it is", async () => {
     const copy = await copyOf(once(), { ...abc, text: "See this email in your browser.\n" }, seen("a100"));
     expect(copy.text).toBe("See this email in your browser.\n\nSifter removed 1 part you've already seen.\n");
@@ -143,6 +207,12 @@ it("reads emails made to be slow in little time", async () => {
     for (const d of [definition, marked({ markers: ["Your weekly chairs"] })]) await run(d, { html: page(`Your weekly chairs${body}`), text: "a\n".repeat(4_000) });
     expect(performance.now() - started).toBeLessThan(5_000);
   }
+  // The same many tags around each part, so a copy's elements all start alike.
+  const nested = (first: string, second: string) => page(`Your weekly chairs The Daily Example${"<div>".repeat(90_000)}${"<div>".repeat(90_000)}${first}${"</div>".repeat(90_000)}${second}${"</div>".repeat(90_000)}`);
+  const started = performance.now();
+  expect(await run(once(), { html: nested(card("a100"), card("b200")) }, seen("b200"))).toMatchObject({ outcome: "replace" });
+  await run(marked(), { html: nested("<h2>One</h2>", "<h2>Two (Sponsor)</h2><p>x</p><h2>Three</h2>") });
+  expect(performance.now() - started).toBeLessThan(10_000);
 }, 60_000);
 
 it("says in fixed words what a definition does", () => {

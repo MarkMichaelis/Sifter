@@ -135,47 +135,62 @@ function findChecked(rewriter: Rewriter, document: HtmlDocument, text: string | 
 
 /** Elements a table can't be directly inside: a browser closes them, or moves the table out. */
 const NO_TABLE_INSIDE = new Set(["p", "table", "thead", "tbody", "tfoot", "tr", "colgroup", "caption", "head"]);
-/** Rows and cells, which belong straight inside these: a browser opens and closes nothing for one, so it can go whole. */
-const BELONGS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  ["tr", new Set(["table", "thead", "tbody", "tfoot"])],
-  ["td", new Set(["tr"])],
-  ["th", new Set(["tr"])],
-]);
+/**
+ * What each of these belongs straight inside. There, a browser closes and
+ * moves nothing for it, so a whole one may go. Anywhere else it may first
+ * close an open element, such as a cell or a list item.
+ */
+const BELONGS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
+  Object.entries({
+    li: ["ul", "ol", "menu"], dt: ["dl"], dd: ["dl"],
+    tr: ["table", "thead", "tbody", "tfoot"], td: ["tr"], th: ["tr"],
+    tbody: ["table"], thead: ["table"], tfoot: ["table"], caption: ["table"], colgroup: ["table"], col: ["colgroup", "table"],
+    head: ["html", ""], body: ["html", ""],
+    option: [], optgroup: [], rb: [], rt: [], rtc: [], rp: [],
+  }).map(([name, parents]) => [name, new Set(parents)]),
+);
+/** Elements that close an open one of the same name, wherever it is. */
+const NEVER_NESTED = ["a", "nobr", "button"];
+const HEADING = /^h[1-6]$/;
 /** Elements that end the search for an open paragraph. */
 const SCOPES = new Set(["td", "th", "table", "caption"]);
 
-/** Whether an element can stand straight inside another, with a paragraph open around it or not, and a browser closes or moves nothing for it. */
-export function canStandIn(name: string, parent: string, inParagraph: boolean): boolean {
-  return !inParagraph && (!NO_TABLE_INSIDE.has(parent) || BELONGS.get(name)?.has(parent) === true);
-}
-
-/** Whether a paragraph is open inside an element, given whether one is open around it. */
-export function opensParagraph(name: string, inParagraph: boolean): boolean {
-  return name === "p" || (!SCOPES.has(name) && inParagraph);
-}
-
 /**
- * Where a tag starts at which a browser would first close an open paragraph
- * or table. Removing a block from there would leave that element open around
- * what follows, perhaps with a style that hides it.
+ * Where an element starts that can't be left out on its own: it, or something
+ * in it, makes a browser close an element that was open around it, such as a
+ * paragraph, a table, a list item or a link. Without the block, that element
+ * would stay open around what follows, perhaps with a style that hides it.
  */
-function unsafePlaces(document: HtmlDocument): Set<number> {
+export function unsafePlaces(document: HtmlDocument): ReadonlySet<number> {
   const places = new Set<number>();
-  const open: { name: string; inParagraph: boolean }[] = [];
+  const open: { name: string; start: number; inParagraph: boolean }[] = [];
   const counts = new Map<string, number>();
+  /** The open elements up to this depth hold something that closes what is open around it. */
+  let closing = 0;
+  /** Whether a link was closed by the end of another element: a browser opens it again around all that follows, up to the next link. */
+  let reopens = false;
   for (const token of document.tokens) {
     if (token.kind === "open") {
       const parent = open.at(-1);
-      if (parent && !canStandIn(token.name, parent.name, parent.inParagraph)) places.add(token.start);
+      const around = parent?.name ?? "";
+      const belongs = BELONGS.get(token.name);
+      const closes = belongs ? !belongs.has(around) : (HEADING.test(token.name) && HEADING.test(around)) || (NEVER_NESTED.includes(token.name) && !!counts.get(token.name));
+      if (closes) closing = open.length;
+      if (closes || reopens || parent?.inParagraph || (!belongs && NO_TABLE_INSIDE.has(around)) || NEVER_NESTED.some((name) => counts.get(name))) places.add(token.start);
       if (VOID_ELEMENTS.has(token.name)) continue;
-      open.push({ name: token.name, inParagraph: opensParagraph(token.name, !!parent?.inParagraph) });
+      open.push({ name: token.name, start: token.start, inParagraph: token.name === "p" || (!SCOPES.has(token.name) && !!parent?.inParagraph) });
       counts.set(token.name, (counts.get(token.name) ?? 0) + 1);
     } else if (token.kind === "close" && counts.get(token.name)) {
-      let closed;
-      do {
-        closed = open.pop()!.name;
-        counts.set(closed, counts.get(closed)! - 1);
-      } while (closed !== token.name);
+      for (;;) {
+        const closed = open.pop()!;
+        counts.set(closed.name, counts.get(closed.name)! - 1);
+        if (open.length < closing) {
+          places.add(closed.start);
+          closing = open.length;
+        }
+        if (closed.name === token.name) break;
+        if (NEVER_NESTED.includes(closed.name)) reopens = true;
+      }
     }
   }
   return places;
