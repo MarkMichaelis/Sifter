@@ -50,7 +50,7 @@ export async function cleanUpAfterApply(mail: MailProvider, owner: OwnerConfig, 
     const question = findRepliedTo(current, thread);
     if (!question || !fromMailbox(question, owner) || !header(question, SIFTER_COMMAND_HEADER)) break;
     const askedId = header(question, SIFTER_ASKED_HEADER);
-    const asked = askedId ? thread.find((m) => m.id === askedId && composedHere(m, owner) && !header(m, SIFTER_COMMAND_HEADER)) : undefined;
+    const asked = askedId ? thread.find((m) => m.id === askedId && composedHere(m) && !header(m, SIFTER_COMMAND_HEADER)) : undefined;
     if (!asked || commands.has(asked.id)) break;
     questions.push(question.id);
     commands.add(asked.id);
@@ -60,7 +60,7 @@ export async function cleanUpAfterApply(mail: MailProvider, owner: OwnerConfig, 
     // The confirmation, and the record of an undo, stay.
     ...replies.filter((m) => !["applied", "undone"].includes(header(m, SIFTER_KIND_HEADER) ?? "")).map((m) => m.id),
     ...questions,
-    ...thread.filter((m) => commands.has(m.id) && composedHere(m, owner) && !header(m, SIFTER_COMMAND_HEADER)).map((m) => m.id),
+    ...thread.filter((m) => commands.has(m.id) && composedHere(m) && !header(m, SIFTER_COMMAND_HEADER)).map((m) => m.id),
   ].filter((id) => !thread.find((m) => m.id === id)?.labelIds.includes("TRASH"));
   if (ids.length) await mail.trash(ids);
 }
@@ -90,6 +90,6 @@ export async function cleanUpArchivedThread(mail: MailProvider, owner: OwnerConf
   const replies = thread.filter((m) => fromMailbox(m, owner) && commandOf(m));
   if (!replies.length) return;
   const answered = new Set(replies.map(commandOf));
-  const ids = live.filter((m) => (commandOf(m) ? fromMailbox(m, owner) : answered.has(m.id) && composedHere(m, owner))).map((m) => m.id);
+  const ids = live.filter((m) => (commandOf(m) ? fromMailbox(m, owner) : answered.has(m.id) && composedHere(m))).map((m) => m.id);
   if (ids.length) await mail.trash(ids);
 }

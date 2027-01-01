@@ -119,6 +119,13 @@ describe("respondToCommand", () => {
     expect(t.applied).toEqual([]);
   });
 
+  it("still answers a command when a delivered message with your own address in From claims to have (decision 94)", async () => {
+    const t = setup([createRule]);
+    const id = t.command("Label these Receipts.");
+    t.mail.addMessage({ threadId: "t1", labelIds: ["SENT"], headers: { From: "user@example.com", "X-Sifter-Command": id, "X-Sifter-Kind": "applied", "Delivered-To": "user@example.com" } });
+    expect((await t.run(id)).kind).toBe("previewed");
+  });
+
   it("applies straight away on a standalone confirm, without a preview", async () => {
     const t = setup([createRule]);
     const id = t.command("Label these Receipts. Confirm.\n\nOn Mon, Acme Billing <billing@acme.example> wrote:\n> Your invoice is attached.\n");
@@ -1712,6 +1719,8 @@ describe("a rule that forwards", () => {
       const { t, id } = await waiting();
       accept(t);
       await t.app.apply(ctx, id, 1, { finishing: true });
+      // A delivered message with your own address in From can't pass for the confirmation (decision 94).
+      t.mail.addMessage({ threadId: "t1", labelIds: ["SENT"], headers: { From: "user@example.com", "X-Sifter-Change": id, "X-Sifter-Kind": "applied", "Delivered-To": "user@example.com" } });
       await t.finish();
       expect(lastText(t)).toContain("Applied");
     });
