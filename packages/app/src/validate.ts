@@ -89,16 +89,16 @@ const LATIN_LOOKALIKES: Record<string, string> = {
   "\u00df": "ss", "\u1e9e": "SS", "\u00e6": "ae", "\u00c6": "AE", "\u0153": "oe", "\u0152": "OE",
 };
 const LOOKALIKE = new RegExp(`[${Object.keys(LATIN_LOOKALIKES).join("")}]`, "gu");
-/** An emoji, with its variation selector, or a keycap. */
-const EMOJI = /[0-9#*]\ufe0f?\u20e3|\p{Extended_Pictographic}[\ufe0e\ufe0f]?/gu;
+/** An emoji, with its variation selector, a skin tone, half a flag, or a keycap. */
+const EMOJI = /[0-9#*]\ufe0f?\u20e3|\p{Extended_Pictographic}[\ufe0e\ufe0f]?|\p{Emoji_Modifier}|\p{Regional_Indicator}/gu;
 /** Other scripts' full stops (ideographic, halfwidth, Arabic, Lisu) and a stenographic one, which may be read as a dot in an address. */
 const FULL_STOPS = /[\u3002\uff61\uff0e\u06d4\u2e3c\ua4f8]/g;
 /** Look-alike colons NFKC leaves alone (the modifier letter colon, the ratio, the phonetic length mark). */
 const COLONS = /[\ua789\u2236\u02d0]/g;
-/** Apostrophes and the Arabic stretching mark, which may be dropped inside a word. */
-const IN_WORD = /['\u2018\u2019\u02bb\u02bc\u02b9\uff07\u0640]/g;
-/** Fullwidth double quotes: compatibility forms fold them to real ones, but Gmail may not read them as quotes. */
-const WIDE_QUOTES = /\uff02/g;
+/** Apostrophes and their look-alikes, modifier letters (but the colon above) and the Arabic stretching mark, which may be dropped inside a word. */
+const IN_WORD = /['`\u00b4\u2018\u2019\u201b\u2032\u05f3\uff07\u02b0-\u02cf\u0640]/g;
+/** Fullwidth double quotes and brackets: compatibility forms fold them to real ones, but Gmail may not read them so. */
+const WIDE_MARKS = /[\uff02\uff08\uff09]/g;
 const OPERATOR_HINT = 'put a phrase with a colon in double quotes, or use the rule\'s own fields';
 /** Quoted phrases, kept as an empty `""` so what surrounds them (a minus, a colon) is still seen. */
 const blankQuotes = (text: string) => text.replace(/"[^"]*"/g, '""');
@@ -336,7 +336,7 @@ function hasContentTerm(criteria: Criteria, own: Owned): boolean {
 
 /**
  * Text with the owner's addresses, group list IDs and domains taken out where
- * they stand as whole terms, padded with a space at each end. Gmail matches
+ * they stand as whole terms, a full stop beside them or not, padded with a space at each end. Gmail matches
  * bare words against address headers too.
  */
 function withoutOwn(text: string, own: Owned): string {
@@ -344,7 +344,7 @@ function withoutOwn(text: string, own: Owned): string {
   const terms = [...own.addresses, ...[...own.addresses].map((a) => a.replace("@", ".")), ...own.domains];
   for (const term of terms.sort((a, b) => b.length - a.length)) {
     const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    result = result.replace(new RegExp(`(?<![\\p{L}\\p{N}.@+_-])${escaped}(?![\\p{L}\\p{N}.@+_-])`, "gu"), " ");
+    result = result.replace(new RegExp(`(?<![\\p{L}\\p{N}@+_-]\\.*)${escaped}(?!\\.*[\\p{L}\\p{N}@+_-])`, "gu"), " ");
   }
   return result;
 }
@@ -373,13 +373,14 @@ function everyAlternativeHasWord(text: string, own: Owned): boolean {
 function foldings(text: string): string[] {
   const readings = new Set<string>();
   // Also with emoji read as a space or dropped, since an emoji glued to a word may not be part of it, with fullwidth quotes
-  // that quote nothing, and with other full stops and look-alike colons read as plain ones.
-  for (const source of new Set([text, text.replace(WIDE_QUOTES, " ")].flatMap((t) => [t, t.replace(EMOJI, " "), t.replace(EMOJI, "")]))) {
+  // and brackets that quote and group nothing, and with other full stops and look-alike colons read as plain ones.
+  for (const source of new Set([text, text.replace(WIDE_MARKS, " ")].flatMap((t) => [t, t.replace(EMOJI, " "), t.replace(EMOJI, "")]))) {
     const folded = source.normalize("NFKC");
-    // With accents joined to their letters, so only a mark that stands apart breaks a word (see hasPositiveWord), and
-    // without accents and other marks too (Gmail's search may ignore them).
+    // With each letter folded but the marks that stand apart kept, since Gmail may break a word there (see hasPositiveWord).
+    const lettersFolded = source.normalize("NFC").replace(/[^\P{L}\x00-\x7f]/gu, (letter) => skeleton(letter));
+    // Without accents and other marks too (Gmail's search may ignore them).
     const unmarked = skeleton(source);
-    for (const reading of [source, source.normalize("NFC"), folded.replace(IGNORABLE, ""), folded.replace(IGNORABLE, " "), unmarked.replace(IGNORABLE, ""), unmarked.replace(IGNORABLE, " ")]) {
+    for (const reading of [source, lettersFolded, folded.replace(IGNORABLE, ""), folded.replace(IGNORABLE, " "), unmarked.replace(IGNORABLE, ""), unmarked.replace(IGNORABLE, " ")]) {
       readings.add(reading);
       const plain = reading.replace(FULL_STOPS, ".").replace(COLONS, ":");
       readings.add(plain);
@@ -453,5 +454,5 @@ function hasPositiveWord(text: string | undefined, own: Owned): boolean {
   return withoutOwn(text, own)
     // Marks stay inside a word (as in Hindi or Thai), except beside a Latin letter or digit, where Gmail may break the word.
     .split(/[^\p{L}\p{N}\p{M}]+|(?<=[a-z0-9])\p{M}+|\p{M}+(?=[a-z0-9])/u)
-    .some((word) => WORD.test(word) && [word, skeleton(word)].every((w) => w !== "or" && w !== "and" && !own.parts.has(w)));
+    .some((word) => WORD.test(word) && word !== "or" && word !== "and" && !own.parts.has(word));
 }

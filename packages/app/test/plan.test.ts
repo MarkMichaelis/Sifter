@@ -664,15 +664,24 @@ describe("rule validation without false refusals", () => {
     for (const hasWords of [
       "\uff02acme \uff2f\uff32 family\uff02", "fam'ily", "fam\u2019ily", "fam\u02bcily", "fam\u0640ily", "acme O'R family", "acme OR fam\u2764\ufe0fily",
       "f\u00e1mily\u0336user", "fam\u0131ly\u0336user", "famil\u00fd\u0336user", "fa\u0301mily\u0336user", "acme \u00d3R\u0336 family",
+      "famil\u00fd\u0336\u00faser", "f\u00e1mil\u00fd\u0336\u00faser", "handyman \uff08acme \uff2f\uff32 family\uff09",
+      "acme OR fam\u{1F1FA}\u{1F1F8}ily", "acme OR fam\u{1F44D}\u{1F3FD}ily", "fam\u02b0ily", "fam\u02c8ily", "fam`ily", "fam\u00b4ily", "fam\u201bily", "fam\u2032ily", "fam\u05f3ily",
     ]) {
       expect(rule({ from: ["family@example.com"], hasWords }, groupCtx), JSON.stringify(hasWords)).toThrow(PlanError);
     }
     for (const dot of ["\u06d4", "\u2e3c", "\ua4f8"]) {
       expect(rule({ listId: ["news.acme.example"], hasWords: `user@example${dot}com` }), JSON.stringify(dot)).toThrow(/your own address/);
     }
+    // A full stop beside your address, of any kind and mixed with others, leaves it your address; a longer domain isn't yours.
+    for (const hasWords of ["user@example.com.", "write to .example.com. now", "user@example\u3002com\u06d4", "\u06d4user@example\u3002com", "user@example\u3002com\u2e3c", "example\u3002com\u06d4"]) {
+      expect(rule({ listId: ["news.acme.example"], hasWords }), JSON.stringify(hasWords)).toThrow(/your own address/);
+    }
+    for (const hasWords of ["shop.example.com", "example.com.au", "user@example.com.au", "shop..example.com"]) {
+      expect(rule({ listId: ["news.acme.example"], hasWords })(), hasWords).toBeTruthy();
+    }
     expect(rule({ listId: ["news.acme.example"], hasWords: "from\u02d0boss" })).toThrow(/search operator/);
     // Ordinary text with the same characters still passes.
-    for (const hasWords of ["Mother's Day sale", "l\u2019\u00e9quipe news", "don't miss this", "\uff02Acme news\uff02", "\u0645\u0640\u0631\u062d\u0628\u0627", "Sale\u2764\ufe0fnow", "caf\u00e9 deals", "family's recipes news"]) {
+    for (const hasWords of ["Mother's Day sale", "l\u2019\u00e9quipe news", "don't miss this", "\uff02Acme news\uff02", "\u0645\u0640\u0631\u062d\u0628\u0627", "Sale\u2764\ufe0fnow", "caf\u00e9 deals", "family's recipes news", "O'Reilly", "\uff08\u65b0\u7740\uff09\u304a\u77e5\u3089\u305b", "\u{1F1FA}\u{1F1F8} news"]) {
       expect(rule({ from: ["family@example.com"], hasWords }, groupCtx)(), JSON.stringify(hasWords)).toBeTruthy();
     }
     // Refused with a way round, which the message gives: double quotes.
