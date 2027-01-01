@@ -270,3 +270,192 @@ describe("the sample and the dry run", () => {
     expect(JSON.stringify(change)).not.toContain("Chair");
   });
 });
+
+describe("a personal rule that may move emails to Trash", () => {
+  const LABEL = "_sift/would-trash";
+  const labelled = async (id: string) => (await labels(id)).includes(mail.labelId(LABEL));
+  const shop = (...ids: string[]) => receive(items(ids), SHOP);
+  const state = async () => (await store.listRules(ACCOUNT))[0]!;
+  const due = async (kind: string) => (await rewrites().owed(ctx)).find((o) => o.notice.kind === kind);
+  async function trial() {
+    const sampleId = shop("a100", "a200");
+    await rewrites().planPersonal(ctx, ONCE, await sampleOf(sampleId), { changeId: "cmd-1", sampleId, asked: ["trash them"], trash: true });
+    await yes();
+    await rewrites().backfill(ctx, Infinity);
+  }
+  /** Ends the trial with its question, and says yes. */
+  async function trashing() {
+    await trial();
+    const would = [];
+    for (let i = 0; i < 3; i++) {
+      would.push(shop("a100", "a200"));
+      await rewrites().run(ctx, would.at(-1)!);
+    }
+    now += 14 * DAY;
+    const asked = (await due("trial"))!;
+    await rewrites().told(ctx, asked.name, asked.notice);
+    await yes((asked.notice as { changeId: string }).changeId);
+    return would;
+  }
+
+  it("only labels them in its trial, and remembers what they showed", async () => {
+    await trial();
+    const id = shop("a200", "a100");
+    expect(await rewrites().run(ctx, id)).toEqual({ outcome: "would-trash" });
+    expect(await labelled(id)).toBe(true);
+    expect(await labels(id)).toContain("INBOX");
+    expect(await rewrites().run(ctx, id)).toEqual({ outcome: "none" });
+    // One with something new becomes a copy, as without a trial; one with a single part is left alone.
+    expect(await rewrites().run(ctx, shop("a100", "a300"))).toEqual({ outcome: "replaced" });
+    expect(await rewrites().run(ctx, shop("a100"))).toMatchObject({ outcome: "kept" });
+    expect(await rewrites().list(ctx)).toMatchObject([{ state: "on", trash: "trial" }]);
+  });
+
+  it("asks once, after 14 days and 3 emails, and takes the label off at the yes without trashing those", async () => {
+    await trial();
+    const would = [shop("a100", "a200"), shop("a100", "a200")];
+    for (const id of would) await rewrites().run(ctx, id);
+    now += 14 * DAY;
+    expect(await rewrites().owed(ctx)).toEqual([]);
+    would.push(shop("a100", "a200"));
+    await rewrites().run(ctx, would[2]!);
+    const asked = (await due("trial"))!;
+    await rewrites().told(ctx, asked.name, asked.notice);
+    expect(await rewrites().owed(ctx)).toEqual([]);
+    const { changeId } = asked.notice as { changeId: string };
+    expect((await rewrites().emailsIn(ctx, changeId)).map((e) => e.subject)).toEqual(["Homes for you", "Homes for you", "Homes for you"]);
+    // No answer: the trial goes on.
+    expect(await rewrites().run(ctx, shop("a100", "a200"))).toEqual({ outcome: "would-trash" });
+    await yes(changeId);
+    for (const id of would) {
+      expect(await labelled(id)).toBe(false);
+      expect(await labels(id)).toContain("INBOX");
+    }
+    const gone = shop("a100", "a200");
+    expect(await rewrites().run(ctx, gone)).toEqual({ outcome: "trashed" });
+    expect(await labels(gone)).toContain("TRASH");
+    expect(await rewrites().list(ctx)).toMatchObject([{ state: "on", trash: "on" }]);
+  });
+
+  it("asks sooner than 14 days never, and an edit, a pause or a rule turned off stops the question", async () => {
+    await trial();
+    for (let i = 0; i < 3; i++) await rewrites().run(ctx, shop("a100", "a200"));
+    now += 13 * DAY;
+    expect(await rewrites().owed(ctx)).toEqual([]);
+    now += 2 * DAY;
+    const [row] = await rules.listRewrites(ACCOUNT);
+    await rules.putRewrite(ACCOUNT, { ...row!, definition: { ...row!.definition!, operation: { kind: "once", days: 9 } } });
+    expect(await rewrites().owed(ctx)).toEqual([]);
+    await rules.putRewrite(ACCOUNT, row!);
+    const asked = (await due("trial"))!;
+    const { rewriter } = row!;
+    await rewrites().planOff(ctx, rewriter, "off");
+    await yes("off");
+    expect((await state()).trash).toBeUndefined();
+    expect(await Promise.all((await mail.listAddedMessages("0")).messageIds.map(labelled))).not.toContain(true);
+    await expect(yes((asked.notice as { changeId: string }).changeId)).rejects.toThrow(/turned off or changed since/);
+  });
+
+  it("lists what went to Trash a week later, and puts back what the owner names", async () => {
+    await trashing();
+    const gone = [shop("a100", "a200"), shop("a200", "a100"), shop("a100", "a200")];
+    for (const id of gone) expect(await rewrites().run(ctx, id)).toEqual({ outcome: "trashed" });
+    now += 6 * DAY;
+    expect(await rewrites().owed(ctx)).toEqual([]);
+    now += 2 * DAY;
+    // The owner took one back already, so it isn't listed.
+    await mail.restore(gone[1]!);
+    const list = (await due("trashed"))!;
+    expect(list.title).toBe("Show each item from shop.example once");
+    const { changeId } = list.notice as { changeId: string };
+    expect(await rewrites().emailsIn(ctx, changeId)).toHaveLength(2);
+    await rewrites().told(ctx, list.name, list.notice);
+    expect(await rewrites().owed(ctx)).toEqual([]);
+    expect(await rewrites().restoreListed(ctx, changeId, [2, 2, 7])).toEqual({ restored: [2], gone: [], unknown: [7] });
+    expect(await labels(gone[2]!)).toContain("INBOX");
+    expect(await labels(gone[0]!)).toContain("TRASH");
+    mail.deleteForever(gone[0]!);
+    expect(await rewrites().restoreListed(ctx, changeId, "all")).toEqual({ restored: [2], gone: [1], unknown: [] });
+    // What it showed stays seen, and the emails put back aren't handled again.
+    expect(await rewrites().run(ctx, gone[2]!)).toEqual({ outcome: "none" });
+    expect(await rewrites().run(ctx, shop("a100", "a200"))).toEqual({ outcome: "trashed" });
+    await expect(yes(changeId)).rejects.toThrow(/no longer waiting/);
+    await expect(rewrites().undoChange(ctx, changeId)).rejects.toThrow(/nothing to undo/);
+  });
+
+  it("sends its last list when it is turned off", async () => {
+    await trashing();
+    await rewrites().run(ctx, shop("a100", "a200"));
+    await rewrites().planOff(ctx, (await state()).rewriter, "off");
+    await yes("off");
+    const list = (await due("trashed"))!;
+    expect(list.title).toBe("Show each item from shop.example once");
+    await rewrites().told(ctx, list.name, list.notice);
+    expect(await rewrites().owed(ctx)).toEqual([]);
+    // Undo brings it back as it was, without a new trial.
+    await rewrites().undoChange(ctx, "off");
+    expect(await rewrites().run(ctx, shop("a100", "a200"))).toEqual({ outcome: "trashed" });
+  });
+
+  it("pauses before it trashes more than five in a day and twice the trial's most, until a yes", async () => {
+    await trashing();
+    const run = async () => (await rewrites().run(ctx, shop("a100", "a200"))).outcome;
+    // The trial had 3 in a day, so 7 may go, and the eighth not.
+    for (let i = 0; i < 7; i++) expect(await run()).toBe("trashed");
+    const kept = shop("a100", "a200");
+    expect(await rewrites().run(ctx, kept)).toEqual({ outcome: "left", why: "may-not-trash" });
+    expect(await labels(kept)).toContain("INBOX");
+    expect(await rewrites().run(ctx, kept)).toEqual({ outcome: "none" });
+    expect(await run()).toBe("none");
+    const told = (await due("paused"))!;
+    expect(told.notice).toEqual({ kind: "paused", why: "volume" });
+    await rewrites().told(ctx, told.name, told.notice);
+    await yes(told.resumeId);
+    expect(await run()).toBe("trashed");
+    expect(await rewrites().list(ctx)).toMatchObject([{ state: "on", trash: "on" }]);
+  });
+
+  it("goes on with its trial, or with Trash, when its new code is approved", async () => {
+    await trial();
+    for (let i = 0; i < 3; i++) await rewrites().run(ctx, shop("a100", "a200"));
+    code = "code-2";
+    const again = async () => {
+      const asked = (await due("reapprove"))!;
+      await rewrites().told(ctx, asked.name, asked.notice);
+      await yes((asked.notice as { changeId: string }).changeId);
+      await rewrites().backfill(ctx, Infinity);
+    };
+    await again();
+    now += 14 * DAY;
+    const asked = (await due("trial"))!;
+    await yes((asked.notice as { changeId: string }).changeId);
+    code = "code-3";
+    expect(await rewrites().run(ctx, shop("a100", "a200"))).toEqual({ outcome: "left", why: "not-approved" });
+    await again();
+    expect(await rewrites().run(ctx, shop("a100", "a200"))).toEqual({ outcome: "trashed" });
+  });
+
+  it("notes an email once when the move to Trash stopped halfway", async () => {
+    await trashing();
+    const trash = mail.trash.bind(mail);
+    mail.trash = async () => { throw new Error("stopped"); };
+    const controller = new AbortController();
+    const applyOnce = mail.trash;
+    mail.trash = async (ids) => { controller.abort(); return applyOnce(ids); };
+    const id = shop("a100", "a200");
+    await expect(rewrites().run(ctx, id, controller.signal)).rejects.toThrow("stopped");
+    mail.trash = trash;
+    expect(await rewrites().run(ctx, id)).toEqual({ outcome: "trashed" });
+    expect((await state()).trashed!.emails.map((e) => e.id)).toEqual([id]);
+  });
+
+  it("can't be told to start by an edit of the Sheet, and keeps no subject or title", async () => {
+    await trashing();
+    await rewrites().run(ctx, shop("a100", "a200"));
+    now += 8 * DAY;
+    await rewrites().owed(ctx);
+    const kept = JSON.stringify([await state(), [...(store as unknown as { changes: Map<string, unknown> }).changes]]);
+    expect(kept).not.toMatch(/Homes for you|Chair/);
+    expect(JSON.stringify(await rules.listRewrites(ACCOUNT))).not.toMatch(/trash/i);
+  });
+});

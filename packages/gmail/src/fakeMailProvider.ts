@@ -229,6 +229,13 @@ export class FakeMailProvider implements MailProvider {
     }
   }
 
+  async removeLabel(ids: readonly string[], name: string): Promise<void> {
+    for (const id of ids) {
+      const m = this.messages.get(id);
+      if (m) m.labelIds = m.labelIds.filter((l) => l !== this.labelId(name));
+    }
+  }
+
   async trash(ids: readonly string[]): Promise<void> {
     for (const id of ids) {
       const m = this.messages.get(id);

@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { FakeMailProvider, GmailApiError } from "@sifter/gmail";
-import { AiOutputError, type AiClient, type Interpretation, type InterpretRequest, type RewriteDraftRequest } from "@sifter/ai";
+import { AiOutputError, type AiClient, type Interpretation, type InterpretRequest, type DraftedRewrite, type RewriteDraftRequest } from "@sifter/ai";
 import type { RewriteDraft, RewriteParts } from "@sifter/core";
 import { InMemoryChangeStore, InMemoryRewriteStore, InMemoryRuleStore, type RewriteStore } from "@sifter/app";
-import { marked, stories } from "../../core/test/rewriters/customEmail.js";
+import { items, marked, once, stories } from "../../core/test/rewriters/customEmail.js";
 import { issue } from "../../core/test/rewriters/tldrEmail.js";
 import { alert, homes, recommended } from "../../core/test/rewriters/zillowEmail.js";
 import { rawEmail } from "../../gmail/test/rawEmail.js";
@@ -36,14 +36,14 @@ function setup(options: { key?: boolean; store?: RewriteStore } = {}) {
   const asked: InterpretRequest[] = [];
   const drafts: RewriteDraftRequest[] = [];
   /** What the AI drafts, one for each call; the last one stays. */
-  const script = { interpretation: ON as Interpretation, draft: [] as (RewriteDraft | "unreadable" | undefined)[] };
+  const script = { interpretation: ON as Interpretation, draft: [] as (RewriteDraft | DraftedRewrite | "unreadable" | undefined)[] };
   const ai: AiClient = {
     interpret: async (request) => (asked.push(request), script.interpretation),
     draftRewrite: async (request) => {
       drafts.push(request);
       const next = script.draft.length > 1 ? script.draft.shift() : script.draft[0];
       if (next === "unreadable") throw new AiOutputError("no JSON", []);
-      return next;
+      return next && !("draft" in next) ? { draft: next, trash: false } : next;
     },
   };
   const store = options.store ?? new InMemoryRewriteStore();
@@ -389,7 +389,7 @@ describe.each([
     expect((await t.say("No, thanks!", first)).text).toContain("Nothing was changed.");
     expect(t.drafts).toHaveLength(1);
     const second = await t.say("Only the ones that say advert", first);
-    expect(t.drafts[1]).toMatchObject({ commands: ["Take the ads out", "Only the ones that say advert"], previous: { draft: DRAFT } });
+    expect(t.drafts[1]).toMatchObject({ commands: ["Take the ads out", "Only the ones that say advert"], previous: { draft: { draft: DRAFT, trash: false } } });
     expect(second.text).toContain('"(Advert)"');
     const newer = await t.last();
     expect((await t.say("yes", first)).text).toContain("no longer waiting");
@@ -403,7 +403,7 @@ describe.each([
     const t = await start(wrong, DRAFT);
     const sample = await t.news(FIRST);
     expect((await t.say("Take the ads out", sample)).text).toContain('"(Sponsor)"');
-    expect(t.drafts[1]!.previous).toEqual({ draft: wrong, problem: "no part's title ends with the mark." });
+    expect(t.drafts[1]!.previous).toEqual({ draft: { draft: wrong, trash: false }, problem: "no part's title ends with the mark." });
     t.draft = ["unreadable", wrong];
     const refused = await t.say("Take the ads out, please", sample);
     expect(refused.text).toContain("couldn't make a rule from that email that is safe to run: no part's title ends with the mark.");
@@ -458,6 +458,74 @@ describe.each([
     expect(t.mail.sent.at(-1)!.text).toContain('"(Advert)"');
     expect(t.drafts).toHaveLength(2);
     expect((await t.say("yes", first)).text).toContain("no longer waiting");
+  });
+
+  it("moves emails to Trash only when the owner asked, after a trial and a yes, and lists them for undo", async () => {
+    const wish = once({ domain: "news.example" });
+    const ONCE: RewriteDraft = { markers: wish.markers, blocks: wish.blocks, operation: wish.operation };
+    const t = await start({ draft: ONCE, trash: true });
+    const same = () => t.news(items(["a100", "a200"]));
+    const sample = await same();
+    await same();
+    // The AI says so, but the owner's words don't.
+    expect((await t.say("Show me each chair only once", sample)).text).toContain("with only parts you have seen, stays as it is");
+    const preview = await t.say("And delete the emails that have nothing new", await t.last());
+    for (const words of ["Moving emails to Trash starts with a trial", "stays in your inbox with the label _sift/would-trash", "would go to Trash after the trial."]) expect(preview.text).toContain(words);
+    await t.say("yes", await t.last());
+    const label = t.mail.labelId("_sift/would-trash");
+    const would = [await same(), await same(), await same()];
+    for (const id of would) expect(await t.labels(id)).toEqual(expect.arrayContaining(["INBOX", label]));
+    t.interpretation = { intent: "list" };
+    expect((await t.say("List my rules")).text).toContain("(on, trying out moving emails to Trash)");
+
+    now += 15 * DAY;
+    t.pushed.length = 0;
+    await t.handlers.onDailyJob();
+    const asked = t.mail.sent.at(-1)!;
+    expect(asked.subject).toBe('Should "Show each item from news.example once" start moving emails to Trash?');
+    expect(asked.text).toContain('3. "Daily" (2027-01-01)');
+    expect(t.pushed.map((p) => p.message)).toEqual(["The trial of a rule that moves emails to Trash is over. Sifter's question is in Gmail."]);
+    const question = await t.last();
+    expect(await t.labels(question)).toContain("INBOX");
+    expect((await t.say("yes please, but not the last one", question)).text).toContain('Reply "yes" to apply it.');
+    expect((await t.say("yes", question)).text).toContain("From now on, an email with nothing new in it goes to Trash");
+    for (const id of would) {
+      expect(await t.labels(id)).toContain("INBOX");
+      expect(await t.labels(id)).not.toContain(label);
+    }
+
+    const gone = [await same(), await same(), await same()];
+    for (const id of gone) expect(await t.labels(id)).toContain("TRASH");
+    now += 8 * DAY;
+    await t.handlers.onDailyJob();
+    const list = t.mail.sent.at(-1)!;
+    expect(list.subject).toBe('What "Show each item from news.example once" moved to Trash');
+    expect(list.text).toContain('1. "Daily"');
+    const listId = await t.last();
+    const sent = t.mail.sent.length;
+    await t.handlers.onDailyJob();
+    expect(t.mail.sent).toHaveLength(sent);
+    for (const unclear of ["undo", "yes", "undo 2 but not 3", "undo everything after 1"]) expect((await t.say(unclear, listId)).text).toContain("Nothing was changed.");
+    for (const id of gone) expect(await t.labels(id)).toContain("TRASH");
+    expect((await t.say("Undo 2, 9", listId)).text).toBe("Email 2 is out of Trash. The rule stays as it is. The list has no number 9.");
+    expect(await t.labels(gone[1]!)).toContain("INBOX");
+    expect(await t.labels(gone[0]!)).toContain("TRASH");
+    expect((await t.say("undo all", await t.last())).text).toContain("Emails 1, 2, 3 are out of Trash.");
+    expect(t.drafts).toHaveLength(2);
+  });
+
+  it("says why a personal rule paused, and turns it on again by a yes to that email", async () => {
+    const t = await start(DRAFT);
+    await t.say("Take the ads out", await t.news(FIRST));
+    await t.say("yes", await t.last());
+    const broken = () => ({ ...FIRST, text: `${FIRST.text}${"More than this.\n".repeat(60)}`.replace("Buy this", "Something else") });
+    for (let i = 0; i < 3; i++) expect(await t.labels(await t.news(broken()))).toContain("INBOX");
+    const told = t.mail.sent.at(-1)!.text;
+    expect(told).toContain("couldn't change 3 emails from news.example today");
+    expect(told).toContain('reply "yes". This is what it does:');
+    expect(await t.labels(await t.news(FIRST))).toContain("INBOX");
+    expect((await t.say("yes", await t.last())).text).toContain("is on for new mail");
+    expect(await t.labels(await t.news(FIRST))).toContain("TRASH");
   });
 
   it("asks again after its code changed, with a fresh dry run", async () => {

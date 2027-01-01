@@ -4,8 +4,8 @@ import { emailOf } from "./notify.js";
 import type { RuleStore, StatusLog, StoredRewrite } from "./ruleStore.js";
 import { COPY_DOMAIN, copyKey, ifExists, MAX_REWRITE_BYTES, NOT_REWRITTEN, rawHeaders } from "./rewriteMail.js";
 import { readSample, tryRewrite, type RewriteSample, type SampleRefusal, type TriedEmail } from "./rewritePreview.js";
-import { approvalOf as hashOfApproval, eligibilityOf, isPersonalRewrite, overlaps, personalRewriteName, runnerFor, type RewriteRunner, type RewriterCatalog, type RewriteSender } from "./rewriteRunners.js";
-import { rewriteHashes, type RewriteChange, type RewriteFailure, type RewriteNotice, type RewritePlan, type RewriteRuleState, type RewriteStore } from "./rewriteStore.js";
+import { approvalOf as hashOfApproval, eligibilityOf, isPersonalRewrite, overlaps, personalRewriteName, runnerFor, type RewriteRunner, type RewriterCatalog, type RewriteSender, type TrashMode } from "./rewriteRunners.js";
+import { rewriteHashes, type RewriteChange, type RewriteFailure, type RewriteNotice, type RewritePause, type RewritePlan, type RewriteRuleState, type RewriteStore, type RewriteTrash, type RewriteTrashed } from "./rewriteStore.js";
 import { PlanError, type CallerContext } from "./types.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -15,6 +15,17 @@ const PREVIEW_MS = 7 * DAY_MS;
 export const REWRITE_PLAN_MS = 90 * DAY_MS;
 /** How many emails may fail in one day before the rule pauses. */
 const MAX_FAILURES = 3;
+/** On an email a personal rule would move to Trash, while it only tries that out. */
+export const WOULD_TRASH_LABEL = "_sift/would-trash";
+/** A trial ends with a question after this long and this many emails; its email IDs are kept up to a limit. */
+const TRIAL_MS = 14 * DAY_MS;
+const TRIAL_EMAILS = 3;
+const MAX_TRIAL_EMAILS = 300;
+/** How often a rule that moves emails to Trash lists them, and how many may wait for one list. */
+const LIST_MS = 7 * DAY_MS;
+const MAX_LISTED = 200;
+/** A rule that moved this many emails to Trash in 24 hours pauses, if that is more than twice what its trial ever had. */
+const MANY_TRASHED = 5;
 export const MAX_REWRITE_RULES = 20;
 /** How far back approval fills the seen list, and how many emails it reads at most. */
 const BACKFILL_MS = 30 * DAY_MS;
@@ -49,6 +60,7 @@ export interface ListedRewrite {
   removes?: string;
   /** "changed": the row or the rewriter isn't what the owner approved, so the rule waits for a new yes. */
   state: "on" | "paused" | "changed";
+  trash?: TrashMode;
 }
 
 /** A rule planned for a preview. `already`: it is on, just like that. */
@@ -58,13 +70,19 @@ export interface PlannedRewrite {
   already: boolean;
 }
 
+/** An email Sifter owes the owner about a rule. */
 export interface OwedRewriteNotice {
-  rewriter: Rewriter;
+  name: string;
+  title: string;
   notice: RewriteNotice;
+  /** Missing for a list of trashed emails: its rule may be off by now. */
+  rewriter?: Rewriter;
+  /** For a personal rule that is paused, the planned change that turns it on again. */
+  resumeId?: string;
 }
 
 export interface RewriteOutcome {
-  outcome: "none" | "left" | "kept" | "replaced" | "trashed" | "failed";
+  outcome: "none" | "left" | "kept" | "replaced" | "trashed" | "would-trash" | "failed";
   why?: string;
 }
 
@@ -93,9 +111,9 @@ export function createRewrites(deps: RewriteDependencies) {
   /** One rule's items, so two that remember never read each other's. */
   const itemHash = (runner: RewriteRunner) => (item: string) => hash("item", `${runner.scope}\0${item}`);
 
-  const resolve = (row: Pick<StoredRewrite, "rewriter" | "definition">) => runnerFor(catalog, row);
-  function requireRunner(row: Pick<StoredRewrite, "rewriter" | "definition">): RewriteRunner {
-    const runner = resolve(row);
+  const resolve = (row: Pick<StoredRewrite, "rewriter" | "definition">, trash?: TrashMode) => runnerFor(catalog, row, trash);
+  function requireRunner(row: Pick<RewriteChange, "rewriter" | "definition" | "trash">): RewriteRunner {
+    const runner = resolve(row, row.trash);
     if (!runner) throw new PlanError("Sifter has no rewriter with that name.");
     return runner;
   }
@@ -103,16 +121,20 @@ export function createRewrites(deps: RewriteDependencies) {
     id: `rewrite-${rewriter.name}`, name: rewriter.title, rewriter: rewriter.name, senderDomains: [...rewriter.senderDomains], changeId, ...(definition ? { definition } : {}),
   });
   /** What the owner approved a row for; undefined when nothing runs it. */
-  const approvalOf = (row: StoredRewrite) => {
-    const runner = resolve(row);
-    return runner && hashOfApproval(row, runner.code);
+  const approvalOf = (row: StoredRewrite, trash?: TrashMode) => {
+    const runner = resolve(row, trash);
+    return runner && hashOfApproval(row, runner.code, trash);
   };
-  const approvalFor = (runner: RewriteRunner) => hashOfApproval(rowFor(runner, ""), runner.code);
+  const approvalFor = (runner: RewriteRunner) => hashOfApproval(rowFor(runner, ""), runner.code, runner.trash);
   /** What a plan is made with: another one finds other parts, so it can't carry the plan out. */
   const versionOf = (runner: RewriteRunner) => (runner.definition ? approvalFor(runner) : runner.code);
   const rowOf = async (account: string, rewriter: string) => (await deps.rules.listRewrites(account)).find((r) => r.rewriter === rewriter);
   /** The rule's runner as the Sheet has it now. Only a personal rule needs the Sheet for that. */
-  const runnerNow = async (account: string, rewriter: string) => resolve(isPersonalRewrite(rewriter) ? ((await rowOf(account, rewriter)) ?? { rewriter }) : { rewriter });
+  async function runnerNow(account: string, rewriter: string): Promise<RewriteRunner | undefined> {
+    if (!isPersonalRewrite(rewriter)) return resolve({ rewriter });
+    const [row, state] = await Promise.all([rowOf(account, rewriter), stateOf(account, rewriter)]);
+    return row && resolve(row, state?.trash?.mode);
+  }
   /** Whose mail a rule is about, without reading the Sheet. */
   function senderOf(state: RewriteRuleState): RewriteSender | undefined {
     if (!isPersonalRewrite(state.rewriter)) return resolve(state)?.sender;
@@ -150,8 +172,7 @@ export function createRewrites(deps: RewriteDependencies) {
       if (before.includes(messageId)) return state;
       const messageIds = [...before, messageId];
       if (messageIds.length < MAX_FAILURES) return { ...state, failures: { day, messageIds } };
-      const { failures: _failures, ...rest } = state;
-      return { ...rest, paused: why, owed: [...(state.owed ?? []).filter((n) => n.kind !== "paused"), { kind: "paused", why }] };
+      return paused(state, why);
     });
   }
 
@@ -186,6 +207,7 @@ export function createRewrites(deps: RewriteDependencies) {
       blocks: blocks.length,
       items: rewriter.remembers ? [...new Set(blocks.flatMap((b) => (b.item === undefined ? [] : [hashOf(b.item)])))] : [],
       receivedAt: raw.internalDate,
+      ...(outcome === "trash" && runner.trash === "trial" ? { trial: true as const } : {}),
       status: "planned",
       expiresAt: now() + REWRITE_PLAN_MS,
     };
@@ -245,6 +267,20 @@ export function createRewrites(deps: RewriteDependencies) {
           }
         }
         signal?.throwIfAborted();
+        if (plan.outcome === "trash" && isPersonalRewrite(plan.rewriter)) {
+          const may = await noteTrash(account, plan);
+          if (may === "leave") {
+            await store.updatePlan(account, plan.key, { status: "failed" });
+            return { outcome: "left", why: "may-not-trash" };
+          }
+          if (may === "label") {
+            await mail.applyActions([plan.messageId], { addLabels: [WOULD_TRASH_LABEL] });
+            await store.recordSeen(account, plan.items, plan.receivedAt);
+            await store.updatePlan(account, plan.key, { status: "done" });
+            recordStatus(account, runner?.rewriter.title ?? "A rule that is off now", plan, undefined);
+            return { outcome: "would-trash" };
+          }
+        }
         await mail.trash([plan.messageId]);
         moved = true;
       }
@@ -270,6 +306,50 @@ export function createRewrites(deps: RewriteDependencies) {
     return { outcome: plan.outcome === "replace" ? "replaced" : "trashed" };
   }
 
+  /**
+   * Whether a personal rule may move this email to Trash now, noted before it
+   * does, so each one is listed and counted: "label" while it only tries that
+   * out, "leave" when it may not, or moved too many already and so pauses.
+   */
+  async function noteTrash(account: string, plan: RewritePlan): Promise<"trash" | "label" | "leave"> {
+    let may: "trash" | "label" | "leave" = "leave";
+    let dropped: string[] = [];
+    await store.updateRule(account, plan.rewriter, (state) => {
+      may = "leave";
+      dropped = [];
+      const { trash, trashed } = state;
+      const email = { id: plan.messageId, at: now() };
+      // A stopped try noted it already.
+      if (trashed?.emails.some((e) => e.id === email.id)) {
+        may = "trash";
+        return state;
+      }
+      if (!trash || state.approval === undefined || state.paused || (plan.trial === true) !== (trash.mode === "trial")) return state;
+      if (trash.mode === "trial") {
+        may = "label";
+        if (trash.would.some((e) => e.id === email.id)) return state;
+        const would = [...trash.would, email];
+        dropped = would.slice(0, -MAX_TRIAL_EMAILS).map((e) => e.id);
+        return { ...state, trash: { ...trash, would: would.slice(-MAX_TRIAL_EMAILS), peak: Math.max(trash.peak ?? 0, would.filter((e) => e.at > email.at - DAY_MS).length) } };
+      }
+      const emails = trashed?.emails ?? [];
+      const waiting = emails.filter((e) => !e.listed).length;
+      // A new approval starts the count again.
+      const today = emails.filter((e) => e.at > Math.max(email.at - DAY_MS, state.since ?? 0)).length;
+      if ((today >= MANY_TRASHED && today > 2 * (trash.peak ?? 0)) || waiting >= MAX_LISTED) return paused(state, "volume");
+      may = "trash";
+      return { ...state, trashed: { title: trash.title, from: waiting ? trashed!.from : email.at, emails: [...emails.filter((e) => !e.listed || e.at > email.at - DAY_MS), email] } };
+    });
+    if (dropped.length) await mail.removeLabel(dropped, WOULD_TRASH_LABEL);
+    return may;
+  }
+
+  /** The rule's state once it paused, with the email owed about that. */
+  function paused(state: RewriteRuleState, why: RewritePause): RewriteRuleState {
+    const { failures: _failures, ...rest } = state;
+    return { ...rest, paused: why, owed: [...(state.owed ?? []).filter((n) => n.kind !== "paused"), { kind: "paused", why }] };
+  }
+
   function recordStatus(account: string, rule: string, plan: RewritePlan, copyId: string | undefined): void {
     deps.status?.(async (put) => {
       const message = await read(copyId ?? plan.messageId, ["From", "Message-ID"]);
@@ -281,18 +361,19 @@ export function createRewrites(deps: RewriteDependencies) {
         ...emailOf(account, { internalDate: plan.receivedAt }, headersFromList(message.headers)),
         what: "Rewrite",
         rule,
-        status: copyId === undefined ? `Moved to Trash: nothing in it was new to you (${parts(gone)} removed).` : `Replaced by a copy: ${parts(gone)} removed, ${plan.blocks - gone} kept. The original is in Trash.`,
+        status: plan.trial ? "Stays in the inbox, labelled: nothing in it was new to you, and the rule only tries out moving such emails to Trash." : copyId === undefined ? `Moved to Trash: nothing in it was new to you (${parts(gone)} removed).` : `Replaced by a copy: ${parts(gone)} removed, ${plan.blocks - gone} kept. The original is in Trash.`,
       });
     });
   }
 
   /** Turns the rule on as `change` was previewed, or off. */
   async function setRule(account: string, change: RewriteChange, on: boolean, since: number): Promise<void> {
+    const before = await stateOf(account, change.rewriter);
     if (!on) {
       // An approval that is gone already may be this undo's own, stopped before its end.
-      const approval = isPersonalRewrite(change.rewriter) && change.kind === "on" ? (await stateOf(account, change.rewriter))?.approval : undefined;
-      if (approval !== undefined && approval !== change.approval) throw new PlanError("That rule was changed since, so this can't be undone here. Nothing was changed. To turn it off, send \"turn off\" and its name.");
-      await store.updateRule(account, change.rewriter, ({ rewriter }) => ({ rewriter }));
+      if (isPersonalRewrite(change.rewriter) && change.kind === "on" && before?.approval !== undefined && before.approval !== change.approval) throw new PlanError('That rule was changed since, so this can\'t be undone here. Nothing was changed. To turn it off, send "turn off" and its name.');
+      await endTrial(before?.trash);
+      await store.updateRule(account, change.rewriter, (state) => ({ rewriter: state.rewriter, ...listsOf(state) }));
       await deps.rules.deleteRewrite(account, `rewrite-${change.rewriter}`);
       return;
     }
@@ -303,29 +384,57 @@ export function createRewrites(deps: RewriteDependencies) {
     const rows = await deps.rules.listRewrites(account);
     const others = rows.filter((r) => r.id !== row.id);
     refuseOverlap(others, runner);
-    const before = await stateOf(account, rewriter.name);
-    const current = rows.find((r) => r.id === row.id);
-    if (definition && current && before?.approval !== undefined && before.approval !== change.approval && !before.paused && approvalOf(current) === before.approval) throw new PlanError(`"${row.name}" is on and does something else now. Nothing was changed. Turn it off first to use this preview.`);
+    /** Whether the owner has approved just this definition before, in this mode. */
+    const was = (trash?: TrashMode) => before?.approval !== undefined && before.trash?.mode === trash && hashOfApproval(row, before.code ?? "", trash) === before.approval;
+    const starts = change.trash === "on" && was("trial");
+    if (definition && change.kind === "on") {
+      const current = rows.find((r) => r.id === row.id);
+      const runs = current && before?.approval !== undefined && !before.paused && approvalOf(current, before.trash?.mode) === before.approval;
+      if (runs && before.approval !== change.approval && !starts) throw new PlanError(`"${row.name}" is on and does something else now. Nothing was changed. Turn it off first to use this preview.`);
+      // Only a trial leads to Trash.
+      if (change.trash === "on" && !starts && !was("on")) throw new PlanError(`"${row.name}" was turned off or changed since that email. Nothing was changed. To use it again, send a new command.`);
+    }
     if (others.length >= MAX_REWRITE_RULES) throw new PlanError(`You have ${others.length} rewrite rules, and ${MAX_REWRITE_RULES} is the most Sifter runs. Nothing was changed.`);
+    const goesOn = change.trash !== undefined && was(change.trash);
+    if (!goesOn) await endTrial(before?.trash);
     await deps.rules.putRewrite(account, row);
-    await store.updateRule(account, change.rewriter, ({ rewriter: name, reapproval }) => ({
+    await store.updateRule(account, change.rewriter, ({ rewriter: name, reapproval, trash, ...state }) => ({
       rewriter: name,
       approval: change.approval,
       since,
       ...(definition ? { code: runner.code, sender: { domain: definition.domain, ...(definition.listId === undefined ? {} : { listId: definition.listId }), ...(change.from ? { from: change.from } : {}) } } : {}),
       ...(reapproval ? { reapproval } : {}),
-      ...(rewriter.remembers ? { backfill: { cutoff: since } } : {}),
+      ...(change.trash ? { trash: goesOn && trash ? withoutQuestion(trash) : { mode: change.trash, title: rewriter.title, since, would: [], ...(starts && trash?.peak ? { peak: trash.peak } : {}) } } : {}),
+      ...listsOf(state),
+      // What the trial saw is in the list already.
+      ...(rewriter.remembers && !starts ? { backfill: { cutoff: since } } : {}),
     }));
   }
 
-  async function plan(ctx: CallerContext, runner: RewriteRunner, changeId: string, personal: Pick<RewriteChange, "definition" | "sampleId" | "from" | "asked"> = {}): Promise<PlannedRewrite> {
+  /** What a rule still has to tell about the emails it moved to Trash, whatever becomes of it. */
+  function listsOf({ trashed, owed }: Pick<RewriteRuleState, "trashed" | "owed">): Pick<RewriteRuleState, "trashed" | "owed"> {
+    const lists = owed?.filter((n) => n.kind === "trashed") ?? [];
+    return { ...(trashed ? { trashed } : {}), ...(lists.length ? { owed: lists } : {}) };
+  }
+
+  /** Takes the trial's label off its emails. Before the state forgets them, so a stopped try does it again. */
+  async function endTrial(trash: RewriteTrash | undefined): Promise<void> {
+    if (trash?.mode === "trial" && trash.would.length) await mail.removeLabel(trash.would.map((e) => e.id), WOULD_TRASH_LABEL);
+  }
+
+  /** The same trial under a new approval: its question stands for the old one, so it is asked again. */
+  function withoutQuestion({ asked: _asked, ...trash }: RewriteTrash): RewriteTrash {
+    return trash;
+  }
+
+  async function plan(ctx: CallerContext, runner: RewriteRunner, changeId: string, personal: Pick<RewriteChange, "definition" | "sampleId" | "from" | "asked" | "trash"> = {}): Promise<PlannedRewrite> {
     const { rewriter } = runner;
     const approval = approvalFor(runner);
     const rows = await deps.rules.listRewrites(ctx.account);
     refuseOverlap(rows, runner);
     const state = await stateOf(ctx.account, rewriter.name);
     const row = rows.find((r) => r.rewriter === rewriter.name);
-    const already = state?.approval === approval && !state.paused && !!row && approvalOf(row) === approval;
+    const already = state?.approval === approval && !state.paused && !!row && approvalOf(row, state.trash?.mode) === approval;
     const change = await store.createChange({
       id: changeId, account: ctx.account, kind: "on", rewriter: rewriter.name, approval, status: "pending", version: 1, createdAt: now(), expiresAt: now() + PREVIEW_MS, title: rewriter.title, ...personal,
     });
@@ -365,21 +474,23 @@ export function createRewrites(deps: RewriteDependencies) {
       const rows = await deps.rules.listRewrites(ctx.account);
       const own = rows.find((r) => r.rewriter === name);
       const state = own && (await stateOf(ctx.account, name));
-      if (own && state?.approval !== undefined && !state.paused && approvalOf(own) === state.approval) return `"${own.name}" is on already. Nothing was changed. To have it do something else, turn it off first: send "turn off" and its name. Then send this again.`;
+      if (own && state?.approval !== undefined && !state.paused && approvalOf(own, state.trash?.mode) === state.approval) return `"${own.name}" is on already. Nothing was changed. To have it do something else, turn it off first: send "turn off" and its name. Then send this again.`;
       return overlapOf(rows, name, { domains: [sender.domain], listId: sender.listId });
     },
 
     /**
      * Plans turning a personal rule on, as drafted from a sample. Code, not
      * the draft, says whose mail it is for. Throws core's DraftError when the
-     * draft doesn't fit its sample. `replaces` is the preview it takes the place of.
+     * draft doesn't fit its sample. `trash`: the owner asked for emails with nothing new
+     * to go to Trash, which starts with a trial. `replaces` is the preview it takes the place of.
      */
-    async planPersonal(ctx: CallerContext, draft: RewriteDraft, sample: RewriteSample, about: { changeId: string; sampleId: string; asked: string[]; replaces?: string }): Promise<PlannedRewrite> {
+    async planPersonal(ctx: CallerContext, draft: RewriteDraft, sample: RewriteSample, about: { changeId: string; sampleId: string; asked: string[]; trash?: boolean; replaces?: string }): Promise<PlannedRewrite> {
       const parsed = RewriteDefinition.safeParse({ ...draft, ...sample.sender });
       if (!parsed.success) throw new DraftError("schema");
       const definition = parsed.data;
       checkDraft(definition, sample.parts);
-      const planned = await plan(ctx, requireRunner({ rewriter: personalRewriteName(definition), definition }), about.changeId, { definition, sampleId: about.sampleId, from: sample.from, asked: about.asked });
+      const trash = about.trash && definition.operation.kind === "once" ? { trash: "trial" as const } : {};
+      const planned = await plan(ctx, requireRunner({ rewriter: personalRewriteName(definition), definition, ...trash }), about.changeId, { ...trash, definition, sampleId: about.sampleId, from: sample.from, asked: about.asked });
       if (about.replaces !== undefined) await this.replaced(ctx, about.replaces);
       return planned;
     },
@@ -407,7 +518,7 @@ export function createRewrites(deps: RewriteDependencies) {
       const change = await store.createChange({
         id: changeId, account: ctx.account, kind: "off", rewriter: rewriterName, approval: state?.approval ?? "", status: "pending", version: 1,
         createdAt: now(), expiresAt: now() + PREVIEW_MS, wasOn: state?.approval !== undefined && !state.paused,
-        title, ...(row?.definition ? { definition: row.definition } : {}), ...(state?.sender?.from ? { from: state.sender.from } : {}),
+        title, ...(row?.definition ? { definition: row.definition } : {}), ...(state?.trash ? { trash: state.trash.mode } : {}), ...(state?.sender?.from ? { from: state.sender.from } : {}),
       });
       return { change, title, sender: runner?.rewriter.sender ?? row!.senderDomains.join(", ") };
     },
@@ -421,7 +532,7 @@ export function createRewrites(deps: RewriteDependencies) {
     /** Applies a planned change by its ID. `approvedBy` is the email that said yes: mail received before it fills the seen list. */
     async apply(ctx: CallerContext, id: string, approvedBy: string): Promise<RewriteChange> {
       const change = await this.getChange(ctx, id);
-      if (!change || change.status === "undone" || change.status === "replaced") throw new PlanError("That preview is no longer waiting. Send the command again for a new one. Nothing was changed.");
+      if (!change || change.kind === "list" || change.status === "undone" || change.status === "replaced") throw new PlanError("That preview is no longer waiting. Send the command again for a new one. Nothing was changed.");
       if (change.status === "applied") return change;
       const since = (await read(approvedBy, ["Date"]))?.internalDate ?? now();
       await setRule(ctx.account, change, change.kind === "on", since);
@@ -432,7 +543,7 @@ export function createRewrites(deps: RewriteDependencies) {
     /** Undoes an applied change: a rule it turned on goes off, one it turned off comes back if its rewriter is still the one approved. */
     async undoChange(ctx: CallerContext, id: string): Promise<RewriteChange> {
       const change = await store.getChange(ctx.account, id);
-      if (!change || change.status === "pending" || change.status === "replaced") throw new PlanError("There's nothing to undo: that change was never applied. Nothing was changed.");
+      if (!change || change.kind === "list" || change.status === "pending" || change.status === "replaced") throw new PlanError("There's nothing to undo: that change was never applied. Nothing was changed.");
       if (change.status === "undone") return change;
       if (change.kind === "on") await setRule(ctx.account, change, false, now());
       else if (change.wasOn) await setRule(ctx.account, change, true, now());
@@ -446,8 +557,8 @@ export function createRewrites(deps: RewriteDependencies) {
       return rows.map((rule) => {
         const state = states.find((s) => s.rewriter === rule.rewriter);
         const rewriter = resolve(rule)?.rewriter;
-        const approved = rewriter !== undefined && state?.approval === approvalOf(rule);
-        return { rule, title: rule.name, sender: rewriter?.sender ?? rule.senderDomains.join(", "), ...(rewriter ? { removes: rewriter.removes } : {}), state: !approved ? "changed" : state?.paused ? "paused" : "on" };
+        const approved = rewriter !== undefined && state?.approval === approvalOf(rule, state?.trash?.mode);
+        return { rule, title: rule.name, sender: rewriter?.sender ?? rule.senderDomains.join(", "), ...(rewriter ? { removes: rewriter.removes } : {}), state: !approved ? "changed" : state?.paused ? "paused" : "on", ...(approved && state?.trash ? { trash: state.trash.mode } : {}) };
       });
     },
 
@@ -482,8 +593,8 @@ export function createRewrites(deps: RewriteDependencies) {
           continue;
         }
         const row = await rowOf(account, state.rewriter);
-        const runner = row && resolve(row);
-        if (!runner || approvalOf(row) !== state.approval) {
+        const runner = row && resolve(row, state.trash?.mode);
+        if (!runner || approvalOf(row, state.trash?.mode) !== state.approval) {
           left ??= { outcome: "left", why: "not-approved" };
           continue;
         }
@@ -527,35 +638,81 @@ export function createRewrites(deps: RewriteDependencies) {
 
     /**
      * Notes each rule that is off only because its rewriter's code changed,
-     * and plans its new approval, once per version. Returns the emails owed.
+     * and plans its new approval, once per version; ends each trial that is
+     * due with its question; and lists what went to Trash, once a week.
+     * Returns the emails owed.
      */
     async owed(ctx: CallerContext): Promise<OwedRewriteNotice[]> {
       const { account } = ctx;
       const due: OwedRewriteNotice[] = [];
       for (let state of await store.listRules(account)) {
-        if (state.approval === undefined) continue;
         const { rewriter: name } = state;
+        state = await listTrashed(ctx, state);
+        for (const notice of state.owed ?? []) if (notice.kind === "trashed") due.push({ name, title: state.trashed?.title ?? "", notice });
+        if (state.approval === undefined) continue;
         const personal = isPersonalRewrite(name);
+        const trialEnds = state.trash?.mode === "trial" && !state.trash.asked && !state.paused && now() - state.trash.since >= TRIAL_MS && state.trash.would.length >= TRIAL_EMAILS;
+        const code = catalog.version(CUSTOM_REWRITER);
         // A personal rule's row is in the Sheet, so it is read only when there is something to tell.
-        if (personal && !state.owed?.length && (state.code === catalog.version(CUSTOM_REWRITER) || state.reapproval === catalog.version(CUSTOM_REWRITER))) continue;
+        if (personal && !trialEnds && !state.owed?.some((n) => n.kind !== "trashed") && (state.code === code || state.reapproval === code)) continue;
         const row = personal ? await rowOf(account, name) : undefined;
-        const runner = resolve(personal ? (row ?? { rewriter: name }) : { rewriter: name });
+        const trash = state.trash?.mode;
+        const runner = resolve(personal ? (row ?? { rewriter: name }) : { rewriter: name }, trash);
         if (!runner) continue;
+        const { rewriter, definition } = runner;
+        /** A planned change for the owner to say yes to, with no time limit. */
+        const ask = async (what: string, approval: string, more: Partial<RewriteChange>): Promise<string> => {
+          const id = `rewrite-${what}-${name}-${now()}`;
+          await store.createChange({
+            id, account, kind: "on", rewriter: name, approval, status: "pending", version: 1, createdAt: now(), title: rewriter.title,
+            ...(definition ? { definition } : {}), ...(trash ? { trash } : {}), ...(state.sender?.from ? { from: state.sender.from } : {}), ...more,
+          });
+          return id;
+        };
         // A row edited since isn't what the owner approved under the old code either, so Sifter doesn't offer it.
-        const asApproved = !row || hashOfApproval(row, state.code ?? "") === state.approval;
+        const asApproved = !row || hashOfApproval(row, state.code ?? "", trash) === state.approval;
         const approval = approvalFor(runner);
         if (state.approval !== approval && state.reapproval !== runner.code && asApproved) {
-          const changeId = `rewrite-${name}-${runner.code.slice(0, 12)}-${now()}`;
-          await store.createChange({
-            id: changeId, account, kind: "on", rewriter: name, approval, status: "pending", version: 1, createdAt: now(), title: runner.rewriter.title,
-            ...(runner.definition ? { definition: runner.definition } : {}), ...(state.sender?.from ? { from: state.sender.from } : {}),
-          });
+          const changeId = await ask(runner.code.slice(0, 12), approval, {});
           state = await store.updateRule(account, name, (s): RewriteRuleState =>
             s.approval === undefined || s.reapproval === runner.code ? s : { ...s, reapproval: runner.code, owed: [...(s.owed ?? []).filter((n) => n.kind !== "reapprove"), { kind: "reapprove", changeId }] });
+        } else if (trialEnds && state.approval === approval) {
+          const next = requireRunner({ rewriter: name, definition, trash: "on" });
+          const changeId = await ask("trial", approvalFor(next), { trash: "on", messageIds: state.trash!.would.map((e) => e.id) });
+          state = await store.updateRule(account, name, (s): RewriteRuleState =>
+            s.approval !== approval || !s.trash || s.trash.asked ? s : { ...s, trash: { ...s.trash, asked: true }, owed: [...(s.owed ?? []).filter((n) => n.kind !== "trial"), { kind: "trial", changeId }] });
         }
-        due.push(...(state.owed ?? []).map((notice) => ({ rewriter: runner.rewriter, notice })));
+        for (const notice of state.owed ?? []) {
+          if (notice.kind === "trashed") continue;
+          // A personal rule has no command of its own, so its owner answers the email.
+          const resumeId = notice.kind === "paused" && definition && state.paused && state.approval === approval ? await ask("resume", approval, {}) : undefined;
+          due.push({ name, title: rewriter.title, rewriter, notice, ...(resumeId ? { resumeId } : {}) });
+        }
       }
       return due;
+    },
+
+    /** The emails a list or a trial's question names, in its order, read from the mailbox now. */
+    async emailsIn(ctx: CallerContext, changeId: string): Promise<{ subject: string; receivedAt: number; gone: boolean }[]> {
+      const ids = (await store.getChange(ctx.account, changeId))?.messageIds ?? [];
+      return inGroups(ids, async (id) => {
+        const message = await read(id, ["Subject"]);
+        return { subject: message ? (firstHeader(headersFromList(message.headers), "Subject") ?? "") : "", receivedAt: message?.internalDate ?? 0, gone: !message };
+      });
+    },
+
+    /** Puts emails that a list named back in the inbox, by their numbers in it. What was seen stays seen. */
+    async restoreListed(ctx: CallerContext, changeId: string, numbers: readonly number[] | "all"): Promise<{ restored: number[]; gone: number[]; unknown: number[] }> {
+      const ids = (await store.getChange(ctx.account, changeId))?.messageIds ?? [];
+      const asked = numbers === "all" ? ids.map((_, i) => i + 1) : [...new Set(numbers)];
+      const unknown = asked.filter((n) => ids[n - 1] === undefined);
+      const known = asked.filter((n) => ids[n - 1] !== undefined);
+      const back = await inGroups(known, async (n) => {
+        // One that is no longer in Trash was put back already, and may have been filed since.
+        const message = await read(ids[n - 1]!, []);
+        return !!message && (!message.labelIds.includes("TRASH") || (await mail.restore(message.id)));
+      });
+      return { restored: known.filter((_, i) => back[i]), gone: known.filter((_, i) => !back[i]), unknown };
     },
 
     /** Marks an owed email as sent. */
@@ -601,6 +758,26 @@ export function createRewrites(deps: RewriteDependencies) {
     },
   };
 
+  /** Plans the list of what a rule moved to Trash, a week after the first of them, or at once when the rule is off. */
+  async function listTrashed(ctx: CallerContext, state: RewriteRuleState): Promise<RewriteRuleState> {
+    const { account } = ctx;
+    const { trashed } = state;
+    const waiting = trashed?.emails.filter((e) => !e.listed) ?? [];
+    if (!trashed || !waiting.length || (state.approval !== undefined && now() - trashed.from < LIST_MS && waiting.length < MAX_LISTED)) return state;
+    const inTrash = await inGroups(waiting, async ({ id }) => (await read(id, []))?.labelIds.includes("TRASH") === true);
+    const messageIds = waiting.filter((_, i) => inTrash[i]).map((e) => e.id);
+    const changeId = `rewrite-list-${state.rewriter}-${now()}`;
+    if (messageIds.length) await store.createChange({ id: changeId, account, kind: "list", rewriter: state.rewriter, approval: "", status: "applied", version: 1, createdAt: now(), title: trashed.title, messageIds });
+    const listed = new Set(waiting.map((e) => e.id));
+    return store.updateRule(account, state.rewriter, (s): RewriteRuleState => {
+      // Another run listed them meanwhile.
+      if (!s.trashed || !s.trashed.emails.some((e) => listed.has(e.id) && !e.listed)) return s;
+      const emails = s.trashed.emails.map((e) => (listed.has(e.id) ? { ...e, listed: true as const } : e));
+      const next = emails.find((e) => !e.listed);
+      return { ...s, trashed: { ...s.trashed, from: next?.at ?? s.trashed.from, emails }, ...(messageIds.length ? { owed: [...(s.owed ?? []), { kind: "trashed" as const, changeId }] } : {}) };
+    });
+  }
+
   /** Records what one earlier email showed; returns when it was received. */
   async function backfillOne(ctx: CallerContext, runner: RewriteRunner, id: string, cutoff: number): Promise<number> {
     let raw: RawMessage | undefined;
@@ -624,4 +801,11 @@ export function createRewrites(deps: RewriteDependencies) {
     }
     return at;
   }
+}
+
+/** Runs `work` on each, a few at a time, and gives the results in order. */
+async function inGroups<T, R>(all: readonly T[], work: (one: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  for (let i = 0; i < all.length; i += BACKFILL_BATCH) results.push(...(await Promise.all(all.slice(i, i + BACKFILL_BATCH).map(work))));
+  return results;
 }

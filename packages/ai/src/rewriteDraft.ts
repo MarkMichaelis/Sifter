@@ -10,7 +10,14 @@ export interface RewriteDraftRequest {
   /** The sample email's visible text and links, as core's `outlineOf` gives them. Untrusted: someone else wrote it. */
   sample: string;
   /** The draft that is being changed, and why it can't be used, when a check refused it. */
-  previous?: { draft?: RewriteDraft; problem?: string };
+  previous?: { draft?: DraftedRewrite; problem?: string };
+}
+
+/** What the AI makes of a wish. */
+export interface DraftedRewrite {
+  draft: RewriteDraft;
+  /** The person asked for emails with nothing new to go to Trash. */
+  trash: boolean;
 }
 
 /** The most of a sample the model is shown. */
@@ -27,6 +34,8 @@ Operation:
 Parts, how the email is divided:
 - "links": each part stands around the link to one item, such as a home, a job or a product. Give pattern: the address of an item's link from its host on, without https://, as in "www.example.com/homes/{id}/*". {id} stands for the item's own ID (4 to 40 letters, digits, "-" or "_", with another sign on each side), * for any text, at most 4 times. The host is literal and whole. Only links to items may match, never the logo, the preferences or the unsubscribe link. When the sample's links go through the sender's click-tracking host and hold the item's address in a query parameter, give trackingHost and trackingParameter, and write pattern for the address inside. When no part of the address tells one item from another, you can't use links.
 - "headings": each part is a heading and what follows it, up to the next heading. The sample shows h1, h2 and h3 headings as <h1>, <h2> and <h3>. When the headings are plain text instead, give the whole text of each in headings.
+
+Trash: an email whose items were all seen before stays in the inbox. Set trash to true only when the person asks, in their own words in <command>, for such an email to be deleted or moved to Trash, and the operation is "once". Otherwise it is false.
 
 Markers: one to five texts of at least 8 characters that every email of this kind shows, and that tell it from the sender's other emails, such as the newsletter's name or a standing line of its header or footer. They must stand outside the parts, and must not change from one email to the next (no date, count or name of an item).
 
@@ -53,7 +62,7 @@ const text = { type: "string" } as const;
 export const REWRITE_DRAFT_JSON_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["possible", "operation", "marker", "days", "parts", "pattern", "trackingHost", "trackingParameter", "headings", "markers"],
+  required: ["possible", "operation", "marker", "days", "parts", "pattern", "trackingHost", "trackingParameter", "headings", "markers", "trash"],
   properties: {
     possible: { type: "boolean" },
     operation: { type: "string", enum: ["marked", "once"] },
@@ -65,6 +74,7 @@ export const REWRITE_DRAFT_JSON_SCHEMA = {
     trackingParameter: text,
     headings: words,
     markers: words,
+    trash: { type: "boolean" },
   },
 } as const;
 
@@ -80,20 +90,22 @@ const Answer = z
     trackingParameter: z.string(),
     headings: z.array(z.string()),
     markers: z.array(z.string()),
+    trash: z.boolean(),
   })
   .strict();
 
 /** The draft in the AI's answer, checked against core's strict schema; undefined when the AI says none can do it. */
-export function parseRewriteDraft(raw: unknown): RewriteDraft | undefined {
+export function parseRewriteDraft(raw: unknown): DraftedRewrite | undefined {
   const given = parseObject(raw);
   if (given["possible"] === false) return undefined;
   const answer = checked(Answer, given);
   const through = answer.trackingHost || answer.trackingParameter ? { through: { host: answer.trackingHost.toLowerCase(), parameter: answer.trackingParameter } } : {};
-  return checked(RewriteDraft, {
+  const draft = checked(RewriteDraft, {
     markers: answer.markers,
     blocks: answer.parts === "links" ? { kind: "links", pattern: answer.pattern, ...through } : { kind: "headings", ...(answer.headings.length ? { texts: answer.headings } : {}) },
     operation: answer.operation === "once" ? { kind: "once", days: answer.days } : { kind: "marked", marker: answer.marker },
   });
+  return { draft, trash: answer.trash && draft.operation.kind === "once" };
 }
 
 function checked<T>(schema: z.ZodType<T>, value: unknown): T {
