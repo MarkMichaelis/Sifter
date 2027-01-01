@@ -277,6 +277,76 @@ describe("respondToCommand", () => {
     await expect(t.run(t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n"))).rejects.toThrow(/Backend error/);
   });
 
+  describe("when a change can't be finished once its recording has started (#56)", () => {
+    const confirm = "Label these Receipts. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n";
+    async function stuck(error: Error) {
+      const t = setup([createRule]);
+      const putRule = t.rules.putRule.bind(t.rules);
+      t.rules.putRule = async () => {
+        throw error;
+      };
+      return { t, id: t.command(confirm), fix: () => void (t.rules.putRule = putRule) };
+    }
+    const lasting = new GmailApiError(403, "values.update", "The caller does not have permission");
+
+    it("says so once, so later commands aren't held up, and a yes finishes it", async () => {
+      const { t, id, fix } = await stuck(lasting);
+      const failed = await t.run(id);
+      expect(failed.kind).toBe("failed");
+      const text = t.mail.sent.at(-1)!.text;
+      expect(text).toMatch(/couldn't finish this change.*does not have permission/);
+      expect(text).toMatch(/reply "yes" to finish it.*"undo" to reverse it/);
+      expect(text).not.toMatch(/isn't in place/);
+      expect((await t.mail.getMessage(id)).labelIds).toContain(t.mail.labelId("_sift/error"));
+      expect((await t.store.get(ctx.account, id))?.status).toBe("applying");
+      expect((await t.run(id)).kind).toBe("already-answered");
+
+      fix();
+      expect((await t.run(t.command("yes", { inReplyTo: await t.messageIdOf(sentIdOf(failed)) }))).kind).toBe("applied");
+      expect(t.mail.filters.size).toBe(1);
+      expect(await t.rules.getRule(ctx.account, id)).toBeDefined();
+    });
+
+    it("is reversed by an undo", async () => {
+      const { t, id, fix } = await stuck(lasting);
+      const failed = sentIdOf(await t.run(id));
+      fix();
+      expect((await t.run(t.command("undo", { inReplyTo: await t.messageIdOf(failed) }))).kind).toBe("undone");
+      expect(t.mail.filters.size).toBe(0);
+    });
+
+    it("is retried, not answered, when the failure may pass", async () => {
+      const { t, id } = await stuck(new GmailApiError(503, "values.update", "Backend error"));
+      await expect(t.run(id)).rejects.toThrow(/Backend error/);
+      expect(t.mail.sent).toHaveLength(0);
+    });
+  });
+
+  it("answers a spreadsheet row it can't read instead of retrying it forever (#56)", async () => {
+    const t = setup([{ intent: "list" }]);
+    t.rules.listRules = async () => {
+      throw Object.assign(new Error("Rules row 4 of the rule spreadsheet isn't valid (actions: Required)."), { name: "SheetRowError" });
+    };
+    expect((await t.run(t.command("list my rules"))).kind).toBe("failed");
+    expect(t.mail.sent.at(-1)?.text).toContain("Rules row 4 of the rule spreadsheet isn't valid");
+  });
+
+  it("says a filter may be left when one couldn't be removed after a failed apply (#56)", async () => {
+    const t = setup([{ ...createRule, rule: { ...createRule.rule, actions: { addLabels: ["Receipts", "Acme"] } } } as Interpretation]);
+    const createFilter = t.mail.createFilter.bind(t.mail);
+    let made = 0;
+    t.mail.createFilter = async (...args) => {
+      if (made++) throw new GmailApiError(400, "filters.create", "Invalid filter");
+      return createFilter(...args);
+    };
+    t.mail.deleteFilter = async () => {
+      throw new GmailApiError(503, "filters.delete", "Backend error");
+    };
+    expect((await t.run(t.command("Label these Receipts and Acme. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> x\n"))).kind).toBe("failed");
+    expect(t.mail.filters.size).toBe(1);
+    expect(t.mail.sent.at(-1)?.text).toMatch(/1 Gmail filter it made couldn't be removed and may still act/);
+  });
+
   it("retries a refusal while applying unless the change went back to pending (#56)", async () => {
     const t = setup([createRule]);
     const id = t.command("Label these Receipts. Confirm.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> Your invoice is attached.\n");
@@ -655,6 +725,20 @@ describe("respondToCommand", () => {
     expect(t.mail.sent.at(-1)?.text).toMatch(/didn't name the rule exactly/);
     expect((await t.run(fresh("Delete the Acme billing rule. Confirm."))).kind).toBe("previewed");
     expect(t.mail.filters.size).toBe(3);
+  });
+
+  it.each([
+    ["an accent written apart", "Caf\u00e9", "cafe\u0301"],
+    ["an invisible character inside", "Invoices", "In\u200bvoices"],
+    ["full-width letters", "Deals", "\uff24\uff45\uff41\uff4c\uff53"],
+  ])("sees another rule's name in a confirmed delete despite %s (#56)", async (_how, name, written) => {
+    const other: Interpretation = { intent: "create", rule: { name, criteria: { from: ["other@shop.example"] }, actions: { skipInbox: true } } };
+    const art: Interpretation = { intent: "create", rule: { name: "Art", criteria: { from: ["art@shop.example"] }, actions: { skipInbox: true } } };
+    const t = setup([other, art, { intent: "delete", target: "Art" }]);
+    await t.run(t.command("Archive these. Confirm.", FRESH));
+    await t.run(t.command("Archive art. Confirm.", FRESH));
+    expect((await t.run(t.command(`Delete Art, no, the ${written} rule. Confirm.`, FRESH))).kind).toBe("previewed");
+    expect(t.mail.filters.size).toBe(2);
   });
 
   it("asks for a distinguishing word when rules share a name, and answers a delete asked in reply to a preview", async () => {

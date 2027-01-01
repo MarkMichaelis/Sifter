@@ -46,6 +46,14 @@ export class SheetsApiError extends Error {
   }
 }
 
+/** A row of the spreadsheet isn't valid, as after a hand edit: it fails the same way until someone corrects it. */
+export class SheetRowError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SheetRowError";
+  }
+}
+
 export interface ClientOptions {
   tokens: TokenSource;
   fetch?: typeof fetch;
@@ -410,7 +418,7 @@ function parseRow<T>(tab: Tab, row: number, values: string[], parse: (r: string[
     return parse(values);
   } catch (error) {
     const reason = error instanceof z.ZodError ? error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") : String(error);
-    throw new Error(`${tab} row ${row} of the rule spreadsheet isn't valid (${reason}).`);
+    throw new SheetRowError(`${tab} row ${row} of the rule spreadsheet isn't valid (${reason}).`);
   }
 }
 

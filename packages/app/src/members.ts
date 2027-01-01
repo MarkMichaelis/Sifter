@@ -6,10 +6,15 @@ import type { CallerContext, PlannedFilter } from "./types.js";
 
 type CreateFilter = (filter: PlannedFilter) => Promise<{ id: string; existed: boolean }>;
 
-/** A member as groups keep it: lower case, and a whole domain written as @domain. */
+/**
+ * A member as groups keep it: lower case, and a whole domain written as
+ * @domain. What the sender is called (by the AI, or in a hand-edited row) can
+ * be wrong, so the value decides between an address and a domain.
+ */
 export function normalMember(member: GroupMember): GroupMember {
   const value = member.value.trim().toLowerCase();
-  return { kind: member.kind, value: member.kind === "domain" ? `@${value.replace(/^@/, "")}` : value };
+  if (member.kind === "listId") return { kind: "listId", value };
+  return value.indexOf("@") > 0 ? { kind: "address", value } : { kind: "domain", value: `@${value.replace(/^@/, "")}` };
 }
 
 /** The criteria that match a group's senders: `from` for addresses and domains, `listId` for lists. */

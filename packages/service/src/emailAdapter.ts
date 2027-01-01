@@ -400,10 +400,16 @@ async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comma
       // With the preview's version, so "yes" in answer to it checks again.
       return reply(deps, command, "waiting", renderWaiting(error), change.id, change.version);
     }
-    // Errors meant for the person are answered, so a retry doesn't fail the same way forever; a change left
-    // applying must be finished by a retry (decision 26), so a refusal is not answered while it is.
+    // Errors meant for the person are answered, so a retry doesn't fail the same way forever.
+    const lasting = error instanceof PlanError || isPermanent(error);
+    const current = lasting ? await deps.app.getChange(ctx, change.id) : undefined;
+    // Recording had started, so the change can't go back to pending (decision 26): the owner finishes or reverses it (decision 100).
+    if (current?.status === "applying" && current.progress?.commitStarted) {
+      return failed(deps, command, error, (reason) => `Sifter couldn't finish this change: ${reason}\n\nPart of it may already be in place. Once the cause is fixed, reply "yes" to finish it, or "undo" to reverse it.`, change.id);
+    }
     if (error instanceof PlanError) {
-      if ((await deps.app.getChange(ctx, change.id))?.status === "applying") throw error;
+      // Another attempt holds the change: a retry finds out how that went.
+      if (current?.status === "applying") throw error;
       return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS), change.id);
     }
     // Finishing answers no one: whoever changed it meanwhile was answered for that.
@@ -411,12 +417,10 @@ async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comma
     if (error instanceof ChangeNotPendingError || error instanceof ChangeConflictError) {
       return reply(deps, command, "not-pending", "That change can't be applied any more (it expired or changed). Send the command again for a new preview.", change.id);
     }
-    // Only a change put back to pending is answered: one left applying must be finished by a retry (decision 26).
-    if (isPermanent(error) && (await deps.app.getChange(ctx, change.id))?.status === "pending") {
-      // The command stays where it is, labelled, and the reply says why (spec: When something goes wrong).
-      await deps.mail.applyActions([command.messageId], { addLabels: [ERROR_LABEL] });
-      const reason = clean(error instanceof Error ? error.message : String(error), 300);
-      return reply(deps, command, "failed", `Sifter couldn't apply this change, so it isn't in place: ${reason}`, change.id);
+    if (current?.status === "pending") {
+      const left = current.progress?.createdFilterIds?.length ?? 0;
+      const note = left ? `\n\n${left} Gmail filter${left === 1 ? "" : "s"} it made couldn't be removed and may still act on new mail. To stop that, delete ${left === 1 ? "it" : "them"} in Gmail's Settings, Filters and Blocked Addresses.` : "";
+      return failed(deps, command, error, (reason) => `Sifter couldn't apply this change, so it isn't in place: ${reason}${note}`, change.id);
     }
     throw error;
   }
@@ -517,9 +521,7 @@ async function undoAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comman
     if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS), changeId);
     if (isPermanent(error)) {
       // Left undoing; another "undo" finishes it once the cause is fixed (spec: When something goes wrong).
-      await deps.mail.applyActions([command.messageId], { addLabels: [ERROR_LABEL] });
-      const reason = clean(error instanceof Error ? error.message : String(error), 300);
-      return reply(deps, command, "failed", `Sifter couldn't finish undoing this rule: ${reason}. Reply "undo" again to finish it.`, changeId);
+      return failed(deps, command, error, (reason) => `Sifter couldn't finish undoing this rule: ${reason}. Reply "undo" again to finish it.`, changeId);
     }
     throw error;
   }
@@ -583,9 +585,13 @@ function isSilent(command: Command): boolean {
 /** Answers a lasting failure while planning, as applying does; anything else is thrown for a retry. */
 async function failedToPlan(deps: EmailAdapterDeps, command: Command, error: unknown, changeId?: string, what = "Sifter couldn't plan this change, so nothing was changed"): Promise<CommandOutcome> {
   if (!isPermanent(error)) throw error;
+  return failed(deps, command, error, (reason) => `${what}: ${reason}`, changeId);
+}
+
+/** Answers a failure a retry can't get past: the command stays where it is, labelled, and the reply says why (spec: When something goes wrong). */
+async function failed(deps: EmailAdapterDeps, command: Command, error: unknown, text: (reason: string) => string, changeId?: string): Promise<CommandOutcome> {
   await deps.mail.applyActions([command.messageId], { addLabels: [ERROR_LABEL] });
-  const reason = clean(error instanceof Error ? error.message : String(error), 300);
-  return reply(deps, command, "failed", `${what}: ${reason}`, changeId);
+  return reply(deps, command, "failed", text(clean(error instanceof Error ? error.message : String(error), 300)), changeId);
 }
 
 /**
@@ -1100,10 +1106,14 @@ async function planAndAnswer(deps: EmailAdapterDeps, ctx: CallerContext, command
   return confirmOrPreview(deps, ctx, command.options.applyWithoutPreview, command, change);
 }
 
-/** Lower case, one kind of dash and apostrophe, single spaces, and a line wrapped after a hyphen joined up. */
+/** Lower case, one way of writing each character (composed, full-width as plain), and no invisible characters. */
+function plainForm(text: string): string {
+  return text.normalize("NFKC").replace(/\p{Cf}/gu, "").toLowerCase();
+}
+
+/** Plain form, one kind of dash and apostrophe, single spaces, and a line wrapped after a hyphen joined up. */
 function foldText(text: string): string {
-  return text
-    .toLowerCase()
+  return plainForm(text)
     .replace(/[\u2010-\u2015\u2212]/g, "-")
     .replace(/[\u2018\u2019\u02bc]/g, "'")
     .replace(/[\u201c\u201d]/g, '"')
@@ -1177,14 +1187,14 @@ function senderInText(text: string, member: GroupMember): boolean {
   return text.toLowerCase().split(/\s+/).some((w) => forms.includes(bareWord(w)));
 }
 
-/** The name appears in the text as whole words (not inside a longer word), ignoring case and spacing. */
+/** The name appears in the text as whole words (not inside a longer word), ignoring case, spacing and how its characters are written. */
 function namesInText(text: string, name: string): boolean {
-  const squash = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+  const squash = (s: string) => plainForm(s).replace(/\s+/g, " ").trim();
   const n = squash(name);
   if (!n) return false;
   const t = ` ${squash(text)} `;
   for (let i = t.indexOf(n); i >= 0; i = t.indexOf(n, i + 1)) {
-    if (!/[\p{L}\p{N}]/u.test(t[i - 1] ?? " ") && !/[\p{L}\p{N}]/u.test(t[i + n.length] ?? " ")) return true;
+    if (!/[\p{L}\p{N}\p{M}]/u.test(t[i - 1] ?? " ") && !/[\p{L}\p{N}\p{M}]/u.test(t[i + n.length] ?? " ")) return true;
   }
   return false;
 }

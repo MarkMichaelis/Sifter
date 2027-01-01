@@ -648,4 +648,67 @@ describe("apply when something fails part way", () => {
     expect((await t.rules.getGroup(ctx.account, "Auto-archive"))?.members).toEqual([]);
     expect([...t.mail.filters.values()][0]?.criteria).toEqual({ from: ["acme.example"] });
   });
+
+  it("hands a group's old filter to a rule that adopted it, when a sender joins the group (#56)", async () => {
+    const t = setup();
+    const join = async (changeId: string, from: string) => {
+      await t.app.planRule(ctx, { name: from, criteria: { from: [from] }, actions: { skipInbox: true }, group: "Quiet" }, { changeId, processInbox: false });
+      await t.app.apply(ctx, changeId, 1);
+    };
+    await join("g1", "a@one.example");
+    const [shared] = [...t.mail.filters.keys()];
+    await t.app.planRule(ctx, { name: "Own", criteria: { from: ["a@one.example"] }, actions: { skipInbox: true } }, { changeId: "own", processInbox: false });
+    await t.app.apply(ctx, "own", 1);
+    expect((await t.rules.getRule(ctx.account, "own"))?.adoptedFilterIds).toEqual([shared]);
+
+    await join("g2", "b@two.example");
+    expect(t.mail.filters.has(shared!)).toBe(true);
+    // It is the rule's own now, so deleting the rule removes it.
+    expect(await t.rules.getRule(ctx.account, "own")).toMatchObject({ filterIds: [shared], adoptedFilterIds: [] });
+    expect((await t.rules.getGroup(ctx.account, "Quiet"))?.staleFilterIds).toEqual([]);
+  });
+
+  it("doesn't take over a change whose attempt started recording after it was read (#56)", async () => {
+    const t = setup();
+    const planned = await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: false });
+    const progress = { attemptId: "slow", leaseUntil: 0, createdFilterIds: [] };
+    await t.changes.replace({ ...planned, status: "applying", progress }, 1);
+    const replace = t.changes.replace.bind(t.changes);
+    let first = true;
+    t.changes.replace = async (change, version, guard) => {
+      if (first) {
+        first = false;
+        await replace({ ...planned, status: "applying", progress: { ...progress, commitStarted: true } }, 1);
+      }
+      return replace(change, version, guard);
+    };
+    await expect(t.app.apply(ctx, "cmd-1", 1)).rejects.toThrow(ChangeBusyError);
+    expect((await t.changes.get(ctx.account, "cmd-1"))?.progress).toMatchObject({ attemptId: "slow", commitStarted: true });
+  });
+
+  it("refuses a revision that would forget a filter a rolled-back apply left behind (#56)", async () => {
+    const t = setup();
+    const planned = await t.app.planRule(ctx, receipts, { changeId: "cmd-1", processInbox: false });
+    const replace = t.changes.replace.bind(t.changes);
+    t.changes.replace = async (change, version, guard) => {
+      t.changes.replace = replace;
+      await replace({ ...planned, progress: { createdFilterIds: ["left"] } }, 1);
+      return replace(change, version, guard);
+    };
+    await expect(t.app.revise(ctx, "cmd-1", receipts)).rejects.toThrow(ChangeConflictError);
+    expect((await t.changes.get(ctx.account, "cmd-1"))?.progress?.createdFilterIds).toEqual(["left"]);
+  });
+
+  it("moves inbox mail to Trash without archiving it first, so a retry still finds it in the inbox (#56)", async () => {
+    const t = setup();
+    await t.app.planRule(ctx, { ...receipts, actions: { trash: true, skipInbox: true } }, { changeId: "cmd-1", processInbox: true });
+    const calls: unknown[] = [];
+    const applyActions = t.mail.applyActions.bind(t.mail);
+    t.mail.applyActions = async (ids, actions) => {
+      calls.push(actions);
+      return applyActions(ids, actions);
+    };
+    await t.app.apply(ctx, "cmd-1", 1);
+    expect(calls[0]).toEqual({ trash: true });
+  });
 });

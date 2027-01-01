@@ -5,8 +5,8 @@ import { settleForwarding } from "./forwarding.js";
 import { ChangeConflictError, type ChangeStore } from "./changeStore.js";
 import { getIfExists, sifterMatches } from "./preview.js";
 import type { LogEntry, RuleStore, StoredGroup, StoredRule } from "./ruleStore.js";
-import { removalEntry, removeRule } from "./remove.js";
-import { removeMember, rulesNaming } from "./members.js";
+import { filterRemover, removalEntry, removeRule } from "./remove.js";
+import { normalMember, removeMember, rulesNaming } from "./members.js";
 import { ChangeBusyError, ChangeNotPendingError, PlanError, type ApplyResult, type CallerContext, type Change, type PlannedFilter } from "./types.js";
 
 /** At most this many inbox messages are processed when a rule is applied. */
@@ -67,7 +67,11 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
     },
   };
   try {
-    await deps.changes.replace(change, change.version, (s) => s.status === stored.status && s.progress?.attemptId === stored.progress?.attemptId);
+    await deps.changes.replace(change, change.version, (s) =>
+      s.status === stored.status &&
+      s.progress?.attemptId === stored.progress?.attemptId &&
+      // Recording may have started since the change was read; taken as if it hadn't, a failure would roll back recorded filters.
+      s.progress?.commitStarted === stored.progress?.commitStarted);
   } catch (error) {
     if (!(error instanceof ChangeConflictError)) throw error;
     // Another attempt took the same version first: it is being applied, so this is one to retry, not a dead change.
@@ -140,6 +144,8 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
           : (await deps.mail.search(change.rule.criteria, { max: PROCESS_LIMIT, inboxOnly: true })).ids;
       // Mail already in the inbox is never pushed (decision 68) or forwarded (decision 81): both are for new mail only.
       const { notify: _notify, notifyLink: _link, notifyDetails: _details, forwardTo: _forward, ...existing } = change.rule.actions;
+      // Trash takes a message out of the inbox by itself. Archived first, one whose move to Trash failed would be missed by a retry, which looks in the inbox.
+      if (existing.trash) delete existing.skipInbox;
       const acts = Object.values(existing).some((v) => v === true || (Array.isArray(v) && v.length > 0));
       if (ids.length && acts) await deps.mail.applyActions(ids, existing as Actions);
       processed = acts ? ids.length : 0;
@@ -327,7 +333,8 @@ export function mergeMembers(existing: GroupMember[], added: GroupMember[]): Gro
 }
 
 export function sameMember(a: GroupMember, b: GroupMember): boolean {
-  return a.kind === b.kind && a.value.toLowerCase() === b.value.toLowerCase();
+  const [x, y] = [normalMember(a), normalMember(b)];
+  return x.kind === y.kind && x.value === y.value;
 }
 
 /**
@@ -360,13 +367,18 @@ async function filterIdsInUse(deps: ApplyDependencies, ctx: CallerContext): Prom
 }
 
 /**
- * Best effort, after a group is recorded: deletes its stale filters, and any
- * it can't delete stay stale for the next rebuild. Only the stale list is
+ * Best effort, after a group is recorded: deletes its stale filters, or hands
+ * one that another rule or group adopted over to it, and any it can't remove
+ * stay stale for the next rebuild. Only the stale list is
  * updated, on the group as it is now, so a change recorded meanwhile stands.
  */
 async function deleteStaleFilters(deps: ApplyDependencies, ctx: CallerContext, group: StoredGroup): Promise<void> {
+  if (!group.staleFilterIds.length) return;
+  // Without knowing who else uses them, none is deleted.
+  const remover = await filterRemover(deps, ctx).catch(() => undefined);
+  if (!remover) return;
   const deleted: string[] = [];
-  for (const id of group.staleFilterIds) await deps.mail.deleteFilter(id).then(() => deleted.push(id), () => undefined);
+  for (const id of group.staleFilterIds) await remover.removeFilter(id, group.name).then(() => deleted.push(id), () => undefined);
   const current = await deps.rules.getGroup(ctx.account, group.name).catch(() => undefined);
   if (!current || !deleted.length) return;
   await deps.rules.putGroup(ctx.account, { ...current, staleFilterIds: current.staleFilterIds.filter((id) => !deleted.includes(id)) }).catch(() => undefined);

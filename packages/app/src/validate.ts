@@ -314,7 +314,7 @@ function isOwnListId(id: string, own: Owned): boolean {
  */
 function hasContentTerm(criteria: Criteria, own: Owned): boolean {
   const header = criteria.header;
-  const contentHeader = !!header && CONTENT_HEADER.test(header.name) && foldings(header.value).every((v) => hasPositiveWord(v, own));
+  const contentHeader = !!header && CONTENT_HEADER.test(header.name) && !SENDER_HEADERS.has(header.name.toLowerCase()) && foldings(header.value).every((v) => hasPositiveWord(v, own));
   return !!(
     criteria.listId ||
     (criteria.subjectWords && everyAlternativeHasWord(criteria.subjectWords, own)) ||

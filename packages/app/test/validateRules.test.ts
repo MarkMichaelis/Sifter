@@ -204,3 +204,8 @@ describe("a rule that Sifter checks itself", () => {
     expect(check({ from }, { actions: { notify: true, notifyLink: "Track it" } })).toBe("ok");
   });
 });
+
+it.each(["X-Sender", "X-Envelope-From"])("doesn't count %s, which names a sender and can be forged, as content that narrows your own address (#56)", (name) => {
+  expect(check({ from: ["ann.roe@example.com"], header: { name, value: "news@real.example" } })).toBe(HINT_OWN);
+  expect(check({ from: ["ann.roe@example.com"], header: { name: "X-Campaign", value: "spring-sale" } })).toBe("ok");
+});
