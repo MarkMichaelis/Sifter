@@ -10,6 +10,11 @@ import { address, ConfigError, parseSettings, projectId } from "./config.js";
  */
 export const SIGN_IN_CONFIG_PATH = "/etc/sifter-sign-in/config.json";
 
+const baseUrl = z
+  .string()
+  .max(200)
+  .regex(/^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)+$/, "must be https:// and a host name in lower case, with nothing after it");
+
 const SignIn = z
   .object({
     projectId,
@@ -17,10 +22,9 @@ const SignIn = z
     clientId: z.string().regex(/^[A-Za-z0-9-]{10,200}\.apps\.googleusercontent\.com$/, "must be an OAuth client ID ending in .apps.googleusercontent.com"),
     clientSecret: z.string().regex(/^[\x21-\x7e]{16,200}$/, "must be the OAuth client's secret"),
     /** Where people reach the sign-in service; the client's redirect URI is this plus /oauth/callback. */
-    baseUrl: z
-      .string()
-      .max(200)
-      .regex(/^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)+$/, "must be https:// and a host name in lower case, with nothing after it"),
+    baseUrl,
+    /** Where MCP clients reach the MCP service; without it there is none. Its redirect URI is this plus /google/callback. */
+    mcpBaseUrl: baseUrl.optional(),
     /** Who may connect a mailbox: single addresses, and every address of a domain. */
     allow: z
       .object({
@@ -39,6 +43,7 @@ export interface SignInConfig {
   clientId: string;
   clientSecret: string;
   baseUrl: string;
+  mcpBaseUrl?: string;
   allow: { addresses: string[]; domains: string[] };
 }
 

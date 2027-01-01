@@ -18,6 +18,8 @@ export class SignInError extends Error {
 export interface SignedIn {
   /** The address Google verified, in lower case. */
   email: string;
+  /** Whether Google runs the account's mail, as Gmail or for its Workspace domain. Only then is the address surely still that person's. */
+  hostedByGoogle: boolean;
   accessToken: string;
   refreshToken?: string;
   scopes: string[];
@@ -71,7 +73,7 @@ export class GoogleSignIn {
     if (!response.ok) throw new SignInError(`Google refused the sign-in's code (${response.status}).`);
     if (!body.access_token || !body.id_token) throw new SignInError("Google's answer to the sign-in's code was incomplete.");
     return {
-      email: this.verifiedEmail(body.id_token, nonce),
+      ...this.verified(body.id_token, nonce),
       accessToken: body.access_token,
       ...(body.refresh_token ? { refreshToken: body.refresh_token } : {}),
       scopes: (body.scope ?? "").split(" ").filter(Boolean),
@@ -83,8 +85,8 @@ export class GoogleSignIn {
    * secret, so its signature needs no check (OpenID Connect Core, 3.1.3.7);
    * that it is for us, for this sign-in and current does.
    */
-  private verifiedEmail(idToken: string, nonce: string): string {
-    let claims: { iss?: unknown; aud?: unknown; exp?: unknown; nonce?: unknown; email?: unknown; email_verified?: unknown };
+  private verified(idToken: string, nonce: string): Pick<SignedIn, "email" | "hostedByGoogle"> {
+    let claims: { iss?: unknown; aud?: unknown; exp?: unknown; nonce?: unknown; email?: unknown; email_verified?: unknown; hd?: unknown };
     try {
       claims = JSON.parse(Buffer.from(idToken.split(".")[1] ?? "", "base64url").toString("utf8")) as typeof claims;
     } catch {
@@ -93,7 +95,8 @@ export class GoogleSignIn {
     const ours = ISSUERS.has(String(claims.iss)) && claims.aud === this.options.clientId && claims.nonce === nonce;
     if (!ours || typeof claims.exp !== "number" || claims.exp * 1000 <= this.now()) throw new SignInError("Google's ID token isn't for this sign-in.");
     if (claims.email_verified !== true || typeof claims.email !== "string" || !claims.email.includes("@")) throw new SignInError("Google didn't verify the account's address.");
-    return claims.email.toLowerCase();
+    const email = claims.email.toLowerCase();
+    return { email, hostedByGoogle: typeof claims.hd === "string" || /@(gmail|googlemail)\.com$/.test(email) };
   }
 
   /** The address of the Gmail mailbox the token opens, in lower case: the one Gmail's notifications name. */

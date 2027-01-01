@@ -15,7 +15,8 @@
       2. After the first deploy, with -AfterDeploy: connects Pub/Sub and Cloud
          Scheduler to the deployed Cloud Run service and mounts the settings file.
          When the sign-in settings exist too, it also mounts those and creates the
-         public service where people sign in with Google.
+         public service where people sign in with Google. When those settings name
+         the MCP service's address (mcpBaseUrl), it creates that public service as well.
 
     The accounts Sifter manages and its AI model are in a settings file kept in
     Secret Manager (secret 'sifter-config'; see docs/hosting-setup.md). Add a
@@ -63,12 +64,14 @@ $keyRing = 'sifter'
 $tokenKey = 'mailbox-tokens'
 $signInDatabase = 'sifter-sign-in'
 $connectService = 'sifter-connect'
+$mcpService = 'sifter-mcp'
 $registry = 'sifter'
 $pool = 'github'
 $provider = 'github-actions'
 $projectNumber = (Invoke-Gcloud projects describe $ProjectId --format 'value(projectNumber)').Trim()
 # Cloud Run gives each service this address, known before the service exists.
 $connectUrl = "https://$connectService-$projectNumber.$Region.run.app"
+$mcpUrl = "https://$mcpService-$projectNumber.$Region.run.app"
 
 if (-not $AfterDeploy) {
     Write-Host 'Enabling APIs...'
@@ -111,9 +114,11 @@ if (-not $AfterDeploy) {
         --member "serviceAccount:$runtimeSa" --role roles/datastore.user --condition None | Out-Null
     # Firestore deletes a record after its expireAt time, usually within a day: a message 30 days after
     # it was handled, a pending change or import plan 30 days after it expired (applied ones have no expireAt),
-    # a rewritten email's plan after 90 days, and an item a rewrite rule remembers after 365.
+    # a rewritten email's plan after 90 days, and an item a rewrite rule remembers after 365. What the MCP
+    # service remembers goes when it ends: an hour for a sign-in or a confirmation, 90 days for an unused app.
     $ttlFields = Invoke-Gcloud firestore fields ttls list --format 'value(name)'
-    foreach ($group in 'messages', 'changes', 'importPlans', 'rewritePlans', 'rewriteSeen') {
+    foreach ($group in 'messages', 'changes', 'importPlans', 'rewritePlans', 'rewriteSeen',
+        'mcpSessions', 'mcpCodes', 'mcpGrants', 'mcpConfirmations') {
         if ($ttlFields -notmatch "collectionGroups/$group/fields/expireAt") {
             Invoke-Gcloud firestore fields ttls update expireAt --collection-group $group --enable-ttl --async | Out-Null
         }
@@ -227,6 +232,9 @@ if (-not $AfterDeploy) {
     Write-Host 'To let people sign in with Google (optional; see docs/hosting-setup.md), the sign-in settings and the OAuth client need:' -ForegroundColor Green
     Write-Host "  baseUrl:      $connectUrl"
     Write-Host "  Redirect URI: $connectUrl/oauth/callback"
+    Write-Host 'To let AI apps such as Claude use Sifter through MCP too (optional), they also need:' -ForegroundColor Green
+    Write-Host "  mcpBaseUrl:   $mcpUrl"
+    Write-Host "  Redirect URI: $mcpUrl/google/callback"
     return
 }
 
@@ -312,6 +320,23 @@ elseif (Invoke-Gcloud secrets versions list $signInSecret --filter 'state=ENABLE
         --min-instances 0 --max-instances 2 --memory 512Mi --timeout 60 `
         --startup-probe 'httpGet.path=/health,httpGet.port=8080,periodSeconds=1,timeoutSeconds=1,failureThreshold=240' | Out-Null
     Write-Host "  Sign-in pages: $connectUrl"
+
+    # Read into memory only, to see whether it names the MCP service; it also holds the OAuth client's secret.
+    $signInSettings = Invoke-Gcloud secrets versions access latest --secret $signInSecret | ConvertFrom-Json
+    if ($signInSettings.PSObject.Properties['mcpBaseUrl']) {
+        Write-Host 'Turning on the MCP service...'
+        # It reaches mailboxes, so it runs as the worker's account. Public, because apps call it from anywhere:
+        # every call needs a token that the mailbox's owner allowed.
+        Invoke-Gcloud run deploy $mcpService --region $Region --image $image --service-account $runtimeSa `
+            --command node --args packages/service/dist/mcp.js --no-invoker-iam-check `
+            --set-secrets "/etc/sifter/config.json=${configSecret}:latest,$signInMount" `
+            --min-instances 0 --max-instances 2 --memory 512Mi --timeout 300 `
+            --startup-probe 'httpGet.path=/health,httpGet.port=8080,periodSeconds=1,timeoutSeconds=1,failureThreshold=240' | Out-Null
+        Write-Host "  MCP address: $($signInSettings.mcpBaseUrl)/mcp"
+    }
+    else {
+        Write-Host "The MCP service is off: the sign-in settings have no mcpBaseUrl (docs/hosting-setup.md, step 8)."
+    }
 }
 else {
     Write-Host "Sign-in with Google is off: the secret '$signInSecret' has no version (docs/hosting-setup.md, step 7)."

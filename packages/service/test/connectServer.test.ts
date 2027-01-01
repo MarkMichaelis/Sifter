@@ -91,7 +91,7 @@ describe("connecting a mailbox", () => {
     const form = Object.fromEntries(new URLSearchParams(String(calls[0]!.init.body)));
     expect(form).toMatchObject({ code: "the-code", client_secret: CLIENT_SECRET, redirect_uri: `${BASE}/oauth/callback` });
     expect(createHash("sha256").update(form.code_verifier!).digest("base64url")).toBe(started.params.code_challenge);
-    expect(await store.list()).toEqual([{ address: PERSON, status: "connected", refreshToken: `cipher(${PERSON},14)` }]);
+    expect(await store.list()).toEqual([{ address: PERSON, status: "connected", refreshToken: `cipher(${PERSON},14)`, connectedAt: now }]);
     expect(JSON.parse(String(calls.at(-1)!.init.body))).toMatchObject({ topicName: "projects/my-sifter/topics/sifter-gmail", labelIds: ["INBOX"] });
   });
 

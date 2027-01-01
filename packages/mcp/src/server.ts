@@ -71,21 +71,20 @@ export function createSifterMcpServer(session: McpSession, version: string): Mcp
     const confirmation = confirmationOf(ctx.account, action, target, items);
     if (await confirmations.use(confirmation)) return undefined;
     const url = session.confirmationUrl(confirmation);
+    const capabilities = (context.mcpReq.envelope as Record<string, unknown> | undefined)?.[CLIENT_CAPABILITIES_META_KEY] as ClientCapabilities | undefined;
+    if (!capabilities?.elicitation?.url) {
+      return toError("This app can't open Sifter's confirmation page, so it can only preview. Nothing was changed. The person can send the same command by email to their own +sift address instead.");
+    }
     const answer = inputResponse(context.mcpReq.inputResponses, "confirm");
+    if (answer.kind === "elicit" && answer.action !== "accept") return toError("The person didn't confirm this, so nothing was changed.");
+    await confirmations.ask(confirmation);
     if (answer.kind === "elicit") {
-      await confirmations.ask(confirmation);
-      if (answer.action !== "accept") return toError("The person didn't confirm this, so nothing was changed.");
       for (let waited = 0; waited < CONFIRM_WAIT_MS && !context.mcpReq.signal.aborted; waited += CONFIRM_POLL_MS) {
         await sleep(CONFIRM_POLL_MS);
         if (await confirmations.use(confirmation)) return undefined;
       }
       return toError(`Sifter's page still waits for the person to press Confirm, so nothing was changed yet: ${url} When they have, make this same call again.`);
     }
-    const capabilities = (context.mcpReq.envelope as Record<string, unknown> | undefined)?.[CLIENT_CAPABILITIES_META_KEY] as ClientCapabilities | undefined;
-    if (!capabilities?.elicitation?.url) {
-      return toError("This app can't open Sifter's confirmation page, so it can only preview. Nothing was changed. The person can send the same command by email to their own +sift address instead.");
-    }
-    await confirmations.ask(confirmation);
     return inputRequired({ inputRequests: { confirm: inputRequired.elicitUrl({ message: "Sifter needs you to confirm this change on its own page, where it shows exactly what will happen.", url }) } });
   }
 

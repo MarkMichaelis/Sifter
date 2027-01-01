@@ -16,6 +16,8 @@ export interface Mailbox {
   refreshToken?: string;
   /** When Gmail's watch ends (epoch ms); absent until the worker has started one. */
   watchUntil?: number;
+  /** When its owner last signed in (epoch ms). */
+  connectedAt?: number;
 }
 
 export interface MailboxStore {
@@ -89,11 +91,13 @@ export class FirestoreMailboxStore extends FirestoreDocuments implements Mailbox
 function toMailbox(address: string, doc: Fields): Mailbox {
   const refreshToken = doc.refreshToken?.stringValue;
   const watchUntil = doc.watchUntil?.timestampValue;
+  const connectedAt = doc.connectedAt?.timestampValue;
   return {
     address,
     // Anything but a whole sign-in counts as none.
     status: doc.status?.stringValue === "connected" && refreshToken ? "connected" : "disconnected",
     ...(refreshToken ? { refreshToken } : {}),
     ...(watchUntil ? { watchUntil: Date.parse(watchUntil) } : {}),
+    ...(connectedAt ? { connectedAt: Date.parse(connectedAt) } : {}),
   };
 }

@@ -22,12 +22,14 @@ export const PAGE_HEADERS: Readonly<Record<string, string>> = {
 /** Where a person ends Sifter's access at Google. */
 const PERMISSIONS = `<a href="https://myaccount.google.com/permissions">your Google account's permissions page</a>`;
 
+const NAV = `<a href="/">About Sifter</a><a href="/connect">Connect</a><a href="/disconnect">Disconnect</a><a href="/privacy">Privacy</a>`;
+
 /** A page. `body` is HTML written here; any text from outside goes through `escapeHtml` first. */
-export function page(title: string, body: string): string {
+export function page(title: string, body: string, nav: string = NAV): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · Sifter</title><style>${STYLE}</style></head>
 <body><main><h1>${title}</h1>${body}
-<nav><a href="/">About Sifter</a><a href="/connect">Connect</a><a href="/disconnect">Disconnect</a><a href="/privacy">Privacy</a></nav></main></body></html>`;
+<nav>${nav}</nav></main></body></html>`;
 }
 
 export function escapeHtml(text: string): string {
@@ -69,7 +71,8 @@ export const privacy = page(
 <h2>Who else handles it</h2>
 <ul><li>Google Cloud runs Sifter. To understand a command, Sifter sends what you wrote and some headers of the email you replied to (such as its sender and subject) to an AI model on Google Cloud's Vertex AI. It takes the quoted email out of your reply first.</li>
 <li>Pushover delivers phone notifications, only for a mailbox that has them set up.</li>
-<li>A rule you approve may forward mail to an address you named.</li></ul>
+<li>A rule you approve may forward mail to an address you named.</li>
+<li>An app you allow to use Sifter, such as an AI assistant, sees your rules and the headers and short snippets of mail they match. It can change nothing until you confirm it on Sifter's page.</li></ul>
 <h2>What it keeps</h2>
 <ul><li>Your sign-in, encrypted, until you disconnect. Sifter never sees your Google password.</li>
 <li>Your rules, a log of changes and the status of recent emails (sender and subject), in a Google Sheet in your own Drive.</li>

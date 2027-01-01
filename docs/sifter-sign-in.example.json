@@ -3,6 +3,7 @@
   "clientId": "123456789012-abcdefghijklmnopqrstuvwxyz012345.apps.googleusercontent.com",
   "clientSecret": "<the OAuth client's secret>",
   "baseUrl": "https://sifter-connect-123456789012.us-west1.run.app",
+  "mcpBaseUrl": "https://sifter-mcp-123456789012.us-west1.run.app",
   "allow": {
     "addresses": ["friend@third-domain.example"],
     "domains": ["first-domain.example"]
