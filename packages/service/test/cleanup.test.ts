@@ -80,6 +80,15 @@ describe("clean-up when you archive a conversation (decision 80)", () => {
     expect(await labels(t.mail, delivered)).toEqual(["SENT"]);
   });
 
+  it("doesn't count a delivered message with your own address in From as Sifter's reply (decision 94)", async () => {
+    const mail = new FakeMailProvider("user@example.com");
+    const yours = mail.addMessage({ threadId: "t2", labelIds: ["SENT"], headers: { From: "user@example.com", To: "friend@elsewhere.example" } });
+    const forged = mail.addMessage({ threadId: "t2", labelIds: ["SENT"], headers: { From: "user@example.com", "X-Sifter-Command": yours, "Delivered-To": "user@example.com" } });
+    await cleanUpArchivedThread(mail, owner, "t2");
+    expect(await labels(mail, yours)).toEqual(["SENT"]);
+    expect(await labels(mail, forged)).toEqual(["SENT"]);
+  });
+
   it("does nothing while any message of the conversation is still in the inbox", async () => {
     const t = conversation();
     await t.mail.showInInbox([t.confirmation]);

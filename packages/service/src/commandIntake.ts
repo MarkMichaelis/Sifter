@@ -112,8 +112,8 @@ export interface Command {
     headers: MessageHeader[];
     /**
      * It is one of Sifter's own replies (a preview being answered), not
-     * someone's mail: it carries X-Sifter-Command and was sent by the owner
-     * (SENT label and an owner From), since anyone can add the header.
+     * someone's mail: it carries X-Sifter-Command and was sent from this
+     * mailbox (fromMailbox), since anyone can add the header.
      */
     isSifterReply: boolean;
     /** The X-Sifter-Command value (the command it answered), only when isSifterReply. */
@@ -198,9 +198,9 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
 
   const from = parseAddress(firstHeader(headers, "From"))?.address;
   if (!from || !meta.labelIds.includes("SENT")) return { kind: "ignored", reason: "not-sent-by-owner" };
-  // From another address than the mailbox's own, the SENT label proves nothing by itself: Gmail also puts it on mail
-  // that arrives through a group the mailbox can send as, whoever wrote it (decision 92).
-  if (!composedHere(meta, owner)) return { kind: "ignored", reason: "not-sent-by-owner" };
+  // The SENT label proves nothing by itself: Gmail also puts it on delivered mail whose From is the mailbox's own
+  // address or one it can send as, whoever wrote it (decisions 92 and 94).
+  if (!composedHere(meta)) return { kind: "ignored", reason: "not-sent-by-owner" };
   // A read receipt (a disposition notification) answering one of Sifter's replies is never a command.
   const contentType = firstHeader(headers, "Content-Type") ?? "";
   if (/^\s*multipart\/report\s*;/i.test(contentType) && /;\s*report-type\s*=\s*"?disposition-notification"?\s*(;|$)/i.test(contentType)) {
@@ -235,7 +235,7 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
   const wanted = [...inReplyTo, ...references.slice(-1)];
   let original: MailMessage | undefined;
   if (wanted.length) {
-    const thread = await mail.getThread(meta.threadId, [...REPLIED_TO_HEADERS, SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_PREVIEW_HEADER, SIFTER_ASKED_HEADER, SIFTER_IMPORT_HEADER]);
+    const thread = await mail.getThread(meta.threadId, [...new Set([...REPLIED_TO_HEADERS, ...DELIVERY_HEADERS]), SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_PREVIEW_HEADER, SIFTER_ASKED_HEADER, SIFTER_IMPORT_HEADER]);
     original = findRepliedTo({ id: messageId, headers: meta.headers }, thread);
     if (original) {
       const sifterCommandId = firstHeader(headersFromList(original.headers), SIFTER_COMMAND_HEADER)?.trim();
@@ -287,24 +287,24 @@ function wasDelivered(message: MailMessage): boolean {
 }
 
 /**
- * Composed in this mailbox, whatever address it was sent from. It says nothing
- * about whether that address is the owner's: readCommand checks that, and
- * clean-up only asks about a command one of Sifter's own replies names. Needs
- * DELIVERY_HEADERS to have been read.
+ * Composed in this mailbox, whatever address it was sent from: the SENT label
+ * alone doesn't show that, since Gmail also puts it on mail that arrived
+ * through a group. It says nothing about whether that address is the owner's:
+ * readCommand checks that, and clean-up only asks about a command one of
+ * Sifter's own replies names. Needs DELIVERY_HEADERS to have been read.
  */
-export function composedHere(message: MailMessage, owner: OwnerConfig): boolean {
-  return fromMailbox(message, owner) || (message.labelIds.includes("SENT") && !wasDelivered(message));
+export function composedHere(message: MailMessage): boolean {
+  return message.labelIds.includes("SENT") && !wasDelivered(message);
 }
 
 /**
- * Sent from the mailbox's own address: the SENT label and that address in
- * From, as every reply of Sifter's has. No other address counts, because Gmail
- * also labels mail that arrived through a group's address SENT.
+ * Composed in this mailbox and sent from its own address, as every reply of
+ * Sifter's is. Needs DELIVERY_HEADERS to have been read.
  */
 export function fromMailbox(message: MailMessage, owner: OwnerConfig): boolean {
   const from = parseAddress(firstHeader(headersFromList(message.headers), "From"))?.address;
   const own = owner.addresses[0];
-  return !!from && own !== undefined && message.labelIds.includes("SENT") && canonicalAddress(from) === canonicalAddress(own);
+  return !!from && own !== undefined && composedHere(message) && canonicalAddress(from) === canonicalAddress(own);
 }
 
 /**

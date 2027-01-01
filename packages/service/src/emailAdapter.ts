@@ -37,6 +37,7 @@ import { isPermanent } from "./permanent.js";
 import type { ReplyKind } from "./pushover.js";
 import { log } from "./server.js";
 import {
+  DELIVERY_HEADERS,
   MAX_ANSWER_WALK,
   readCommand,
   SIFTER_ASKED_HEADER,
@@ -362,7 +363,7 @@ async function wasConfirmed(deps: EmailAdapterDeps, change: Change): Promise<boo
     throw error;
   });
   if (!command) return true;
-  const thread = await deps.mail.getThread(command.threadId, ["From", SIFTER_CHANGE_HEADER, SIFTER_KIND_HEADER]);
+  const thread = await deps.mail.getThread(command.threadId, ["From", ...DELIVERY_HEADERS, SIFTER_CHANGE_HEADER, SIFTER_KIND_HEADER]);
   return thread.some((m) => {
     const headers = headersFromList(m.headers);
     return fromMailbox(m, deps.owner) && firstHeader(headers, SIFTER_CHANGE_HEADER)?.trim() === change.id && firstHeader(headers, SIFTER_KIND_HEADER)?.trim() === "applied";
@@ -438,7 +439,7 @@ async function placeAnswer(mail: MailProvider, answer: MailMessage): Promise<voi
 
 /** Step 6: the command's thread already holds Sifter's reply to it. Only one you sent counts, since anyone can add the header. */
 async function alreadyAnswered(mail: MailProvider, owner: OwnerConfig, command: AnswerTarget): Promise<MailMessage | undefined> {
-  const thread = await mail.getThread(command.threadId, ["From", SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_KIND_HEADER]);
+  const thread = await mail.getThread(command.threadId, ["From", ...DELIVERY_HEADERS, SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_KIND_HEADER]);
   return thread.find((m) => fromMailbox(m, owner) && firstHeader(headersFromList(m.headers), SIFTER_COMMAND_HEADER)?.trim() === command.messageId);
 }
 
