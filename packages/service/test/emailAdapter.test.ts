@@ -301,6 +301,12 @@ describe("respondToCommand", () => {
       expect((await t.store.get(ctx.account, id))?.status).toBe("applying");
       expect((await t.run(id)).kind).toBe("already-answered");
 
+      // Before the cause is fixed, both answers are answered too, and nothing is lost.
+      for (const text of ["yes", "undo"]) {
+        expect((await t.run(t.command(text, { inReplyTo: await t.messageIdOf(sentIdOf(failed)) }))).kind, text).toBe("failed");
+      }
+      expect(t.mail.sent.at(-1)?.text).toMatch(/Once the cause is fixed, reply "undo" again/);
+
       fix();
       expect((await t.run(t.command("yes", { inReplyTo: await t.messageIdOf(sentIdOf(failed)) }))).kind).toBe("applied");
       expect(t.mail.filters.size).toBe(1);
@@ -313,6 +319,49 @@ describe("respondToCommand", () => {
       fix();
       expect((await t.run(t.command("undo", { inReplyTo: await t.messageIdOf(failed) }))).kind).toBe("undone");
       expect(t.mail.filters.size).toBe(0);
+    });
+
+    it("says what to do when the group changed since, as neither yes nor undo gets further", async () => {
+      const grouped = { ...createRule, rule: { ...createRule.rule, group: "Quiet" } } as Interpretation;
+      const t = setup([grouped]);
+      const id = t.command("Label these Receipts, in a group called Quiet.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> x\n");
+      const shown = sentIdOf(await t.run(id));
+      const change = (await t.store.get(ctx.account, id))!;
+      await t.store.replace({ ...change, status: "applying", progress: { attemptId: "old", leaseUntil: 0, createdFilterIds: [], commitStarted: true } }, change.version);
+      await t.rules.putGroup(ctx.account, { name: "Quiet", actions: { trash: true }, members: [], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] });
+      expect((await t.run(t.command("yes", { inReplyTo: await t.messageIdOf(shown) }))).kind).toBe("failed");
+      const text = t.mail.sent.at(-1)!.text;
+      expect(text).toMatch(/group Quiet has changed.*Before you send the command again, send "list my rules"/s);
+      expect(text).not.toMatch(/"undo"/);
+    });
+
+    it("is retried, not answered, while another attempt holds the change", async () => {
+      const { t, id } = await stuck(lasting);
+      const real = t.rules.putRule;
+      t.rules.putRule = async (...args) => {
+        const change = (await t.store.get(ctx.account, id))!;
+        await t.store.replace({ ...change, progress: { ...change.progress!, attemptId: "other" } }, change.version);
+        return real(...args);
+      };
+      await expect(t.run(id)).rejects.toThrow(/does not have permission/);
+      expect(t.mail.sent).toHaveLength(0);
+    });
+
+    it("is answered when a crashed attempt left filters that can't be checked", async () => {
+      const t = setup([createRule]);
+      const id = t.command("Label these Receipts.\n\nOn Mon, Acme <billing@acme.example> wrote:\n> x\n");
+      const shown = sentIdOf(await t.run(id));
+      const change = (await t.store.get(ctx.account, id))!;
+      await t.store.replace({ ...change, status: "applying", progress: { attemptId: "old", leaseUntil: t.clock.now - 1, createdFilterIds: ["left"] } }, change.version);
+      const listRules = t.rules.listRules.bind(t.rules);
+      t.rules.listRules = async () => {
+        throw lasting;
+      };
+      const yes = async () => (await t.run(t.command("yes", { inReplyTo: await t.messageIdOf(shown) }))).kind;
+      expect(await yes()).toBe("failed");
+      expect((await t.store.get(ctx.account, id))?.progress?.createdFilterIds).toEqual(["left"]);
+      t.rules.listRules = listRules;
+      expect(await yes()).toBe("applied");
     });
 
     it("is retried, not answered, when the failure may pass", async () => {
@@ -725,6 +774,26 @@ describe("respondToCommand", () => {
     expect(t.mail.sent.at(-1)?.text).toMatch(/didn't name the rule exactly/);
     expect((await t.run(fresh("Delete the Acme billing rule. Confirm."))).kind).toBe("previewed");
     expect(t.mail.filters.size).toBe(3);
+  });
+
+  it.each([
+    ["an accent written apart", "Caf\u00e9", "cafe\u0301"],
+    ["an invisible character inside", "Invoices", "In\u200bvoices"],
+    ["full-width letters", "Deals", "\uff24\uff45\uff41\uff4c\uff53"],
+  ])("sees another group's name in a confirmed removal despite %s (#56)", async (_how, name, written) => {
+    const member = { kind: "address" as const, value: "news@shop.example" };
+    const t = setup([{ intent: "remove_from_group", group: "Quiet", member }]);
+    for (const g of ["Quiet", name]) {
+      await t.rules.putGroup(ctx.account, { name: g, actions: { skipInbox: true }, members: [member], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] });
+    }
+    expect((await t.run(t.command(`Take news@shop.example out of Quiet, no, ${written}. Confirm.`, FRESH))).kind).toBe("previewed");
+  });
+
+  it("doesn't take a name followed by a combining mark for the rule's name (#56)", async () => {
+    const art: Interpretation = { intent: "create", rule: { name: "Art", criteria: { from: ["art@shop.example"] }, actions: { skipInbox: true } } };
+    const t = setup([art, { intent: "delete", target: "Art" }]);
+    await t.run(t.command("Archive art. Confirm.", FRESH));
+    expect((await t.run(t.command("Delete the art\u0334 rule. Confirm.", FRESH))).kind).toBe("previewed");
   });
 
   it.each([
