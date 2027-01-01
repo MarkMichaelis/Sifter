@@ -660,6 +660,27 @@ describe("rule validation without false refusals", () => {
     expect(rule({ from: ["family@example.com"], hasWords: "Sale\u2764\ufe0fnow" }, groupCtx)()).toBeTruthy();
   });
 
+  it("reads fullwidth quotes, apostrophes, dropped emoji, more dots and colons, and folded letters beside a mark as Gmail might (#79)", () => {
+    for (const hasWords of [
+      "\uff02acme \uff2f\uff32 family\uff02", "fam'ily", "fam\u2019ily", "fam\u02bcily", "fam\u0640ily", "acme O'R family", "acme OR fam\u2764\ufe0fily",
+      "f\u00e1mily\u0336user", "fam\u0131ly\u0336user", "famil\u00fd\u0336user", "fa\u0301mily\u0336user", "acme \u00d3R\u0336 family",
+    ]) {
+      expect(rule({ from: ["family@example.com"], hasWords }, groupCtx), JSON.stringify(hasWords)).toThrow(PlanError);
+    }
+    for (const dot of ["\u06d4", "\u2e3c", "\ua4f8"]) {
+      expect(rule({ listId: ["news.acme.example"], hasWords: `user@example${dot}com` }), JSON.stringify(dot)).toThrow(/your own address/);
+    }
+    expect(rule({ listId: ["news.acme.example"], hasWords: "from\u02d0boss" })).toThrow(/search operator/);
+    // Ordinary text with the same characters still passes.
+    for (const hasWords of ["Mother's Day sale", "l\u2019\u00e9quipe news", "don't miss this", "\uff02Acme news\uff02", "\u0645\u0640\u0631\u062d\u0628\u0627", "Sale\u2764\ufe0fnow", "caf\u00e9 deals", "family's recipes news"]) {
+      expect(rule({ from: ["family@example.com"], hasWords }, groupCtx)(), JSON.stringify(hasWords)).toBeTruthy();
+    }
+    // Refused with a way round, which the message gives: double quotes.
+    expect(rule({ from: ["billing@acme.example"], subjectWords: "PR\uff1a\u65b0\u5546\u54c1" })).toThrow(/double quotes/);
+    expect(rule({ from: ["billing@acme.example"], subjectWords: '"PR\uff1a\u65b0\u5546\u54c1"' })()).toBeTruthy();
+    expect(rule({ from: ["billing@acme.example"], subjectWords: '"N\u00d6T happy"' })()).toBeTruthy();
+  });
+
   it("doesn't count a recipient header as the newsletter's own content", () => {
     for (const name of ["X-Delivered-To", "X-Envelope-To"]) {
       expect(rule({ from: ["family@example.com"], header: { name, value: "other@example.com" } }, groupCtx), name).toThrow(/your own address/);

@@ -91,10 +91,14 @@ const LATIN_LOOKALIKES: Record<string, string> = {
 const LOOKALIKE = new RegExp(`[${Object.keys(LATIN_LOOKALIKES).join("")}]`, "gu");
 /** An emoji, with its variation selector, or a keycap. */
 const EMOJI = /[0-9#*]\ufe0f?\u20e3|\p{Extended_Pictographic}[\ufe0e\ufe0f]?/gu;
-/** Ideographic and halfwidth full stops, which may be read as a dot in an address. */
-const FULL_STOPS = /[\u3002\uff61\uff0e]/g;
-/** Look-alike colons NFKC leaves alone (the modifier letter colon, the ratio). */
-const COLONS = /[\ua789\u2236]/g;
+/** Other scripts' full stops (ideographic, halfwidth, Arabic, Lisu) and a stenographic one, which may be read as a dot in an address. */
+const FULL_STOPS = /[\u3002\uff61\uff0e\u06d4\u2e3c\ua4f8]/g;
+/** Look-alike colons NFKC leaves alone (the modifier letter colon, the ratio, the phonetic length mark). */
+const COLONS = /[\ua789\u2236\u02d0]/g;
+/** Apostrophes and the Arabic stretching mark, which may be dropped inside a word. */
+const IN_WORD = /['\u2018\u2019\u02bb\u02bc\u02b9\uff07\u0640]/g;
+/** Fullwidth double quotes: compatibility forms fold them to real ones, but Gmail may not read them as quotes. */
+const WIDE_QUOTES = /\uff02/g;
 const OPERATOR_HINT = 'put a phrase with a colon in double quotes, or use the rule\'s own fields';
 /** Quoted phrases, kept as an empty `""` so what surrounds them (a minus, a colon) is still seen. */
 const blankQuotes = (text: string) => text.replace(/"[^"]*"/g, '""');
@@ -362,20 +366,24 @@ function everyAlternativeHasWord(text: string, own: Owned): boolean {
 /**
  * The text as Gmail might read it: compatibility forms folded (fullwidth
  * letters and operators to plain ones), invisible characters dropped or
- * read as a space, and accents and other marks dropped.
+ * read as a space, accents and other marks dropped, and an apostrophe
+ * inside a word dropped.
  * A check that must hold holds for each.
  */
 function foldings(text: string): string[] {
   const readings = new Set<string>();
-  // Also with emoji read as a space, since an emoji glued to a word may not be part of it, and with ideographic full stops
-  // and look-alike colons read as plain ones.
-  for (const source of [text, text.replace(EMOJI, " ")]) {
+  // Also with emoji read as a space or dropped, since an emoji glued to a word may not be part of it, with fullwidth quotes
+  // that quote nothing, and with other full stops and look-alike colons read as plain ones.
+  for (const source of new Set([text, text.replace(WIDE_QUOTES, " ")].flatMap((t) => [t, t.replace(EMOJI, " "), t.replace(EMOJI, "")]))) {
     const folded = source.normalize("NFKC");
-    // Without accents and other marks too (Gmail's search may ignore them).
+    // With accents joined to their letters, so only a mark that stands apart breaks a word (see hasPositiveWord), and
+    // without accents and other marks too (Gmail's search may ignore them).
     const unmarked = skeleton(source);
-    for (const reading of [source, folded.replace(IGNORABLE, ""), folded.replace(IGNORABLE, " "), unmarked.replace(IGNORABLE, ""), unmarked.replace(IGNORABLE, " ")]) {
+    for (const reading of [source, source.normalize("NFC"), folded.replace(IGNORABLE, ""), folded.replace(IGNORABLE, " "), unmarked.replace(IGNORABLE, ""), unmarked.replace(IGNORABLE, " ")]) {
       readings.add(reading);
-      readings.add(reading.replace(FULL_STOPS, ".").replace(COLONS, ":"));
+      const plain = reading.replace(FULL_STOPS, ".").replace(COLONS, ":");
+      readings.add(plain);
+      readings.add(plain.replace(IN_WORD, ""));
     }
   }
   return [...readings];
@@ -445,5 +453,5 @@ function hasPositiveWord(text: string | undefined, own: Owned): boolean {
   return withoutOwn(text, own)
     // Marks stay inside a word (as in Hindi or Thai), except beside a Latin letter or digit, where Gmail may break the word.
     .split(/[^\p{L}\p{N}\p{M}]+|(?<=[a-z0-9])\p{M}+|\p{M}+(?=[a-z0-9])/u)
-    .some((word) => WORD.test(word) && word !== "or" && word !== "and" && !own.parts.has(word));
+    .some((word) => WORD.test(word) && [word, skeleton(word)].every((w) => w !== "or" && w !== "and" && !own.parts.has(w)));
 }
