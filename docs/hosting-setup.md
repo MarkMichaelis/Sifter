@@ -76,7 +76,9 @@ These are identifiers, not secrets. Until they exist, the Deploy workflow skips 
 
 ## 4. Deploy
 
-Run the **Deploy** workflow from the repository's **Actions** tab on the `main` branch (or merge anything to `main`). Deploys only work from `main`; Google Cloud rejects any other branch. It builds the container, pushes it to Artifact Registry and deploys it to Cloud Run.
+Run the **CI** workflow from the repository's **Actions** tab on the `main` branch (or merge anything to `main`). When it passes, the **Deploy** workflow starts by itself. It builds the container from the commit CI tested, pushes it to Artifact Registry and releases it to Cloud Run. Deploys only work from `main`; Google Cloud rejects any other branch.
+
+Cloud Run starts each new version and asks it for `/health` before it sends any mail to it. If the version doesn't answer, the earlier one goes on, and the Deploy run fails and says so. To undo a version that deployed but works badly, revert its pull request. To try a failed Deploy run again, re-run it.
 
 ## 5. Add the settings file, then connect notifications and the daily job
 
@@ -101,7 +103,7 @@ This mounts the settings file into the service and connects the Pub/Sub subscrip
 
 To change the accounts or the model later, add a new version of the secret with the same `gcloud secrets versions add` command. Check it first: every new instance reads the newest version, so one that isn't valid stops the service until it is fixed.
 
-A deployment set up before the settings file existed has no `sifter-config` secret: run the script once without `-AfterDeploy` to create it, then follow this step. Instances that start after that read it; Cloud Run scales to zero when idle, so that is usually within minutes, or run the Deploy workflow to apply it at once.
+A deployment set up before the settings file existed has no `sifter-config` secret: run the script once without `-AfterDeploy` to create it, then follow this step. Instances that start after that read it; Cloud Run scales to zero when idle, so that is usually within minutes, or run the CI workflow on `main`, which deploys when it passes, to apply it at once.
 
 ## 6. Authorize Sifter in each Workspace domain
 
