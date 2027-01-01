@@ -135,13 +135,13 @@ describe("suggestMatch", () => {
       domain: "sender.example",
       appearsFromOwner: true,
       via: { address: "group@example.com" },
-      source: "reply-to",
+      source: "x-original-sender",
       signingDomains: [],
     });
     expect(suggestion.enforcement).toBe("gmail");
     expect(suggestion.criteria).toEqual({
       from: ["group@example.com"],
-      header: { name: "Reply-To", value: "news@sender.example" },
+      header: { name: "X-Original-Sender", value: "news@sender.example" },
     });
   });
 });

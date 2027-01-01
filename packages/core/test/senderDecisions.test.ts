@@ -197,12 +197,18 @@ describe("the criteria suggested for a message", () => {
     ["x-original-from", "X-Original-From"],
     ["x-original-sender", "X-Original-Sender"],
     ["sender", "Sender"],
-    ["reply-to", "Reply-To"],
     [undefined, "X-Original-From"],
   ] as const)("matches the original sender in the header it came from (%s)", (source, name) => {
     const identity: SenderIdentity = { ...base, appearsFromOwner: true, via, address: "n@real.example" };
     if (source) identity.source = source;
     expect(suggestMatch(identity).criteria.header?.name).toBe(name);
+  });
+
+  it("suggests nothing when only Reply-To names the original sender, since such a rule is refused (#79)", () => {
+    const identity: SenderIdentity = { ...base, appearsFromOwner: true, via, address: "n@real.example", source: "reply-to" };
+    expect(() => suggestMatch(identity)).toThrow(/No safe match/);
+    expect(suggestMatch({ ...identity, displayName: "The Daily" }).basis).toBe("owner-address-and-name");
+    expect(suggestMatch({ ...identity, listId: "news.real.example" }).basis).toBe("list-id");
   });
 
   const automated: SenderIdentity = { ...base, address: "noreply@real.example", domain: "real.example" };

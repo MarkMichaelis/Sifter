@@ -134,7 +134,8 @@ export function exactSender(criteria: Criteria, identity: SenderIdentity): Crite
  *
  * Never returns a plain "from: owner" filter: for mail that only appears to
  * come from the owner it adds the newsletter's name, or else the header that
- * holds the real sender.
+ * holds the real sender. Throws when no sender is known, or when only
+ * Reply-To names it: no rule on that is safe.
  */
 export function suggestMatch(identity: SenderIdentity, options: { thisSender?: boolean } = {}): MatchSuggestion {
   const exact = options.thisSender === true && identity.address !== undefined && !identity.appearsFromOwner;
@@ -156,6 +157,8 @@ export function suggestMatch(identity: SenderIdentity, options: { thisSender?: b
         explanation: `It arrives from your own address ${identity.via.address}, so this matches that address together with the name "${identity.displayName}".`,
       };
     }
+    // Anyone can set Reply-To on their own mail, so a rule on the group's address and that header is refused (#79).
+    if (identity.via && identity.source === "reply-to") throw new Error("No safe match: only Reply-To names the original sender.");
     if (identity.via && identity.address) {
       // Both the group address and the original sender are required, so a
       // sender who forges the rewrite headers can't point a rule at someone else.
@@ -218,7 +221,6 @@ const ORIGINAL_SENDER_HEADER: Partial<Record<string, string>> = {
   "x-original-from": "X-Original-From",
   "x-original-sender": "X-Original-Sender",
   sender: "Sender",
-  "reply-to": "Reply-To",
 };
 
 /**
