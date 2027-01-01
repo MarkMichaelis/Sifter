@@ -106,7 +106,11 @@ export class SheetsRuleStore implements RuleStore {
   }
 
   async putRule(account: string, rule: StoredRule): Promise<void> {
-    await this.upsert(account, "Rules", (key) => key === rule.id, [
+    await this.putRules(account, [rule]);
+  }
+
+  async putRules(account: string, rules: readonly StoredRule[]): Promise<void> {
+    await this.upsertAll(account, "Rules", rules.map((rule) => [
       rule.id,
       rule.name,
       rule.enforcement,
@@ -116,7 +120,7 @@ export class SheetsRuleStore implements RuleStore {
       rule.filterIds.join(","),
       rule.adoptedFilterIds.join(","),
       rule.changeId,
-    ]);
+    ]));
   }
 
   async listRules(account: string): Promise<StoredRule[]> {
@@ -151,14 +155,14 @@ export class SheetsRuleStore implements RuleStore {
   }
 
   async putGroup(account: string, group: StoredGroup): Promise<void> {
-    await this.upsert(account, "Groups", (key) => key.toLowerCase() === group.name.toLowerCase(), [
+    await this.upsertAll(account, "Groups", [[
       group.name,
       JSON.stringify(group.actions),
       JSON.stringify(group.members),
       group.filterIds.join(","),
       group.adoptedFilterIds.join(","),
       group.staleFilterIds.join(","),
-    ]);
+    ]], (key) => key.toLowerCase());
   }
 
   /** Clears the group's row, as deleteRule does. */
@@ -170,19 +174,31 @@ export class SheetsRuleStore implements RuleStore {
   }
 
   async logChange(account: string, entry: LogEntry): Promise<void> {
-    const rows = await this.rows(account, "Log");
-    if (rows.some((r) => r[0] === entry.changeId && r[1] === entry.action)) return;
-    await this.client.append(account, this.spreadsheet(account), "Log!A1", [
-      entry.changeId,
-      entry.action,
-      new Date(entry.time).toISOString(),
-      entry.ruleId,
-      entry.name,
-      entry.group ?? "",
-      JSON.stringify(entry.criteria),
-      JSON.stringify(entry.actions),
-      entry.filterIds.join(","),
-    ]);
+    await this.logChanges(account, [entry]);
+  }
+
+  async logChanges(account: string, entries: readonly LogEntry[]): Promise<void> {
+    if (!entries.length) return;
+    const keyOf = (changeId: string | undefined, action: string | undefined) => JSON.stringify([changeId, action]);
+    const logged = new Set((await this.rows(account, "Log")).map((r) => keyOf(r[0], r[1])));
+    const added: string[][] = [];
+    for (const entry of entries) {
+      const key = keyOf(entry.changeId, entry.action);
+      if (logged.has(key)) continue;
+      logged.add(key);
+      added.push([
+        entry.changeId,
+        entry.action,
+        new Date(entry.time).toISOString(),
+        entry.ruleId,
+        entry.name,
+        entry.group ?? "",
+        JSON.stringify(entry.criteria),
+        JSON.stringify(entry.actions),
+        entry.filterIds.join(","),
+      ]);
+    }
+    if (added.length) await this.client.append(account, this.spreadsheet(account), "Log!A1", added);
   }
 
   async readLog(account: string): Promise<LogEntry[]> {
@@ -196,7 +212,11 @@ export class SheetsRuleStore implements RuleStore {
   }
 
   async putUnmanaged(account: string, entry: UnmanagedFilter): Promise<void> {
-    await this.upsert(account, "Unmanaged", (key) => key === entry.filterId, [entry.filterId, entry.reason, JSON.stringify(entry.filter)]);
+    await this.putAllUnmanaged(account, [entry]);
+  }
+
+  async putAllUnmanaged(account: string, entries: readonly UnmanagedFilter[]): Promise<void> {
+    await this.upsertAll(account, "Unmanaged", entries.map((entry) => [entry.filterId, entry.reason, JSON.stringify(entry.filter)]));
   }
 
   async listUnmanaged(account: string): Promise<UnmanagedFilter[]> {
@@ -209,7 +229,7 @@ export class SheetsRuleStore implements RuleStore {
     const id = this.spreadsheet(account);
     // The tab only grows, so only its keys are read, then the one row that matters.
     const at = (await this.rows(account, "Status", 1)).findIndex((r, i) => i > 0 && r[0] === row.id) + 1;
-    if (!at) return this.client.append(account, id, "Status!A1", values);
+    if (!at) return this.client.append(account, id, "Status!A1", [values]);
     const range = `Status!A${at}:${column(values.length)}${at}`;
     if ((await this.client.get(account, id, range))[0]?.[5] === NOTIFICATION_TAKEN) return;
     await this.client.update(account, id, range, values);
@@ -254,12 +274,27 @@ export class SheetsRuleStore implements RuleStore {
     return index < 0 ? undefined : { row: index + 1, values: rows[index]! };
   }
 
-  /** A row someone moves by hand between the read and the write could be overwritten; writes are one at a time and the window is milliseconds. */
-  private async upsert(account: string, tab: Tab, matches: (key: string) => boolean, values: string[]): Promise<void> {
-    const found = await this.find(account, tab, matches);
+  /**
+   * Replaces the first row with each row's key (column A) and appends the new
+   * rows together, so many new rows take one read and one write. A row someone
+   * moves by hand between the read and the write could be overwritten; writes
+   * are one at a time and the window is short.
+   */
+  private async upsertAll(account: string, tab: Tab, rows: readonly string[][], normal: (key: string) => string = (key) => key): Promise<void> {
+    if (!rows.length) return;
+    const at = new Map<string, number>();
+    (await this.rows(account, tab)).forEach((r, i) => {
+      const key = normal(r[0] ?? "");
+      if (i > 0 && !at.has(key)) at.set(key, i + 1);
+    });
     const id = this.spreadsheet(account);
-    if (found) await this.client.update(account, id, `${tab}!A${found.row}:${column(values.length)}${found.row}`, values);
-    else await this.client.append(account, id, `${tab}!A1`, values);
+    const added: string[][] = [];
+    for (const values of rows) {
+      const row = at.get(normal(values[0]!));
+      if (row === undefined) added.push(values);
+      else await this.client.update(account, id, `${tab}!A${row}:${column(values.length)}${row}`, values);
+    }
+    if (added.length) await this.client.append(account, id, `${tab}!A1`, added);
   }
 }
 
@@ -417,12 +452,12 @@ export class SheetsClient {
     });
   }
 
-  async append(account: string, spreadsheetId: string, range: string, row: string[]): Promise<void> {
+  async append(account: string, spreadsheetId: string, range: string, rows: string[][]): Promise<void> {
     await this.call(account, "values.append", {
       method: "POST",
       url: `${valuesUrl(spreadsheetId, range)}:append`,
       query: { valueInputOption: "RAW", insertDataOption: "INSERT_ROWS" },
-      body: { values: [row] },
+      body: { values: rows },
       retryUnsure: false,
     });
   }

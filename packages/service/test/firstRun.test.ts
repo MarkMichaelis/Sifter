@@ -4,31 +4,27 @@ import { createApp, InMemoryChangeStore, InMemoryImportPlanStore, InMemoryRuleSt
 import { SIFTER_COMMAND_HEADER, SIFTER_IMPORT_HEADER, SIFTER_KIND_HEADER } from "../src/commandIntake.js";
 import { renderConsolidationPlan } from "../src/emailAdapter.js";
 import { RecordTooLargeError } from "../src/firestoreStore.js";
-import { FIRST_IMPORT_ID, offerFirstImport, type ImportOffers } from "../src/firstRun.js";
+import { RetryLaterError } from "../src/server.js";
+import { FIRST_IMPORT_ID, FIRST_IMPORT_LEASE_MS, InMemoryImportOffers, offerFirstImport } from "../src/firstRun.js";
 
 const ACCOUNT = "user@example.com";
 const ctx: CallerContext = { account: ACCOUNT, ownerAddresses: [ACCOUNT, "alias@example.com"], channel: "email" };
 const NOW = Date.UTC(2026, 11, 7);
 
 function setup(plans: ImportPlanStore = new InMemoryImportPlanStore()) {
+  const clock = { time: NOW };
   const mail = new FakeMailProvider(ACCOUNT);
   const saved: string[] = [];
   const backups: BackupStore = { save: async (_account, name) => (saved.push(name), `file-${saved.length}`) };
-  const app = createApp({ mail, changes: new InMemoryChangeStore(), rules: new InMemoryRuleStore(), backups, importPlans: plans, now: () => NOW });
-  const marked = new Set<string>();
-  const backedUp = new Map<string, string[]>();
-  const offers: ImportOffers = {
-    wasOffered: async (account) => marked.has(account),
-    markOffered: async (account) => void marked.add(account),
-    backupOf: async (account) => backedUp.get(account),
-    recordBackup: async (account, fileIds) => void backedUp.set(account, [...fileIds]),
-  };
+  const app = createApp({ mail, changes: new InMemoryChangeStore(), rules: new InMemoryRuleStore(), backups, importPlans: plans, now: () => clock.time });
+  const offers = new InMemoryImportOffers();
   const shown: string[] = [];
   const show = mail.showInInbox.bind(mail);
   mail.showInInbox = async (ids) => (shown.push(...ids), show(ids));
   mail.addExistingFilter({ criteria: { from: "a@one.example" }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
   mail.addExistingFilter({ criteria: { from: "a@one.example" }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
-  return { mail, app, saved, plans, offers, marked, shown, deps: { mail, app, offers, now: () => NOW } };
+  const deps = { mail, app, offers, now: () => clock.time, deadline: Number.POSITIVE_INFINITY };
+  return { mail, app, saved, plans, offers, shown, clock, deps };
 }
 
 describe("offering the first import", () => {
@@ -54,7 +50,7 @@ describe("offering the first import", () => {
     const stored = await t.mail.getMessage(t.shown[0]!, { headers: [SIFTER_IMPORT_HEADER] });
     expect(stored.headers).toEqual([{ name: SIFTER_IMPORT_HEADER, value: FIRST_IMPORT_ID }]);
     expect(stored.labelIds).toContain("INBOX");
-    expect(t.marked.has(ACCOUNT)).toBe(true);
+    expect((await t.offers.status(ACCOUNT)).offered).toBe(true);
   });
 
   it("does nothing once the import was offered: no backup, no email", async () => {
@@ -67,11 +63,12 @@ describe("offering the first import", () => {
 
   it("sends the plan again, without another backup, when the email went but recording it failed", async () => {
     const t = setup();
+    const markOffered = t.offers.markOffered.bind(t.offers);
     t.offers.markOffered = async () => {
       throw new Error("Firestore is down");
     };
     await expect(offerFirstImport(t.deps, ctx)).rejects.toThrow(/Firestore/);
-    t.offers.markOffered = async (account) => void t.marked.add(account);
+    t.offers.markOffered = markOffered;
     expect(await offerFirstImport(t.deps, ctx)).toBe("offered");
     expect(t.saved).toHaveLength(2);
     expect(t.mail.sent).toHaveLength(2);
@@ -90,18 +87,22 @@ describe("offering the first import", () => {
     expect(t.mail.sent[0]!.text).toMatch(/too many/i);
     expect(t.mail.sent[0]!.text).toMatch(/backed up/i);
     expect(t.mail.sent[0]!.headers?.[SIFTER_IMPORT_HEADER]).toBeUndefined();
-    expect(t.marked.has(ACCOUNT)).toBe(true);
+    expect((await t.offers.status(ACCOUNT)).offered).toBe(true);
     expect(await offerFirstImport(t.deps, ctx)).toBe("already");
     expect(t.saved).toHaveLength(2);
   });
 
   it("sends no plan that is no longer pending, or has expired, and stops offering", async () => {
     const t = setup();
-    await offerFirstImport({ ...t.deps, offers: { ...t.offers, markOffered: async () => {} } }, ctx);
+    const markOffered = t.offers.markOffered.bind(t.offers);
+    t.offers.markOffered = async () => {};
+    await offerFirstImport(t.deps, ctx);
+    t.offers.markOffered = markOffered;
     expect(t.mail.sent).toHaveLength(1);
-    expect(await offerFirstImport({ ...t.deps, now: () => NOW + 8 * 24 * 60 * 60 * 1000 }, ctx)).toBe("expired");
+    t.clock.time += 8 * 24 * 60 * 60 * 1000;
+    expect(await offerFirstImport(t.deps, ctx)).toBe("expired");
     expect(t.mail.sent).toHaveLength(1);
-    expect(t.marked.has(ACCOUNT)).toBe(true);
+    expect((await t.offers.status(ACCOUNT)).offered).toBe(true);
   });
 
   it("leaves the offer for next time when planning fails for a passing reason, and backs up only once", async () => {
@@ -112,12 +113,65 @@ describe("offering the first import", () => {
     };
     await expect(offerFirstImport(t.deps, ctx)).rejects.toThrow(/busy/);
     expect(t.mail.sent).toHaveLength(0);
-    expect(t.marked.has(ACCOUNT)).toBe(false);
+    expect((await t.offers.status(ACCOUNT)).offered).toBe(false);
     expect(t.saved).toHaveLength(2);
     // A planning run cut short (by the job's time limit, say) is tried again without another backup.
     t.mail.search = search;
     expect(await offerFirstImport(t.deps, ctx)).toBe("offered");
     expect(t.saved).toHaveLength(2);
     expect((await t.plans.get(ACCOUNT, FIRST_IMPORT_ID))?.backupFileIds).toEqual(["file-1", "file-2"]);
+  });
+
+  it("plans an account with 1,000 filters within a few runs of the daily job, with one backup and one email", async () => {
+    const t = setup();
+    for (let i = 0; i < 998; i++) t.mail.addExistingFilter({ criteria: { from: `s${i}@two.example` }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
+    const search = t.mail.search.bind(t.mail);
+    t.mail.search = async (criteria, options) => ((t.clock.time += 1000), search(criteria, options));
+    const results: string[] = [];
+    for (let run = 0; run < 10 && results.at(-1) !== "offered"; run++) {
+      const offer = offerFirstImport({ ...t.deps, deadline: t.clock.time + 240_000 }, ctx);
+      results.push(await offer.catch((error: unknown) => (error instanceof RetryLaterError ? "later" : String(error))));
+      t.clock.time += 60_000;
+    }
+    expect(results).toEqual(["later", "later", "later", "later", "offered"]);
+    expect(t.saved).toHaveLength(2);
+    expect(t.mail.sent).toHaveLength(1);
+  });
+
+  it("lets only one of two overlapping attempts work, so there is one backup and one email", async () => {
+    const t = setup();
+    const listFilters = t.mail.listFilters.bind(t.mail);
+    let overlapping: unknown;
+    t.mail.listFilters = async () => {
+      t.mail.listFilters = listFilters;
+      overlapping = await offerFirstImport(t.deps, ctx).catch((error: unknown) => error);
+      return listFilters();
+    };
+    expect(await offerFirstImport(t.deps, ctx)).toBe("offered");
+    expect(overlapping).toBeInstanceOf(RetryLaterError);
+    expect(t.saved).toHaveLength(2);
+    expect(t.mail.sent).toHaveLength(1);
+  });
+
+  it("takes over from an attempt that died, once its claim has run out", async () => {
+    const t = setup();
+    await t.offers.claim(ACCOUNT, NOW, FIRST_IMPORT_LEASE_MS);
+    await expect(offerFirstImport(t.deps, ctx)).rejects.toThrow(RetryLaterError);
+    t.clock.time += FIRST_IMPORT_LEASE_MS;
+    expect(await offerFirstImport(t.deps, ctx)).toBe("offered");
+  });
+
+  it("starts nothing, a backup or an email, once its time is over, and sends the stored plan next time", async () => {
+    const t = setup();
+    await expect(offerFirstImport({ ...t.deps, deadline: NOW }, ctx)).rejects.toThrow(RetryLaterError);
+    expect(t.saved).toHaveLength(0);
+    // Time runs out while the finished plan is stored: an abandoned attempt must not email after its retry did.
+    const create = t.plans.createIfAbsent.bind(t.plans);
+    t.plans.createIfAbsent = async (plan) => ((t.clock.time += 10_000), create(plan));
+    await expect(offerFirstImport({ ...t.deps, deadline: NOW + 5_000 }, ctx)).rejects.toThrow(RetryLaterError);
+    expect(t.mail.sent).toHaveLength(0);
+    expect(await offerFirstImport(t.deps, ctx)).toBe("offered");
+    expect(t.saved).toHaveLength(2);
+    expect(t.mail.sent).toHaveLength(1);
   });
 });

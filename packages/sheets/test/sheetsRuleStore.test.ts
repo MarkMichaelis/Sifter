@@ -112,6 +112,25 @@ for (const [kind, make] of [
       else await expect(store.listUnmanaged("other@example.com")).rejects.toThrow(/no rule spreadsheet/i);
     });
 
+    it("stores many rules, log rows and unmanaged filters at once, replacing or skipping those it has", async () => {
+      const { store } = await make();
+      await store.putRule(ACCOUNT, rule);
+      await store.logChange(ACCOUNT, entry);
+      const second = { ...rule, id: "cmd-2" };
+      const third = { ...rule, id: "cmd-3" };
+      await store.putRules(ACCOUNT, [second, { ...rule, name: "Renamed" }, third]);
+      expect((await store.listRules(ACCOUNT)).map((r) => [r.id, r.name])).toEqual([["cmd-1", "Renamed"], ["cmd-2", "Acme billing"], ["cmd-3", "Acme billing"]]);
+      const other = { ...entry, changeId: "cmd-2" };
+      await store.logChanges(ACCOUNT, [entry, other, other]);
+      expect((await store.readLog(ACCOUNT)).map((e) => e.changeId)).toEqual(["cmd-1", "cmd-2"]);
+      const filter = { id: "f1", criteria: {}, addLabels: [], removeLabels: [] };
+      await store.putUnmanaged(ACCOUNT, { filterId: "f1", reason: "Old reason.", filter });
+      await store.putAllUnmanaged(ACCOUNT, [{ filterId: "f1", reason: "New reason.", filter }, { filterId: "f2", reason: "Other.", filter: { ...filter, id: "f2" } }]);
+      expect((await store.listUnmanaged(ACCOUNT)).map((u) => [u.filterId, u.reason])).toEqual([["f1", "New reason."], ["f2", "Other."]]);
+      await store.putRules(ACCOUNT, []);
+      expect(await store.listRules(ACCOUNT)).toHaveLength(3);
+    });
+
     it("logs a change once, however often it is logged", async () => {
       const { store } = await make();
       await store.logChange(ACCOUNT, entry);
@@ -209,6 +228,16 @@ describe("SheetsRuleStore", () => {
       ["m1 code", "2026-12-26 17:34:49", "a@b.example", "Phone notification", "=1+1", "Pushover took the notification.", "https://mail.example/#m1"],
       ["m2 code", "2026-12-26 17:34:49", "a@b.example", "Phone notification", "=1+1", "Failed.", ""],
     ]);
+  });
+
+  it("adds many new rows with one read and one write, because Sheets allows only about 60 of each a minute", async () => {
+    const { sheets, store } = await sheetsStore();
+    sheets.requests.length = 0;
+    const many = Array.from({ length: 200 }, (_, i) => `cmd-${i}`);
+    await store.putRules(ACCOUNT, many.map((id) => ({ ...rule, id })));
+    await store.logChanges(ACCOUNT, many.map((changeId) => ({ ...entry, changeId })));
+    expect(sheets.requests.map((r) => r.method)).toEqual(["GET", "POST", "GET", "POST"]);
+    expect(await store.listRules(ACCOUNT)).toHaveLength(200);
   });
 
   it("refuses a hand-edited Unmanaged row that isn't a filter", async () => {

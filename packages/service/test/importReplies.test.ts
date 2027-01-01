@@ -4,7 +4,7 @@ import type { AiClient } from "@sifter/ai";
 import { createApp, InMemoryChangeStore, InMemoryImportPlanStore, InMemoryRuleStore, type BackupStore, type CallerContext } from "@sifter/app";
 import { readCommand, SIFTER_IMPORT_HEADER, SIFTER_KIND_HEADER, type OwnerConfig } from "../src/commandIntake.js";
 import { respondToCommand } from "../src/emailAdapter.js";
-import { FIRST_IMPORT_ID, offerFirstImport } from "../src/firstRun.js";
+import { FIRST_IMPORT_ID, InMemoryImportOffers, offerFirstImport } from "../src/firstRun.js";
 
 const ACCOUNT = "user@example.com";
 const OWNER: OwnerConfig = { addresses: [ACCOUNT] };
@@ -35,8 +35,7 @@ async function setup() {
     sentIds.push(sent);
     return sent;
   };
-  const offers = { wasOffered: async () => false, markOffered: async () => {}, backupOf: async () => undefined, recordBackup: async () => {} };
-  await offerFirstImport({ mail, app, offers, now: () => time }, ctx);
+  await offerFirstImport({ mail, app, offers: new InMemoryImportOffers(), now: () => time, deadline: Number.POSITIVE_INFINITY }, ctx);
   const planEmail = sentIds[0]!;
 
   async function messageIdOf(id: string): Promise<string> {

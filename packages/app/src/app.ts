@@ -5,21 +5,22 @@ import { applyChange, checkGroupFits, groupMembers, mergeMembers, ruleFilters, s
 import { memberCriteria, normalMember } from "./members.js";
 import { undoChange } from "./undo.js";
 import type { ChangeStore } from "./changeStore.js";
-import type { RuleStore, StatusLog, StoredGroup, StoredRule } from "./ruleStore.js";
+import type { RuleStore, StatusLog, StoredGroup, StoredRule, UnmanagedFilter } from "./ruleStore.js";
 import type { ImportPlan, ImportPlanStore } from "./importPlanStore.js";
 import { buildPreview, getIfExists } from "./preview.js";
-import { ChangeNotPendingError, PlanError, RuleInput, type CallerContext, type Change } from "./types.js";
+import { ChangeNotPendingError, ImportUnfinishedError, PlanError, RuleInput, type CallerContext, type Change } from "./types.js";
 import { checkForwarding, filtersStillForwarding, type ForwardingFilter } from "./forwarding.js";
 import { echoedRecipients, unusedQuotes } from "./commandCheck.js";
 import { asBodyWords, missedConditions } from "./repliedTo.js";
 import { validateRuleInput } from "./validate.js";
+import { checkForMail, checkKey } from "./importChecks.js";
 import { applyImportPlan } from "./importApply.js";
 import { undoImportPlan } from "./importUndo.js";
 
 /** Imported rules are named for the filter they took over. */
 const IMPORT_PREFIX = "import-";
-/** A filter that matched no mail received in this long is unused. */
-const UNUSED_AFTER_MS = 365 * 24 * 60 * 60 * 1000;
+/** How many filters are imported in one go: each takes a few calls to the rules Sheet, which allows about 60 reads and 60 writes a minute. */
+const IMPORT_BATCH = 200;
 
 /** The headers matchesHeaders reads, besides a rule's own header. */
 const SIFTER_HEADERS = ["From", "To", "Cc", "Delivered-To", "List-Id", "Subject", "Message-ID", "Authentication-Results"];
@@ -398,8 +399,10 @@ export function createApp(deps: AppDependencies) {
      * partway (a Sheets rate limit, say) is finished by running it again. It
      * must run one at a time with the account's other commands: a filter a
      * change is still creating isn't yet recorded anywhere import can see.
+     * Filters are recorded many at a time, since the rules Sheet allows few
+     * calls a minute; past `deadline` it starts no more (ImportUnfinishedError).
      */
-    async importFilters(ctx: CallerContext): Promise<{ imported: string[]; alreadyManaged: number; unmanaged: Array<{ filterId: string; reason: string }> }> {
+    async importFilters(ctx: CallerContext, options: { deadline?: number } = {}): Promise<{ imported: string[]; alreadyManaged: number; unmanaged: Array<{ filterId: string; reason: string }> }> {
       const [filters, rules, groups, unmanaged] = await Promise.all([
         deps.mail.listFilters(),
         deps.rules.listRules(ctx.account),
@@ -412,32 +415,28 @@ export function createApp(deps: AppDependencies) {
         ...unmanaged.map((u) => u.filterId),
       ]);
       const result = { imported: [] as string[], alreadyManaged: 0, unmanaged: [] as Array<{ filterId: string; reason: string }> };
-      for (const filter of filters) {
-        if (managed.has(filter.id)) {
-          result.alreadyManaged++;
-          continue;
+      const fresh = filters.filter((f) => !managed.has(f.id));
+      result.alreadyManaged = filters.length - fresh.length;
+      for (let start = 0; start < fresh.length; start += IMPORT_BATCH) {
+        if (now() >= (options.deadline ?? Infinity)) throw new ImportUnfinishedError(`with ${start} of ${fresh.length} new filters taken over`);
+        const rules: StoredRule[] = [];
+        const unmanaged: UnmanagedFilter[] = [];
+        for (const filter of fresh.slice(start, start + IMPORT_BATCH)) {
+          const taken = importFilter(filter);
+          const id = `${IMPORT_PREFIX}${filter.id}`;
+          if ("reason" in taken) unmanaged.push({ filterId: filter.id, reason: taken.reason, filter });
+          else rules.push({ id, ...taken.rule, enforcement: "gmail", filterIds: [filter.id], adoptedFilterIds: [], changeId: id });
         }
-        const taken = importFilter(filter);
-        if ("reason" in taken) {
-          await deps.rules.putUnmanaged(ctx.account, { filterId: filter.id, reason: taken.reason, filter });
-          result.unmanaged.push({ filterId: filter.id, reason: taken.reason });
-          continue;
-        }
-        const id = `${IMPORT_PREFIX}${filter.id}`;
-        const rule: StoredRule = { id, ...taken.rule, enforcement: "gmail", filterIds: [filter.id], adoptedFilterIds: [], changeId: id };
-        // The log row first: it is idempotent, and the rule then marks the filter as managed, so a re-run after a crash between them completes the pair.
-        await deps.rules.logChange(ctx.account, {
-          time: now(),
-          changeId: id,
-          action: "created",
-          ruleId: id,
-          name: rule.name,
-          criteria: rule.criteria,
-          actions: rule.actions,
-          filterIds: [filter.id],
-        });
-        await deps.rules.putRule(ctx.account, rule);
-        result.imported.push(filter.id);
+        await deps.rules.putAllUnmanaged(ctx.account, unmanaged);
+        // The log rows first: they are idempotent, and the rules then mark their filters as managed, so a re-run after a crash between them completes the pairs.
+        const time = now();
+        await deps.rules.logChanges(
+          ctx.account,
+          rules.map((r) => ({ time, changeId: r.id, action: "created", ruleId: r.id, name: r.name, criteria: r.criteria, actions: r.actions, filterIds: r.filterIds })),
+        );
+        await deps.rules.putRules(ctx.account, rules);
+        result.imported.push(...rules.flatMap((r) => r.filterIds));
+        result.unmanaged.push(...unmanaged.map(({ filterId, reason }) => ({ filterId, reason })));
       }
       return result;
     },
@@ -449,17 +448,15 @@ export function createApp(deps: AppDependencies) {
      * A rule is unused when a search finds no mail it matches received in
      * the last year, Spam and Trash included; one that moves mail to Trash
      * is never called unused, since Trash empties after 30 days. Changes
-     * nothing.
+     * no rule or filter. With an import plan store it keeps each search's
+     * result, so a run that stops, past `deadline` (ImportUnfinishedError) or
+     * on an error, is finished by running it again.
      */
-    async analyzeImport(ctx: CallerContext): Promise<{ analyzed: number; findings: AnalysisFinding[] }> {
+    async analyzeImport(ctx: CallerContext, options: { deadline?: number } = {}): Promise<{ analyzed: number; findings: AnalysisFinding[] }> {
       const imported = (await deps.rules.listRules(ctx.account)).filter((r) => r.id.startsWith(IMPORT_PREFIX) && !r.group);
-      const since = now() - UNUSED_AFTER_MS;
-      const unused = new Set<string>();
-      for (const rule of imported) {
-        if (rule.actions.trash) continue;
-        const { ids } = await deps.mail.search(rule.criteria, { max: 1, receivedSince: since, includeSpamTrash: true });
-        if (!ids.length) unused.add(rule.id);
-      }
+      const toCheck = imported.filter((r) => !r.actions.trash);
+      const checks = await checkForMail({ mail: deps.mail, plans: deps.importPlans, now }, ctx.account, toCheck.map((r) => r.criteria), options.deadline);
+      const unused = new Set(toCheck.filter((r) => !checks[checkKey(r.criteria)]!.found).map((r) => r.id));
       return { analyzed: imported.length, findings: analyzeRules(imported, unused) };
     },
 
@@ -469,10 +466,11 @@ export function createApp(deps: AppDependencies) {
      * them as rules, analyzes them and stores a numbered consolidation plan.
      * Touches no filter. While a plan is pending (7 days), planning again
      * returns it rather than making another backup. Given `backupFileIds`,
-     * it uses that backup instead of making one. Applying it is a separate
-     * call, on approval.
+     * it uses that backup instead of making one. Past `deadline` it stops
+     * with ImportUnfinishedError, and planning again goes on from there.
+     * Applying it is a separate call, on approval.
      */
-    async planImport(ctx: CallerContext, options: { changeId: string; backupFileIds?: readonly string[] }): Promise<ImportPlan> {
+    async planImport(ctx: CallerContext, options: { changeId: string; backupFileIds?: readonly string[]; deadline?: number }): Promise<ImportPlan> {
       if (!deps.importPlans) throw new Error("No import plan store is configured, so a plan can't be kept.");
       // A change ID already used names its plan, whatever its state; the adapter answers from the status.
       const existing = await deps.importPlans.get(ctx.account, options.changeId);
@@ -481,8 +479,9 @@ export function createApp(deps: AppDependencies) {
       if (pending) return pending;
       // A backup the caller already made (the first run makes one, so a planning run cut short makes no second).
       const backup = options.backupFileIds ? { fileIds: [...options.backupFileIds] } : await this.backupFilters(ctx);
-      await this.importFilters(ctx);
-      const { findings } = await this.analyzeImport(ctx);
+      const time = options.deadline === undefined ? {} : { deadline: options.deadline };
+      await this.importFilters(ctx, time);
+      const { findings } = await this.analyzeImport(ctx, time);
       const [rules, groups, unmanaged, filters] = await Promise.all([
         deps.rules.listRules(ctx.account),
         deps.rules.listGroups(ctx.account),

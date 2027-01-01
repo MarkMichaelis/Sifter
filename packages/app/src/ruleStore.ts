@@ -82,6 +82,8 @@ export interface RuleStore {
   readonly maxGroupMembersLength?: number;
   getRule(account: string, id: string): Promise<StoredRule | undefined>;
   putRule(account: string, rule: StoredRule): Promise<void>;
+  /** As putRule for each rule, in as few calls as the store allows. The IDs must differ. */
+  putRules(account: string, rules: readonly StoredRule[]): Promise<void>;
   /** Removes a rule's record; removing one that isn't there does nothing. */
   deleteRule(account: string, id: string): Promise<void>;
   /** Every rule of the account. */
@@ -94,10 +96,14 @@ export interface RuleStore {
   deleteGroup(account: string, name: string): Promise<void>;
   /** Adds a log row, once per change and action: logging the same again adds nothing. */
   logChange(account: string, entry: LogEntry): Promise<void>;
+  /** As logChange for each entry, in as few calls as the store allows. */
+  logChanges(account: string, entries: readonly LogEntry[]): Promise<void>;
   /** The log, oldest first. */
   readLog(account: string): Promise<LogEntry[]>;
   /** Records a filter Sifter leaves alone; recording the same filter again replaces it. */
   putUnmanaged(account: string, entry: UnmanagedFilter): Promise<void>;
+  /** As putUnmanaged for each filter, in as few calls as the store allows. The filter IDs must differ. */
+  putAllUnmanaged(account: string, entries: readonly UnmanagedFilter[]): Promise<void>;
   /** Every filter Sifter leaves alone. */
   listUnmanaged(account: string): Promise<UnmanagedFilter[]>;
   /** Records what happened to an email; recording the same ID again replaces its row, unless that says NOTIFICATION_TAKEN. */
@@ -121,6 +127,10 @@ export class InMemoryRuleStore implements RuleStore {
     this.unmanaged.set(key(account, entry.filterId), structuredClone(entry));
   }
 
+  async putAllUnmanaged(account: string, entries: readonly UnmanagedFilter[]): Promise<void> {
+    for (const entry of entries) await this.putUnmanaged(account, entry);
+  }
+
   async listUnmanaged(account: string): Promise<UnmanagedFilter[]> {
     return [...this.unmanaged.entries()].filter(([k]) => k.startsWith(key(account, ""))).map(([, u]) => structuredClone(u));
   }
@@ -141,6 +151,10 @@ export class InMemoryRuleStore implements RuleStore {
     this.log.set(account.toLowerCase(), [...entries, structuredClone(entry)]);
   }
 
+  async logChanges(account: string, entries: readonly LogEntry[]): Promise<void> {
+    for (const entry of entries) await this.logChange(account, entry);
+  }
+
   async readLog(account: string): Promise<LogEntry[]> {
     return structuredClone(this.log.get(account.toLowerCase()) ?? []);
   }
@@ -152,6 +166,10 @@ export class InMemoryRuleStore implements RuleStore {
 
   async putRule(account: string, rule: StoredRule): Promise<void> {
     this.rules.set(key(account, rule.id), structuredClone(rule));
+  }
+
+  async putRules(account: string, rules: readonly StoredRule[]): Promise<void> {
+    for (const rule of rules) await this.putRule(account, rule);
   }
 
   async deleteRule(account: string, id: string): Promise<void> {

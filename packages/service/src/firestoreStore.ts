@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { ChangeConflictError, type Change, type ChangeStore, type ImportPlan, type ImportPlanStore } from "@sifter/app";
+import { ChangeConflictError, type Change, type ChangeStore, type ImportChecks, type ImportPlan, type ImportPlanStore } from "@sifter/app";
+import type { ImportOffers } from "./firstRun.js";
 import type { ClaimResult, ProcessingStateStore } from "./notifications.js";
 import { isHistoryId } from "./server.js";
 
@@ -437,6 +438,22 @@ export class FirestoreImportPlanStore extends FirestoreJsonStore<ImportPlan> imp
     return plan && plan.status === "pending" && plan.expiresAt > now ? plan : undefined;
   }
 
+  async getChecks(account: string): Promise<ImportChecks> {
+    const [doc] = await this.read([this.checksDoc(account)]);
+    return readJson<ImportChecks>(doc) ?? {};
+  }
+
+  /** About 60 bytes a filter, so Gmail's 1,000 filters are far from the document limit. */
+  async saveChecks(account: string, checks: ImportChecks): Promise<void> {
+    const name = this.checksDoc(account);
+    const fields: Fields = { json: { stringValue: JSON.stringify(checks) } };
+    await this.transaction([name], () => ({ writes: [{ update: { name, fields } }], result: undefined }));
+  }
+
+  private checksDoc(account: string): string {
+    return `${this.accountDoc(account)}/${SETTINGS_COLLECTION}/importChecks`;
+  }
+
   private pointerDoc(account: string): string {
     return `${this.accountDoc(account)}/${SETTINGS_COLLECTION}/importPlan`;
   }
@@ -447,7 +464,7 @@ export class FirestoreImportPlanStore extends FirestoreJsonStore<ImportPlan> imp
  * Sheet it made in the account's Drive (decision 58), and whether its first
  * import was offered (decision 63).
  */
-export class FirestoreAccountSettingsStore extends FirestoreDocuments {
+export class FirestoreAccountSettingsStore extends FirestoreDocuments implements ImportOffers {
   async getSpreadsheetId(account: string): Promise<string | undefined> {
     const [doc] = await this.read([this.rulesDoc(account)]);
     return doc?.spreadsheetId?.stringValue;
@@ -463,10 +480,38 @@ export class FirestoreAccountSettingsStore extends FirestoreDocuments {
     });
   }
 
-  /** Whether Sifter's first import was offered in the account (decision 63). */
-  async wasOffered(account: string): Promise<boolean> {
+  /** Whether Sifter's first import was offered in the account (decision 63), and when it was last tried. */
+  async status(account: string): Promise<{ offered: boolean; attemptedAt?: number }> {
     const [doc] = await this.read([this.firstImportDoc(account)]);
-    return doc?.offeredAt !== undefined;
+    const attemptedAt = doc?.attemptedAt?.timestampValue;
+    return { offered: doc?.offeredAt !== undefined, ...(attemptedAt === undefined ? {} : { attemptedAt: Date.parse(attemptedAt) }) };
+  }
+
+  async claim(account: string, now: number, leaseMs: number): Promise<ClaimResult> {
+    const name = this.firstImportDoc(account);
+    // One token for every attempt, so a retried commit that had in fact landed finds its own claim.
+    const token = randomUUID();
+    return this.transaction<ClaimResult>([name], ([doc]) => {
+      if (doc?.offeredAt !== undefined) return { writes: [], result: { status: "done" } };
+      if (doc?.claimToken?.stringValue === token) return { writes: [], result: { status: "claimed", token } };
+      if (Number(doc?.claimedUntil?.integerValue ?? 0) > now) return { writes: [], result: { status: "busy" } };
+      const fields: Fields = {
+        ...doc,
+        claimToken: { stringValue: token },
+        claimedUntil: { integerValue: String(now + leaseMs) },
+        attemptedAt: { timestampValue: new Date(now).toISOString() },
+      };
+      return { writes: [{ update: { name, fields } }], result: { status: "claimed", token } };
+    });
+  }
+
+  async release(account: string, token: string): Promise<void> {
+    const name = this.firstImportDoc(account);
+    await this.transaction([name], ([doc]) => {
+      if (doc?.claimToken?.stringValue !== token) return { writes: [], result: undefined };
+      const { claimToken: _token, claimedUntil: _until, ...rest } = doc;
+      return { writes: [{ update: { name, fields: rest } }], result: undefined };
+    });
   }
 
   async markOffered(account: string): Promise<void> {

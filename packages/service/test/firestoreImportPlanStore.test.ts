@@ -55,6 +55,15 @@ describe.each([
     expect(await store.getPending(ACCOUNT, NOW)).toBeUndefined();
   });
 
+  it("keeps the latest search results of an account, in any case of its address", async () => {
+    const store = make();
+    expect(await store.getChecks(ACCOUNT)).toEqual({});
+    await store.saveChecks(ACCOUNT, { a: { at: NOW, found: true } });
+    await store.saveChecks(ACCOUNT, { b: { at: NOW, found: false } });
+    expect(await store.getChecks("User@Example.com")).toEqual({ b: { at: NOW, found: false } });
+    expect(await store.getChecks("other@example.com")).toEqual({});
+  });
+
   it("replaces a plan only at the expected version", async () => {
     const store = make();
     await store.createIfAbsent(plan());
