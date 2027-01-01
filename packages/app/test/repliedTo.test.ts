@@ -73,6 +73,21 @@ describe("a rule made from a replied-to email (#204)", () => {
     }
   });
 
+  it("finds an email that arrived later than its own date says, as through a group (#213)", async () => {
+    for (const [messageId, late] of [["<a1@air.example>", 3_600_000], ["<not a plain id>", 2_000], [undefined, 2_000]] as const) {
+      const t = setup();
+      const viaGroup = t.mail.addMessage({
+        headers: { ...t.headers, Subject: "Your New Seat", ...(messageId ? { "Message-ID": messageId } : {}) },
+        internalDate: 5_000_000,
+        arrivedAt: 5_000_000 + late,
+      });
+      const fits = await t.plan({ from: ["news@air.example"], subjectWords: "New Seat" }, { messageId: viaGroup });
+      expect(fits).not.toHaveProperty("missesRepliedTo");
+      const misses = await t.plan(inSubject, { messageId: viaGroup, changeId: "cmd-2" });
+      expect(misses.missesRepliedTo).toEqual(["subjectWords"]);
+    }
+  });
+
   it("checks nothing when the email is gone, or when there is none", async () => {
     const t = setup();
     expect(await t.plan(inSubject, { messageId: "gone" })).not.toHaveProperty("missesRepliedTo");

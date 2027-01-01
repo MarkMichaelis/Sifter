@@ -40,7 +40,7 @@ export function emailOf(account: string, message: { internalDate: number }, head
 }
 
 /** The Message-ID, when it is safe to search for. */
-function messageIdOf(headers: HeaderMap): string | undefined {
+export function messageIdOf(headers: HeaderMap): string | undefined {
   const id = firstHeader(headers, "Message-ID")?.trim().replace(/^<(.*)>$/, "$1");
   return id && MESSAGE_ID.test(id) ? id : undefined;
 }

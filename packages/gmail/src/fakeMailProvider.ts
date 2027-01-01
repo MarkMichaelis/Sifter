@@ -12,6 +12,8 @@ import {
 
 interface StoredMessage extends MailMessage {
   addedAt: bigint;
+  /** The time Gmail searches by, which can be later than internalDate. */
+  arrivedAt: number;
   html?: string;
 }
 
@@ -59,16 +61,20 @@ export class FakeMailProvider implements MailProvider {
     html?: string;
     /** When it was received (milliseconds since the epoch); otherwise a number that only orders messages. */
     internalDate?: number;
+    /** When it arrived, if later than internalDate, as for mail through a group the mailbox can send as (#213); searches go by it. */
+    arrivedAt?: number;
   }): string {
     const id = `msg-${this.nextId++}`;
     this.history += 10n;
+    const internalDate = message.internalDate ?? Number(this.history);
     this.messages.set(id, {
       id,
       threadId: message.threadId ?? `thread-${id}`,
       labelIds: message.labelIds ?? ["INBOX", "UNREAD"],
       headers: Object.entries(message.headers ?? {}).map(([name, value]) => ({ name, value })),
       snippet: message.snippet ?? "",
-      internalDate: message.internalDate ?? Number(this.history),
+      internalDate,
+      arrivedAt: message.arrivedAt ?? internalDate,
       text: message.text ?? "",
       ...(message.html !== undefined ? { html: message.html } : {}),
       addedAt: this.history,
@@ -152,8 +158,9 @@ export class FakeMailProvider implements MailProvider {
     const found = [...this.messages.values()]
       .filter((m) => searched(m) && matches(m, parsed))
       .filter((m) => !options.inboxOnly || m.labelIds.includes("INBOX"))
-      .filter((m) => options.receivedSince === undefined || m.internalDate >= options.receivedSince)
-      .filter((m) => options.receivedBefore === undefined || m.internalDate < options.receivedBefore)
+      .filter((m) => options.rfcMessageId === undefined || firstHeader(headersFromList(m.headers), "Message-ID") === `<${options.rfcMessageId}>`)
+      .filter((m) => options.receivedSince === undefined || m.arrivedAt >= options.receivedSince)
+      .filter((m) => options.receivedBefore === undefined || m.arrivedAt < options.receivedBefore)
       // Newest received first, as Gmail lists them.
       .sort((a, b) => b.internalDate - a.internalDate || (a.addedAt > b.addedAt ? -1 : 1))
       .map((m) => m.id);

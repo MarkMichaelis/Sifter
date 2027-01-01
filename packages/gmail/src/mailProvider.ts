@@ -15,6 +15,8 @@ export interface SearchOptions {
   receivedSince?: number;
   /** Only mail received before this time (milliseconds since the epoch), to the second. */
   receivedBefore?: number;
+  /** Only the message with this Message-ID, without its angle brackets; the caller makes sure it holds no search syntax. */
+  rfcMessageId?: string;
   /** Search Spam and Trash too, which Gmail leaves out by default. */
   includeSpamTrash?: boolean;
   /** Search Trash too, but not Spam or Sifter's own commands and replies in Trash (#202). */

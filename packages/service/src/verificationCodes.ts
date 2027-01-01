@@ -1,4 +1,4 @@
-import { findVerificationCode, firstHeader, headersFromList, looksLikeCodeEmail, parseAddress, verifiedSenderDomain } from "@sifter/core";
+import { findVerificationCode, firstHeader, headersFromList, isReplySubject, looksLikeCodeEmail, parseAddress, quotesAnother, verifiedSenderDomain } from "@sifter/core";
 import { emailOf, notificationStatus, type StatusLog, type StatusRow } from "@sifter/app";
 import { GmailApiError, type MailProvider } from "@sifter/gmail";
 import type { OwnerConfig } from "./commandIntake.js";
@@ -23,8 +23,8 @@ export interface CodePushDependencies {
 /**
  * The push for the verification code in a new message, if it has one (spec:
  * Notifications (Pushover), decision 67): only mail received in the last 10
- * minutes, not the owner's own, that reads like a code email and is
- * DKIM-signed by its From domain. The push holds only the code and that
+ * minutes, not the owner's own, nor a reply or a forward (#217), that reads
+ * like a code email and is DKIM-signed by its From domain. The push holds only the code and that
  * domain. Never throws and never changes the mailbox: a failure is logged,
  * and so is why a code email gives no push, without its content (#197).
  */
@@ -43,7 +43,7 @@ interface CodeEmail {
 async function findCode(deps: Omit<CodePushDependencies, "notifier" | "status">, messageId: string): Promise<CodeEmail | undefined> {
   const log = deps.log ?? serviceLog;
   try {
-    const message = await deps.mail.getMessage(messageId, { headers: ["From", "Subject", "Authentication-Results", "Message-ID"] });
+    const message = await deps.mail.getMessage(messageId, { headers: ["From", "Subject", "Authentication-Results", "Message-ID", "In-Reply-To", "References"] });
     // The owner's own mail, and Spam or Trash, which a sender signing with their own domain could otherwise use to push.
     if (message.labelIds.some((l) => l === "SENT" || l === "DRAFT" || l === "SPAM" || l === "TRASH")) return undefined;
     const headers = headersFromList(message.headers);
@@ -59,6 +59,11 @@ async function findCode(deps: Omit<CodePushDependencies, "notifier" | "status">,
       status,
     });
     const fields = { messageId, ageSeconds: Math.round((deps.now() - message.internalDate) / 1000) };
+    const quoted = (): CodeEmail => {
+      log("INFO", "No code was pushed from a code email: it is a reply or a forward.", fields);
+      return { row, missing: "Not sent: the email is a reply or a forward, so the code in it may be an old one." };
+    };
+    if (isReplySubject(subject)) return quoted();
     if (deps.now() - message.internalDate > CODE_MAX_AGE_MS) {
       log("INFO", "No code was pushed from a code email: it reached Sifter too late.", fields);
       return { row, missing: "Not sent: the email reached Sifter more than 10 minutes after it arrived." };
@@ -69,6 +74,7 @@ async function findCode(deps: Omit<CodePushDependencies, "notifier" | "status">,
       return { row, missing: "Not sent: the email isn't signed by its sender's domain, so it could be forged." };
     }
     const body = await deps.mail.getMessage(messageId, { headers: [], body: true });
+    if (quotesAnother(headers, body.text ?? "")) return quoted();
     const code = findVerificationCode(subject, body.text ?? "");
     if (!code) {
       log("INFO", "No code was pushed from a code email: no single code was found in it.", fields);

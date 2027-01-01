@@ -1,3 +1,4 @@
+import { extractCommand } from "./commandText.js";
 import { allHeaders, domainOf, firstHeader, parseAddress, type HeaderMap } from "./headers.js";
 
 /**
@@ -35,6 +36,32 @@ const SENTENCE_END = /[.!?](?=\s|$)/;
 export function looksLikeCodeEmail(text: string): boolean {
   // A fresh search each time: a global regex's test() moves lastIndex, which matchAll would then start from.
   return text.search(KEYWORD) >= 0;
+}
+
+/**
+ * "Re:", "Fwd:" and their forms in other languages, also numbered ("Re[2]:")
+ * or after tags such as "[External]". Shorter than the command intake's list:
+ * "Ref:" and "I:" can start a code email's own subject, and a code must not be
+ * lost to them.
+ */
+const REPLY_PREFIX = /^\s*(?:\[[^\]]*\]\s*)*(?:re|fwd?|aw|wg|sv|vs|vb|antw|doorst|tr|rv|res|enc|rif|odp|vl|pd)\s*(?:\[\d+\])?\s*[:：]/i;
+/** The line mail programs put above a forwarded or quoted email; no code email has one of its own. */
+const FORWARDED = /^-{2,}\s*(?:forwarded|original) message\s*-{2,}\s*$/im;
+
+/** Whether the subject says the email is a reply or a forward, so a code in it is a copy of an earlier one (#217). */
+export function isReplySubject(subject: string): boolean {
+  return REPLY_PREFIX.test(subject);
+}
+
+/**
+ * Whether an email quotes or forwards another, whatever its subject. The
+ * reply headers alone don't say so: some senders use them to keep their own
+ * code emails in one conversation.
+ */
+export function quotesAnother(headers: HeaderMap, text: string): boolean {
+  // Blank lines and indents go, so a long run of them can't slow the quote search; line breaks stay where they are.
+  const body = text.slice(0, MAX_TEXT).replace(/\n\s+/g, "\n");
+  return FORWARDED.test(body) || (["In-Reply-To", "References"].some((name) => firstHeader(headers, name)?.trim()) && extractCommand(body).quoteFound);
 }
 
 /**
