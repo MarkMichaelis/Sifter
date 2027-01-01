@@ -172,6 +172,44 @@ describe("finding 9: confirm and apply", () => {
     expect(Date.now() - started).toBeLessThan(2000);
   });
 
+  it("reads rarer negations, questions and objects around new mail only (#96)", () => {
+    for (const text of [
+      // "Not more than" and "better late than never" don't negate it.
+      "not more than new mail only", "never more than new mail only", "not anything more than new mail only", "I don't want anything more than new mail only",
+      "better late than never just new mail",
+      // A contraction that opens a question suggests it.
+      "isn't new mail only possible?", "Archive these. Wouldn't new mail only be better?", "Shouldn\u2019t new mail only be the default?",
+      // Any object of "only apply", and none.
+      "only apply my label to new mail", "only apply a label to new mail", "only apply the Acme Corp receipts label to new mail", "only apply labels to new mail",
+      'only apply the "Acme Corp" label to new mail', "only apply new mail", "only apply new mail, thanks",
+      "Process the inbox? Definitely not\nreally, new mail only", "maybe not\nsimply new mail only",
+    ]) {
+      expect(readCommandOptions(text).newMailOnly, text).toBe(true);
+    }
+    for (const text of [
+      "not just for new mail only", "isnt only for new mail only", "not for the new mail only", "not just from now on only", "not for\u00a0new mail only",
+      // Without a question mark, or with a subject before it, the contraction does negate.
+      "isn't new mail only, do the inbox too", "this isn't new mail only, ok?", "more than new mail only", "never just new mail", "don't only apply to new mail, ok?",
+      "only apply the label when I reply to new mail", "only apply new mail labels", "just apply my label to new mail",
+    ]) {
+      expect(readCommandOptions(text).newMailOnly, text).toBe(false);
+    }
+    // "Not just new mail" asks for more, so it doesn't refuse the inbox named after it; another negation still does.
+    for (const text of ["Not just new mail, do the inbox too", "No, not only for new mail, process the inbox", "Receipts. Not just new mail, do the inbox too."]) {
+      expect(readCommandOptions(text), text).toMatchObject({ newMailOnly: false, includeInbox: true });
+    }
+    for (const text of ["Not just new mail, never do the inbox", "Not just new mail, don't do the inbox too", "If it's not just new mail, do the inbox too", "Not just new mail, do the inbox too?"]) {
+      expect(readCommandOptions(text).includeInbox, text).toBe(false);
+    }
+    const started = Date.now();
+    for (const hostile of [
+      `why${" ".repeat(100_000)}not just new mail`, `${"nothing more than ".repeat(20_000)}new mail only`, `${"isn't new mail only ".repeat(15_000)}?`, `${"isn't\n".repeat(30_000)}?`,
+      `isn't${" ".repeat(100_000)}new mail only?`, `${"only apply ".repeat(20_000)}to new`, `only apply ${"a".repeat(100_000)} to x`, `not ${"just for the ".repeat(20_000)}new mail only`,
+      `${"not just new mail, ".repeat(15_000)}do the inbox too`, `${"than never ".repeat(20_000)}just new mail`, `only apply a${" ".repeat(100_000)}x`,
+    ]) readCommandOptions(hostile);
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
   it("recognizes asking for the inbox too, which a later answer uses to undo an earlier new mail only (#81)", () => {
     for (const text of ["Receipts, and do the inbox too", "Process the inbox", "include existing mail", "apply it to my inbox as well", "Inbox too.", "Receipts and please do the inbox too", "do the inbox too please", "Receipts - do the inbox too", "Receipts — do the inbox too", "Receipts.\n\nDo the inbox too", "important: do the inbox too",
       // Round 4: a sign-off after a blank line.
