@@ -18,6 +18,9 @@ export const CATCH_UP_LIMIT = 500;
  */
 export const DAILY_JOB_BUDGET_MS = 240_000;
 
+/** How long one account's filter check and watch may take; the accounts run side by side, so this bounds the whole first pass. */
+export const WATCH_TIMEOUT_MS = 60_000;
+
 export interface DailyJobAccount {
   account: string;
   owner: OwnerConfig;
@@ -31,6 +34,8 @@ export interface DailyJobDependencies {
   now: () => number;
   /** Overrides CATCH_UP_LIMIT (tests). */
   catchUpLimit?: number;
+  /** Overrides WATCH_TIMEOUT_MS (tests). */
+  watchTimeoutMs?: number;
 }
 
 /**
@@ -38,7 +43,8 @@ export interface DailyJobDependencies {
  * every account, it makes sure the command filter (and so its label) exists
  * and renews the Gmail watch on the inbox and the command label (it expires
  * after 7 days); that is cheap, so no backlog can stop a watch from being
- * renewed. Then, for each account whose watch was renewed, it processes
+ * renewed. The accounts do this side by side, each within WATCH_TIMEOUT_MS, so
+ * one that Gmail doesn't answer for holds up no other. Then, for each account whose watch was renewed, it processes
  * history since the cursor as a notification would (which starts the cursor
  * the first time) and catches up on command mail of the last 8 days that no
  * notification handled, oldest first. Every message goes through the
@@ -62,18 +68,19 @@ export async function runDailyJob(accounts: readonly DailyJobAccount[], deps: Da
     });
   };
 
-  const watched: { account: DailyJobAccount; historyId: string }[] = [];
-  for (const entry of accounts) {
-    try {
-      await ensureCommandFilter(entry.mail, entry.owner);
-      const { historyId } = await entry.mail.watch(["INBOX", COMMAND_LABEL], deps.topicName);
-      watched.push({ account: entry, historyId });
-    } catch (error) {
-      fail(entry.account, error);
-    }
-  }
+  const renewWatch = async ({ mail, owner }: DailyJobAccount) => {
+    await ensureCommandFilter(mail, owner);
+    return mail.watch(["INBOX", COMMAND_LABEL], deps.topicName);
+  };
+  const watched = await Promise.allSettled(accounts.map((entry) => within(renewWatch(entry), deps.watchTimeoutMs ?? WATCH_TIMEOUT_MS)));
 
-  for (const { account: { account, owner, mail }, historyId } of watched) {
+  for (const [i, { account, owner, mail }] of accounts.entries()) {
+    const watch = watched[i]!;
+    if (watch.status === "rejected") {
+      fail(account, watch.reason);
+      continue;
+    }
+    const { historyId } = watch.value;
     try {
       if (deps.now() >= deadline) throw new RetryLaterError("The daily job used its time budget; this account waits for a retry.");
       await deps.processor.process({ emailAddress: account, historyId }, deadline);
@@ -92,5 +99,18 @@ export async function runDailyJob(accounts: readonly DailyJobAccount[], deps: Da
   if (failed.length) {
     const message = `The daily job failed for ${failed.join(", ")}.`;
     throw retryOnly ? new RetryLaterError(message) : new Error(message);
+  }
+}
+
+/** The work's result, or a failure once `ms` are over. The work isn't stopped: renewing a watch late does no harm. */
+async function within<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`Renewing the watch took over ${ms / 1000} seconds.`)), ms);
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
   }
 }

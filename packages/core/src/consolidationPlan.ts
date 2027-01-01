@@ -44,7 +44,7 @@ export interface ConsolidationPlan {
  * consolidating existing filters, step 4). Removals come first, then merges,
  * then conflicts, which are listed for you to settle and never applied by
  * approving the plan. A merge becomes a new group, named for its actions and
- * unique among `groupNames`; a rule whose senders include a bare word stays
+ * unique among `groupNames`, or several when one can't hold all the senders; a rule whose senders include a bare word stays
  * out of it, since a group matches a domain as `@domain`, which is narrower,
  * and a merge left with fewer than two rules is dropped.
  */
@@ -88,17 +88,16 @@ export function buildConsolidationPlan(
           return from?.length && from.every((s) => groupSender(s) !== undefined);
         });
         if (merged.length < 2) break;
-        const senders = [...new Set(merged.flatMap((id) => byId.get(id)!.criteria.from!.map((s) => s.toLowerCase())))].sort();
-        const members = senders.map((s) => groupSender(s)!);
-        const name = uniqueName(`Imported: ${summarize(finding.actions)}`, taken);
-        const group: PlannedGroup = { name, actions: finding.actions, members };
-        const count = groupFilterCount(group);
-        // A merge must leave fewer filters, and a sender too long for one filter can't go in a group.
-        if (count === undefined || count >= new Set(merged.flatMap((id) => byId.get(id)!.filterIds)).size) break;
-        // A merge the rule store couldn't record as one group isn't proposed.
-        if (options.maxGroupMembersLength !== undefined && groupMembersLength(members) > options.maxGroupMembersLength) break;
-        taken.add(name.toLowerCase());
-        items.push({ kind: "merge", remove: merged, related: [], approvable: true, group });
+        for (const { ruleIds, members } of groupsOf(merged.map((id) => byId.get(id)!), options.maxGroupMembersLength)) {
+          if (ruleIds.length < 2) continue;
+          const name = uniqueName(`Imported: ${summarize(finding.actions)}`, taken);
+          const group: PlannedGroup = { name, actions: finding.actions, members };
+          const count = groupFilterCount(group);
+          // A merge must leave fewer filters, and a sender too long for one filter can't go in a group.
+          if (count === undefined || count >= new Set(ruleIds.flatMap((id) => byId.get(id)!.filterIds)).size) continue;
+          taken.add(name.toLowerCase());
+          items.push({ kind: "merge", remove: ruleIds, related: [], approvable: true, group });
+        }
         break;
       }
     }
@@ -108,6 +107,31 @@ export function buildConsolidationPlan(
   const removed = new Set(items.flatMap((i) => i.remove.flatMap((id) => byId.get(id)?.filterIds ?? [])));
   const added = items.reduce((sum, i) => sum + (i.group ? groupFilterCount(i.group)! : 0), 0);
   return { before, after: before - removed.size + added, items: items.map((item, i) => ({ number: i + 1, ...item })) };
+}
+
+/**
+ * Rules to merge, shared out over as many groups as the rule store needs:
+ * each group takes rules in order until the next one's senders no longer fit.
+ * A rule's senders all go in one group, since the group replaces the rule. A
+ * rule too big for a group by itself is left out.
+ */
+function groupsOf(rules: readonly PlanRule[], maxLength = Infinity): Array<{ ruleIds: string[]; members: GroupMember[] }> {
+  const members = (senders: ReadonlySet<string>) => [...senders].sort().map((s) => groupSender(s)!);
+  const groups: Array<{ ruleIds: string[]; senders: Set<string>; length: number }> = [];
+  for (const rule of rules) {
+    const own = new Set(rule.criteria.from!.map((s) => s.toLowerCase()));
+    if (groupMembersLength(members(own)) > maxLength) continue;
+    const last = groups.at(-1);
+    const added = [...own].filter((s) => !last?.senders.has(s));
+    // As JSON lists, `[…]` and `[…]` join into one list with a comma for one pair of brackets: one character less.
+    const addedLength = added.length ? groupMembersLength(members(new Set(added))) - 1 : 0;
+    if (last && last.length + addedLength <= maxLength) {
+      last.ruleIds.push(rule.id);
+      for (const s of added) last.senders.add(s);
+      last.length += addedLength;
+    } else groups.push({ ruleIds: [rule.id], senders: own, length: groupMembersLength(members(own)) });
+  }
+  return groups.map(({ ruleIds, senders }) => ({ ruleIds, members: members(senders) }));
 }
 
 /** Gmail filters a group needs: one per criteria chunk and label, as a filter adds one label; undefined when a sender is too long for any filter. */

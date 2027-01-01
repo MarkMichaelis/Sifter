@@ -4,6 +4,7 @@ import type { AiClient } from "@sifter/ai";
 import { createApp, InMemoryChangeStore, InMemoryImportPlanStore, InMemoryRuleStore, type BackupStore, type CallerContext } from "@sifter/app";
 import { readCommand, SIFTER_IMPORT_HEADER, SIFTER_KIND_HEADER, type OwnerConfig } from "../src/commandIntake.js";
 import { respondToCommand } from "../src/emailAdapter.js";
+import { isPermanent } from "../src/permanent.js";
 import { FIRST_IMPORT_ID, InMemoryImportOffers, offerFirstImport } from "../src/firstRun.js";
 
 const ACCOUNT = "user@example.com";
@@ -213,6 +214,31 @@ describe("answering the consolidation plan email", () => {
     const undone = await t.answer("yes");
     expect(undone.sent.text).toMatch(/has been undone.*Reply "new plan"/s);
     expect((await t.answer("new plan")).outcome.kind).toBe("import-requested");
+  });
+
+  it("names what can't be read when a row of the rule Sheet stops a yes or an undo, labels the reply, and finishes it once corrected", async () => {
+    const t = await setup();
+    const getRule = t.rules.getRule.bind(t.rules);
+    const broken = async () => {
+      throw Object.assign(new Error("Rules row 4 of the rule spreadsheet isn't valid (actions)."), { name: "SheetRowError" });
+    };
+    for (const [text, done] of [["yes", "applied"], ["undo", "undone"]] as const) {
+      t.rules.getRule = broken;
+      const id = await t.reply(text);
+      const { outcome, sent } = await t.respond(id);
+      expect(outcome.kind).toBe("failed");
+      expect(sent.text).toBe("Sifter couldn't finish this: Rules row 4 of the rule spreadsheet isn't valid (actions).\n\nWhat was done so far is kept. Once the cause is fixed, reply again to finish it.");
+      expect(sent.headers?.[SIFTER_IMPORT_HEADER]).toBe(FIRST_IMPORT_ID);
+      expect((await t.mail.getMessage(id)).labelIds).toContain(t.mail.labelId("_sift/error"));
+      t.rules.getRule = getRule;
+      expect((await t.answer(text)).outcome.kind).toBe(done);
+    }
+  });
+
+  it("retries, rather than answers, when Drive's or Sheets' refusal is a rate limit", () => {
+    const refusal = (rateLimited: boolean) => Object.assign(new Error("Sheets files.create failed (403)."), { name: "SheetsApiError", status: 403, rateLimited });
+    expect(isPermanent(refusal(true))).toBe(false);
+    expect(isPermanent(refusal(false))).toBe(true);
   });
 
   it("makes no new plan while a newer one is half applied, whichever plan's email asks", async () => {

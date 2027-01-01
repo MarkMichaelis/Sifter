@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createVertexAiClient, type AiClient } from "@sifter/ai";
 import { createApp, type BackupStore, type CallerContext, type ChangeStore, type ImportPlanStore, type RuleCodes, type RuleStore, type StatusLog, type StatusWork } from "@sifter/app";
 import { DelegatedTokenSource, GmailProvider, RuntimeTokenSource, type MailProvider } from "@sifter/gmail";
@@ -14,6 +15,12 @@ import { NotificationProcessor, type ProcessingStateStore } from "./notification
 import { pushVerificationCode, verificationCodeNote } from "./verificationCodes.js";
 import { createPushoverNotifier, pushForReply, type Notifier, type ReplyKind } from "./pushover.js";
 import { log, RetryLaterError, type ServiceHandlers } from "./server.js";
+
+/** The signal of the message or daily job being worked on, kept for the calls made for it, which don't take one. */
+const running = new AsyncLocalStorage<AbortSignal>();
+
+/** That signal, for a dependency that waits before it tries again, as the rule Sheet does. */
+export const runningSignal = (): AbortSignal | undefined => running.getStore();
 
 /** The title of the rules Sheet Sifter makes in each account's Drive. */
 export const RULE_SHEET_TITLE = "Sifter rules";
@@ -176,12 +183,14 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
   // Every message, from a notification or the daily catch-up, waits for its account to be ready:
   // a failure is thrown, so the message is released and retried rather than handled without its rules Sheet.
   const handle: typeof handleMessage = async (account, messageId, signal) => {
-    await deps.prepareAccount?.(account);
-    try {
-      await handleMessage(account, messageId, signal);
-    } finally {
-      await recordStatuses(account.toLowerCase());
-    }
+    await running.run(signal, async () => {
+      await deps.prepareAccount?.(account);
+      try {
+        await handleMessage(account, messageId, signal);
+      } finally {
+        await recordStatuses(account.toLowerCase());
+      }
+    });
   };
   const processor = new NotificationProcessor(
     { listAddedMessages: (account, startHistoryId) => mailFor(account).listAddedMessages(startHistoryId) },
@@ -195,7 +204,7 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     },
   );
 
-  return {
+  const handlers: ServiceHandlers = {
     async onGmailNotification(notification) {
       owner(notification.emailAddress);
       await processor.process(notification);
@@ -262,6 +271,7 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
       if (failure !== undefined) throw failure;
     },
   };
+  return { ...handlers, onDailyJob: () => running.run(AbortSignal.timeout(DAILY_JOB_BUDGET_MS), () => handlers.onDailyJob()) };
 }
 
 /**
@@ -321,7 +331,7 @@ export function productionDependencies(config: SifterConfig, options: { fetch?: 
   };
   const settings = new FirestoreAccountSettingsStore(firestore);
   const sheets = createRuleSheets(config, settings, (account) =>
-    createRuleSpreadsheet({ tokens, fetch: fetchFn, account, title: RULE_SHEET_TITLE }),
+    createRuleSpreadsheet({ tokens, fetch: fetchFn, signal: runningSignal, account, title: RULE_SHEET_TITLE }),
   );
   return {
     mailFor: (account) => new GmailProvider({ account, tokens, sharingTokens, fetch: fetchFn }),
@@ -336,8 +346,8 @@ export function productionDependencies(config: SifterConfig, options: { fetch?: 
     changes: new FirestoreChangeStore(firestore),
     importPlans: new FirestoreImportPlanStore(firestore),
     offers: settings,
-    rules: new SheetsRuleStore({ tokens, fetch: fetchFn, spreadsheetFor: sheets.spreadsheetFor }),
-    backups: new DriveBackupStore({ tokens, fetch: fetchFn }),
+    rules: new SheetsRuleStore({ tokens, fetch: fetchFn, signal: runningSignal, spreadsheetFor: sheets.spreadsheetFor }),
+    backups: new DriveBackupStore({ tokens, fetch: fetchFn, signal: runningSignal }),
     processing: new FirestoreProcessingStateStore(firestore),
     prepareAccount: sheets.prepare,
     notifierFor: (keys) => createPushoverNotifier({ ...keys, fetch: fetchFn }),

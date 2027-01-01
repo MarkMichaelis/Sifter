@@ -63,6 +63,26 @@ describe("the daily job", () => {
     expect(t.watched).toHaveLength(1);
   });
 
+  it("gives each account's filter check and watch a time limit, side by side, and goes on to the others", async () => {
+    const t = setup();
+    const stalled = new FakeMailProvider("stalled@example.com");
+    stalled.watch = () => new Promise(() => undefined);
+    const started: string[] = [];
+    const ensure = stalled.createFilter.bind(stalled);
+    stalled.createFilter = async (c, a) => (started.push("stalled"), ensure(c, a));
+    const processor = new NotificationProcessor({ listAddedMessages: (_a, start) => t.mail.listAddedMessages(start) }, t.store, async (_a, id) => void t.handled.push(id), { now: () => NOW });
+    const waiting = t.mail.addMessage({ headers: { To: "user+sift@example.com" }, internalDate: NOW - DAY });
+    const accounts = [
+      { account: "stalled@example.com", owner: { addresses: ["stalled@example.com"] }, mail: stalled },
+      { account: ACCOUNT, owner: { addresses: [ACCOUNT] }, mail: t.mail },
+    ];
+    const error = await runDailyJob(accounts, { processor, topicName: "projects/p/topics/gmail", now: () => NOW, watchTimeoutMs: 20 }).catch((e: unknown) => e);
+    expect(started).toEqual(["stalled"]);
+    expect((error as Error).message).toBe("The daily job failed for stalled@example.com.");
+    expect(error).not.toBeInstanceOf(RetryLaterError);
+    expect(t.handled).toEqual([waiting]);
+  });
+
   it("renews every account's watch before any catch-up, and shares one time budget across the job", async () => {
     let clock = NOW;
     const busy = new FakeMailProvider("busy@example.com");

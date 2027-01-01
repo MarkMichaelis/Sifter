@@ -9,7 +9,7 @@ import { FIRST_IMPORT_ID, InMemoryImportOffers } from "../src/firstRun.js";
 import { InMemoryProcessingStateStore } from "../src/notifications.js";
 import type { PushNote } from "../src/pushover.js";
 import { RetryLaterError } from "../src/server.js";
-import { createHandlers, productionDependencies, STATUS_WAIT_MS } from "../src/wiring.js";
+import { createHandlers, productionDependencies, runningSignal, STATUS_WAIT_MS } from "../src/wiring.js";
 
 const ACCOUNT = "user@example.com";
 const NOW = Date.UTC(2026, 11, 7);
@@ -254,6 +254,25 @@ describe("a rule waiting for a forwarding address", () => {
     expect(scopes).toHaveLength(2);
     expect(scopes[0]).toBe("https://www.googleapis.com/auth/gmail.settings.sharing");
     expect(scopes[1]).not.toContain("sharing");
+  });
+});
+
+describe("the signal of the work in hand", () => {
+  it("reaches the calls made for a message and for the daily job, and nothing outside them", async () => {
+    const t = setup();
+    const seen: Array<AbortSignal | undefined> = [];
+    const listRules = t.rules.listRules.bind(t.rules);
+    t.rules.listRules = async (account) => (seen.push(runningSignal()), listRules(account));
+    const watch = t.mail.watch.bind(t.mail);
+    t.mail.watch = async (labels, topic) => (seen.push(runningSignal()), watch(labels, topic));
+    await t.handlers.onDailyJob();
+    const inJob = seen.length;
+    expect(inJob).toBeGreaterThan(0);
+    t.command("Label mail from the Acme billing list Receipts and skip the inbox.");
+    await t.handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: t.mail.historyId });
+    expect(seen.length).toBeGreaterThan(inJob);
+    for (const signal of seen) expect(signal).toBeInstanceOf(AbortSignal);
+    expect(runningSignal()).toBeUndefined();
   });
 });
 

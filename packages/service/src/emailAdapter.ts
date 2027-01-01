@@ -29,6 +29,7 @@ import {
   normalMember,
   OwnAddressError,
   ImportPlanOverError,
+  UNMANAGED_LISTED,
   PlanError,
   previewedBy,
   type App,
@@ -683,9 +684,9 @@ async function failedToPlan(deps: EmailAdapterDeps, command: Command, error: unk
 }
 
 /** Answers a failure a retry can't get past: the command stays where it is, labelled, and the reply says why (spec: When something goes wrong). */
-async function failed(deps: EmailAdapterDeps, command: Command, error: unknown, text: (reason: string) => string, changeId?: string): Promise<CommandOutcome> {
+async function failed(deps: EmailAdapterDeps, command: Command, error: unknown, text: (reason: string) => string, changeId?: string, options: { importId?: string } = {}): Promise<CommandOutcome> {
   await deps.mail.applyActions([command.messageId], { addLabels: [ERROR_LABEL] });
-  return reply(deps, command, "failed", text(clean(error instanceof Error ? error.message : String(error), 300)), changeId);
+  return reply(deps, command, "failed", text(clean(error instanceof Error ? error.message : String(error), 300)), changeId, undefined, options);
 }
 
 /**
@@ -1675,7 +1676,9 @@ async function answerImportPlan(deps: EmailAdapterDeps, ctx: CallerContext, comm
     return answer("applied", renderImportApplied(plan));
   } catch (error) {
     if (error instanceof PlanError) return answer("refused", clean(error.message, REFUSAL_CHARS) + (error instanceof ImportPlanOverError ? ` ${NEW_PLAN_HOW}` : ""));
-    if (isPermanent(error)) return answer("failed", "Sifter couldn't finish this because Gmail or the rule spreadsheet refused a request. What was done so far is kept; reply again to finish it.");
+    if (isPermanent(error)) {
+      return failed(deps, command, error, (reason) => `Sifter couldn't finish this: ${reason}\n\nWhat was done so far is kept. Once the cause is fixed, reply again to finish it.`, undefined, { importId: planId });
+    }
     throw error;
   }
 }
@@ -1683,7 +1686,7 @@ async function answerImportPlan(deps: EmailAdapterDeps, ctx: CallerContext, comm
 /** Sifter's answer to an applied import plan. */
 export function renderImportApplied(plan: ImportPlan): string {
   const progress = plan.progress!;
-  const name = (id: string) => `"${clean(plan.ruleNames[id] ?? id, 130).replace(/"/g, "'")}"`;
+  const name = (id: string) => quotedName(plan.ruleNames[id] ?? id);
   const lines = ["Sifter applied the import plan, item by item:", ""];
   for (const number of progress.selected) {
     const skipped = progress.skipped.find((s) => s.number === number);
@@ -1703,8 +1706,7 @@ export function renderImportUndone(plan: ImportPlan): string {
 
 /** The consolidation plan email (spec: Importing and consolidating existing filters, step 4). Rule names are someone's wording, so they are quoted and flattened. */
 export function renderConsolidationPlan(plan: ImportPlan): string {
-  // Imported names hold Gmail searches with their own quotes; single quotes inside keep each name one quoted unit.
-  const name = (id: string) => `"${clean(plan.ruleNames[id] ?? id, 130).replace(/"/g, "'")}"`;
+  const name = (id: string) => quotedName(plan.ruleNames[id] ?? id);
   const names = (ids: readonly string[]) => (ids.length <= 1 ? ids.map(name).join("") : `${ids.slice(0, -1).map(name).join(", ")} and ${name(ids.at(-1)!)}`);
   const proposed = plan.plan.items.filter((i) => i.approvable);
   const conflicts = plan.plan.items.filter((i) => !i.approvable);
@@ -1723,18 +1725,22 @@ export function renderConsolidationPlan(plan: ImportPlan): string {
             ? `Remove ${names(item.remove)}: the same as ${names(item.related)}, which stays.`
             : item.kind === "covered"
               ? `Remove ${names(item.remove)}: ${names(item.related)} already does all it does, for all its mail.`
-              : `Merge ${names(item.remove)} into a new group "${clean(item.group!.name, 100)}" (${describeActions(item.group!.actions)}) with ${item.group!.members.length} senders: ${clean(item.group!.members.map((m) => m.value).join(", "), 1000)}.`;
+              : `Merge ${names(item.remove)} into a new group "${clean(item.group!.name, 100)}" (${describeActions(item.group!.actions)}) with ${item.group!.members.length} senders: ${listWithin(item.group!.members.map((m) => clean(m.value, 320)), 1000)}.`;
       lines.push(`${item.number}. ${text}`);
     }
   }
   if (conflicts.length) {
     lines.push("", "For you to decide (approving the plan doesn't change these; send a command to change or delete one):");
-    for (const item of conflicts) lines.push(`${item.number}. ${names(item.related)} overlap, and some of them move to Trash mail the others keep.`);
+    for (const item of conflicts) {
+      const trash = item.related.filter((id) => plan.snapshot[id]?.actions.trash);
+      const keep = item.related.filter((id) => !trash.includes(id));
+      lines.push(`${item.number}. ${names(trash)} ${trash.length === 1 ? "moves" : "move"} to Trash mail that ${names(keep)} ${keep.length === 1 ? "keeps" : "keep"}.`);
+    }
   }
   if (plan.unmanaged.length) {
     lines.push("", "Left exactly as they are, because Sifter can't manage them:");
-    for (const u of plan.unmanaged.slice(0, 20)) lines.push(`- ${clean(u.reason, 300)}`);
-    if (plan.unmanaged.length > 20) lines.push(`- and ${plan.unmanaged.length - 20} more.`);
+    for (const u of plan.unmanaged.slice(0, UNMANAGED_LISTED)) lines.push(`- ${u.search ? `${quotedName(u.search)}: ` : ""}${clean(u.reason, 300)}`);
+    if (plan.unmanaged.length > UNMANAGED_LISTED) lines.push(`- and ${plan.unmanaged.length - UNMANAGED_LISTED} more.`);
   }
   if (proposed.length) {
     const expires = new Date(plan.expiresAt).toISOString().slice(0, 16).replace("T", " ");
@@ -1742,6 +1748,21 @@ export function renderConsolidationPlan(plan: ImportPlan): string {
     lines.push("", `Reply "yes" to apply every proposed change, or "yes" and the numbers, such as "yes ${example}", to apply only those. This plan expires ${expires} UTC; after that, reply "new plan" to get a new one.`);
   }
   return lines.join("\n");
+}
+
+/** A rule's or filter's name in an email. It can hold a Gmail search with its own quotes; single quotes inside keep it one quoted unit. */
+function quotedName(name: string): string {
+  return `"${clean(name, 130).replace(/"/g, "'")}"`;
+}
+
+/** As many whole values as fit in `max` characters (always the first), then how many more there are. */
+function listWithin(values: readonly string[], max: number): string {
+  let text = values[0] ?? "";
+  for (let i = 1; i < values.length; i++) {
+    if (text.length + 2 + values[i]!.length > max) return `${text} and ${values.length - i} more`;
+    text += `, ${values[i]}`;
+  }
+  return text;
 }
 
 /** What a rule that notifies does with mail another Gmail filter archives (decision 93). */

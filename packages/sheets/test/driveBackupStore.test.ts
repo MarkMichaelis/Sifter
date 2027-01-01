@@ -40,6 +40,28 @@ describe("saving backups to the account's Drive", () => {
     expect(calls).toBe(1);
   });
 
+  it("waits and tries again when Drive's 403 is a rate limit, since nothing was saved, and says so if it lasts", async () => {
+    const limited = () => new Response(JSON.stringify({ error: { message: "Rate limit", errors: [{ reason: "userRateLimitExceeded" }] } }), { status: 403 });
+    const answers = [limited(), new Response(JSON.stringify({ id: "drive-1" }), { status: 200 })];
+    const waits: number[] = [];
+    const options = { tokens: { getToken: async () => "t", invalidate: () => {} }, sleep: async (ms: number) => void waits.push(ms) };
+    expect(await new DriveBackupStore({ ...options, fetch: async () => answers.shift()! }).save("user@example.com", "x.json", "application/json", "{}")).toBe("drive-1");
+    expect(waits).toHaveLength(1);
+    expect(waits[0]).toBeGreaterThanOrEqual(5000);
+    await expect(new DriveBackupStore({ ...options, fetch: async () => limited() }).save("user@example.com", "x.json", "application/json", "{}")).rejects.toMatchObject({ status: 403, rateLimited: true });
+  });
+
+  it("fails at once on any other 403", async () => {
+    let calls = 0;
+    const store = new DriveBackupStore({
+      tokens: { getToken: async () => "t", invalidate: () => {} },
+      fetch: async () => (calls++, new Response(JSON.stringify({ error: { message: "Full", errors: [{ reason: "storageQuotaExceeded" }] } }), { status: 403 })),
+      sleep: async () => {},
+    });
+    await expect(store.save("user@example.com", "x.json", "application/json", "{}")).rejects.toMatchObject({ status: 403, rateLimited: false });
+    expect(calls).toBe(1);
+  });
+
   it("fails when Drive answers without a file ID", async () => {
     const store = new DriveBackupStore({
       tokens: { getToken: async () => "t", invalidate: () => {} },

@@ -470,7 +470,7 @@ export class GmailProvider implements MailProvider {
         continue;
       }
       // 429 and a 403 rate limit mean Gmail did nothing; a 5xx may have done something.
-      const rateLimited = res.status === 429 || (res.status === 403 && isLimitReason(body));
+      const rateLimited = isRateLimit(res.status, body);
       const retryable = rateLimited || (res.status >= 500 && retryUnsure);
       if (retryable && attempt < MAX_ATTEMPTS) {
         await this.sleep(backoff(attempt));
@@ -873,6 +873,11 @@ function encodeHeader(value: string): string {
  * Compared exactly, case included: a looser match took `storageQuotaExceeded`, which lasts, for a limit.
  */
 const LIMIT_REASONS = new Set(["rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded", "quotaExceeded", "RATE_LIMIT_EXCEEDED"]);
+
+/** Whether a Google API (Gmail, Drive, Sheets) refused a request for a limit that clears with time, so that it did nothing and a later try may pass. */
+export function isRateLimit(status: number, body: string): boolean {
+  return status === 429 || (status === 403 && isLimitReason(body));
+}
 
 /** True when a 403 body names a limit as one of its reasons, read whole (the legacy errors list or an ErrorInfo detail), never from its message. */
 function isLimitReason(text: string): boolean {

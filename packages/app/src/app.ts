@@ -1,4 +1,4 @@
-import { asksBeyondSender, exactSender, insistsOnThisSender, mentionsThisSender, namesThisSender, type Actions, type AnalysisFinding, analyzeRules, buildConsolidationPlan, criteriaLength, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, findPaymentDetail, NotifyDetail, headersFromList, identifySender, matchesHeaders, plainSubjectWords, SIFTER_CRITERIA, type Criteria, verifiedSenderDomain, type Enforcement, type GroupMember, type SenderIdentity } from "@sifter/core";
+import { asksBeyondSender, exactSender, insistsOnThisSender, mentionsThisSender, namesThisSender, type Actions, type AnalysisFinding, analyzeRules, buildConsolidationPlan, criteriaLength, filterSearchQuery, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, findPaymentDetail, NotifyDetail, headersFromList, identifySender, matchesHeaders, plainSubjectWords, SIFTER_CRITERIA, type Criteria, verifiedSenderDomain, type Enforcement, type GroupMember, type SenderIdentity } from "@sifter/core";
 import { emailOf, notificationFor, notificationStatus, type RuleCodes, type RuleNotifier } from "./notify.js";
 import type { MailProvider } from "@sifter/gmail";
 import { applyChange, asInput, checkFinished, checkGroupFits, groupMembers, mergeMembers, restoredFilters, ruleFilters, sameActions, sameMember, sameRule } from "./apply.js";
@@ -6,7 +6,7 @@ import { memberCriteria, normalMember } from "./members.js";
 import { undoChange } from "./undo.js";
 import type { ChangeStore } from "./changeStore.js";
 import type { RuleStore, StatusLog, StoredGroup, StoredRule, UnmanagedFilter } from "./ruleStore.js";
-import type { ImportPlan, ImportPlanStore } from "./importPlanStore.js";
+import { UNMANAGED_LISTED, type ImportPlan, type ImportPlanStore } from "./importPlanStore.js";
 import { buildPreview, getIfExists } from "./preview.js";
 import { ChangeNotPendingError, ImportUnfinishedError, PlanError, RuleInput, type CallerContext, type Change } from "./types.js";
 import { checkForwarding, filtersStillForwarding, forwardsNow, narrowed, type ForwardingFilter } from "./forwarding.js";
@@ -619,7 +619,8 @@ export function createApp(deps: AppDependencies) {
         createdAt: created,
         expiresAt: created + CHANGE_TTL_MS,
         backupFileIds: backup.fileIds,
-        unmanaged: unmanaged.map((u) => ({ filterId: u.filterId, reason: u.reason })),
+        // Only those listed carry their search, cut to what a name shows, so 1,000 of them don't fill the stored plan.
+        unmanaged: unmanaged.map((u, i) => ({ filterId: u.filterId, reason: u.reason, ...(i < UNMANAGED_LISTED ? { search: filterSearchQuery(u.filter.criteria).slice(0, 200) } : {}) })),
         plan,
         ruleNames: Object.fromEntries(imported.filter((r) => named.has(r.id)).map((r) => [r.id, r.name])),
         snapshot: Object.fromEntries(imported.filter((r) => named.has(r.id)).map((r) => [r.id, { criteria: r.criteria, actions: r.actions, filterIds: r.filterIds }])),
