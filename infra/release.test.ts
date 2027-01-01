@@ -178,8 +178,9 @@ describe("release.sh", () => {
   });
 
   it.each(["list", "describe"] as const)("changes nothing when it can't read what serves now (%s)", (fail) => {
-    const { code, calls } = release(commits[1]!, { ...live(), fail });
+    const { code, calls, output } = release(commits[1]!, { ...live(), fail });
     expect(code).not.toBe(0);
+    expect(output).toMatch(/::error::Couldn't read what sifter serves/);
     expect(calls.join("\n")).not.toMatch(/run deploy|update-traffic/);
   });
 
@@ -195,6 +196,21 @@ describe("release.sh", () => {
       expect(deploys.map((c) => c.split(" ")[2])).toEqual(["sifter", "sifter-connect"]);
       // The worker's account can decrypt sign-ins, so the public service must never get it.
       expect(deploys[1]).not.toMatch(/service-account|allow-unauthenticated|invoker/);
+    });
+
+    it("says which service it couldn't read after the worker released", () => {
+      const { code, serving, output, calls } = release(commits[1]!, { ...live(), connect: { ...signIn(), fail: "describe" } });
+      expect(code).not.toBe(0);
+      expect(serving).toEqual({ "sifter-2": 100 });
+      expect(output).toMatch(/::error::Couldn't read what sifter-connect serves/);
+      expect(calls.filter((c) => c.startsWith("run deploy"))).toHaveLength(1);
+    });
+
+    it("is still released when a newer commit already serves the worker", () => {
+      const { code, connect, calls } = release(commits[1]!, { ...live(), revisions: { "sifter-1": image(commits[2]!) }, connect: signIn() });
+      expect(code).toBe(0);
+      expect(connect).toEqual({ "sifter-connect-2": 100 });
+      expect(calls.filter((c) => c.startsWith("run deploy"))).toHaveLength(1);
     });
 
     it("isn't made by a release", () => {

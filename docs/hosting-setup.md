@@ -153,7 +153,7 @@ With this, a person connects their own mailbox by signing in once, and no admin 
 
 A project set up before this existed needs the script once more without `-AfterDeploy` first (step 2). It prints the `baseUrl` and the redirect URI used below.
 
-1. **Consent screen.** In the Google Cloud console, under [Google Auth Platform](https://console.cloud.google.com/auth/branding), choose the user type **External**. Under **Data access**, add the scopes `openid`, `email`, `gmail.modify`, `gmail.settings.basic` and `drive.file`.
+1. **Consent screen.** In the Google Cloud console, under [Google Auth Platform](https://console.cloud.google.com/auth/branding), choose the user type **External**. Under **Data access**, add the scopes `openid`, `email`, `gmail.modify`, `gmail.settings.basic` and `drive.file`. Under **Audience**, add yourself as a test user: until step 5 below, only test users can sign in.
 2. **OAuth client.** Under [Clients](https://console.cloud.google.com/auth/clients), create a client of type **Web application**, with the redirect URI the script printed. `gcloud` can't make one for an external app. Copy its secret at once: the console may not show it again.
 3. **Settings.** Write `sifter-sign-in.json`, starting from [`sifter-sign-in.example.json`](sifter-sign-in.example.json). Never commit it.
 
@@ -171,10 +171,10 @@ A project set up before this existed needs the script once more without `-AfterD
    pwsh ./infra/Setup-GoogleCloud.ps1 -ProjectId <your-project-id> -GitHubRepository MarkMichaelis/Sifter -AfterDeploy
    ```
 
-   This gives the worker the settings and makes the public service `sifter-connect`. Later merges update both. After a change to the settings, add a new version and run the second command again.
+   This gives the worker the settings and makes the public service `sifter-connect`. Then delete `sifter-sign-in.json`, which holds the client's secret. Later merges update both services. After a change to the settings, add a new version and run the second command again.
 5. **Leave Testing.** Google's consent screen starts in **Testing**: only the test users you list can sign in, and each sign-in ends after 7 days. Don't connect a mailbox you rely on until then, because Sifter stops for it when the sign-in ends. To publish the app, Google wants a home page and a privacy page on a domain you own, which a `run.app` address isn't:
-   1. Map a subdomain you own to `sifter-connect` (**Cloud Run → Domain mappings**), and add the DNS record it shows.
-   2. Set `baseUrl` to `https://` and that subdomain, and add its `/oauth/callback` as a redirect URI of the client.
+   1. Map a subdomain you own to `sifter-connect` (**Cloud Run → Domain mappings**, which Google offers in some regions only; `us-west1` is one), and add the DNS record it shows.
+   2. Set `baseUrl` to `https://` and that subdomain, and add its `/oauth/callback` as a redirect URI of the client. Then add the settings as a new version and run the script again, as in step 4 above.
    3. Under **Branding**, add the domain under **Authorized domains**, the home page `https://<subdomain>/` and the privacy page `https://<subdomain>/privacy`.
    4. Under **Audience**, choose **Publish app**. It stays unverified, which Google limits to 100 people. Each sees a warning once; a Workspace admin can mark Sifter as trusted to remove it for their domain.
 

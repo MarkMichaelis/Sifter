@@ -58,6 +58,7 @@ jobs:
           sed -e "s/<the OAuth client's secret>/not-a-real-client-secret/" docs/sifter-sign-in.example.json > /tmp/sign-in/config.json
           chmod 644 /tmp/sign-in/config.json
           docker run -d -p 8081:8080 -v /tmp/sign-in:/etc/sifter-sign-in:ro --name connect --entrypoint node sifter-service packages/service/dist/connect.js
+          trap 'docker logs connect' ERR
           for i in $(seq 1 20); do
             if curl -fsS localhost:8081/health; then
               curl -fsS localhost:8081/privacy | grep -q Privacy

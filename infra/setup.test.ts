@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 const setup = fileURLToPath(new URL("./Setup-GoogleCloud.ps1", import.meta.url));
 
 /** Runs the setup script against a fake gcloud in a project that has nothing yet, and returns the commands it ran. */
-function run({ afterDeploy = false, signInVersion = "" } = {}): { commands: string[]; output: string } {
+function run({ afterDeploy = false, signInVersion = "", signInSecret = true } = {}): { commands: string[]; output: string } {
   const file = join(mkdtempSync(join(tmpdir(), "sifter-setup-")), "run.ps1");
   writeFileSync(
     file,
@@ -21,6 +21,7 @@ function gcloud {
     if ($line -match '^projects describe') { return '123' }
     if ($line -match 'status.url') { return 'https://sifter.example' }
     if ($line -match 'containers\\[0\\].image') { return 'registry/service:abc' }
+    if ($line -match '^secrets .*sifter-sign-in' -and $${afterDeploy} -and -not $${signInSecret}) { $global:LASTEXITCODE = 1; return 'NOT_FOUND' }
     if ($line -match '^secrets versions list sifter-sign-in') { return '${signInVersion}' }
     if ($line -match '^secrets versions list') { return '1' }
     if ($line -match 'oauth2ClientId') { return '42' }
@@ -57,6 +58,13 @@ describe("Setup-GoogleCloud.ps1", { timeout: 30_000 }, () => {
 
   it("leaves sign-in off while its settings have no version", () => {
     const { commands } = run({ afterDeploy: true });
+    expect(commands.join("\n")).not.toMatch(/run deploy|etc\/sifter-sign-in/);
+  });
+
+  it("still finishes in a project set up before sign-in existed", () => {
+    const { commands, output } = run({ afterDeploy: true, signInSecret: false });
+    expect(output).toContain("Done.");
+    expect(output).toContain("run this script once without -AfterDeploy");
     expect(commands.join("\n")).not.toMatch(/run deploy|etc\/sifter-sign-in/);
   });
 
