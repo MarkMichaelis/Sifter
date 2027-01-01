@@ -237,9 +237,15 @@ export async function answerRewrite(ai: AiClient, rewrites: Rewrites | undefined
       if (rules && now !== (change.kind === "on" ? "on" : undefined)) return answer("not-pending", renderSince(change, now));
       return answer("applied", renderAppliedRewrite(change));
     }
+    const again = await retried(rewrites, ctx, command);
+    if (again) {
+      // The stopped try may not have come to this.
+      await rewrites.replaced(ctx, id);
+      return again;
+    }
     const waiting = await rewrites.getChange(ctx, id);
     if (ai.draftRewrite && text.trim() && !NO_WISH.test(text.trim()) && waiting?.status === "pending" && waiting.kind === "on" && waiting.definition && waiting.sampleId !== undefined) {
-      return (await retried(rewrites, ctx, command)) ?? (await draftAndPreview(ai, rewrites, ctx, command, { sampleId: waiting.sampleId, asked: [...(waiting.asked ?? []), command.text], replaces: waiting }));
+      return await draftAndPreview(ai, rewrites, ctx, command, { sampleId: waiting.sampleId, asked: [...(waiting.asked ?? []), command.text], replaces: waiting });
     }
   } catch (error) {
     if (error instanceof PlanError) return answer("refused", error.message);

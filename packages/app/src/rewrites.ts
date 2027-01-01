@@ -380,8 +380,13 @@ export function createRewrites(deps: RewriteDependencies) {
       const definition = parsed.data;
       checkDraft(definition, sample.parts);
       const planned = await plan(ctx, requireRunner({ rewriter: personalRewriteName(definition), definition }), about.changeId, { definition, sampleId: about.sampleId, from: sample.from, asked: about.asked });
-      if (about.replaces !== undefined && (await store.getChange(ctx.account, about.replaces))?.status === "pending") await store.putChangeStatus(ctx.account, about.replaces, "replaced");
+      if (about.replaces !== undefined) await this.replaced(ctx, about.replaces);
       return planned;
+    },
+
+    /** Notes that a new preview took a waiting one's place, so that one takes no "yes" any more. */
+    async replaced(ctx: CallerContext, id: string): Promise<void> {
+      if ((await store.getChange(ctx.account, id))?.status === "pending") await store.putChangeStatus(ctx.account, id, "replaced");
     },
 
     /** The rewriter a planned change turns on. */
@@ -461,19 +466,27 @@ export function createRewrites(deps: RewriteDependencies) {
       const message = await read(messageId);
       if (!message || !message.labelIds.includes("INBOX") || message.labelIds.some((l) => NOT_REWRITTEN.includes(l))) return { outcome: "none" };
       const headers = headersFromList(message.headers);
+      // Another rule may be about this email still, so one that leaves it alone doesn't end the search.
+      let left: RewriteOutcome | undefined;
       for (const state of states) {
         const sender = senderOf(state);
         if (!sender || state.paused) continue;
         const eligible = eligibilityOf(headers, sender, isPersonalRewrite(state.rewriter), { addresses: ctx.ownerAddresses, receivedAt: message.internalDate });
         if (!eligible.eligible) {
-          if (eligible.reason === "sender") continue;
-          return { outcome: "left", why: eligible.reason };
+          if (eligible.reason !== "sender") left ??= { outcome: "left", why: eligible.reason };
+          continue;
         }
         // Earlier mail only fills the seen list, so an email can't find its own homes there.
-        if (message.internalDate < (state.since ?? 0)) return { outcome: "left", why: "before-approval" };
+        if (message.internalDate < (state.since ?? 0)) {
+          left ??= { outcome: "left", why: "before-approval" };
+          continue;
+        }
         const row = await rowOf(account, state.rewriter);
         const runner = row && resolve(row);
-        if (!runner || approvalOf(row) !== state.approval) return { outcome: "left", why: "not-approved" };
+        if (!runner || approvalOf(row) !== state.approval) {
+          left ??= { outcome: "left", why: "not-approved" };
+          continue;
+        }
         const raw = await ifExists(mail.getRawMessage(messageId));
         if (!raw) return { outcome: "none" };
         if (raw.raw.length > MAX_REWRITE_BYTES) return { outcome: "left", why: "size" };
@@ -492,7 +505,7 @@ export function createRewrites(deps: RewriteDependencies) {
         signal?.throwIfAborted();
         return carryOut(account, await store.createPlan(account, decision.plan), false, signal);
       }
-      return { outcome: "none" };
+      return left ?? { outcome: "none" };
     },
 
     /** Puts a copy's original back in the inbox and moves the copy to Trash. What was seen stays seen. */

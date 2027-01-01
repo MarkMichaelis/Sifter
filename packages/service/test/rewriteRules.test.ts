@@ -440,6 +440,26 @@ describe.each([
     expect(t.drafts).toHaveLength(1);
   });
 
+  it.each(["before", "after"])("finishes a stopped revision: the try ended %s the old preview was set aside", async (when) => {
+    const t = await start(DRAFT, { ...DRAFT, operation: { kind: "marked", marker: "(Advert)" } });
+    await t.say("Take the ads out", await t.news(three("Big news", "Buy this (Sponsor)", "Get that (Advert)", "Small news")));
+    const first = await t.last();
+    const putChangeStatus = t.store.putChangeStatus.bind(t.store);
+    let failed = false;
+    t.store.putChangeStatus = async (...args) => {
+      if (failed || when === "after") await putChangeStatus(...args);
+      if (failed) return;
+      failed = true;
+      throw new GmailApiError(503, "x", "down");
+    };
+    await t.say("Only the ones that say advert", first).catch(() => undefined);
+    await t.notify();
+    expect(failed).toBe(true);
+    expect(t.mail.sent.at(-1)!.text).toContain('"(Advert)"');
+    expect(t.drafts).toHaveLength(2);
+    expect((await t.say("yes", first)).text).toContain("no longer waiting");
+  });
+
   it("asks again after its code changed, with a fresh dry run", async () => {
     const t = await start(DRAFT);
     await t.say("Take the ads out", await t.news(FIRST));
