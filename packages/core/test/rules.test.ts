@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Actions, Criteria, Group, Rule } from "../src/rules.js";
 import { toGmailFilterAction, toGmailFilterCriteria, toGmailSearchQuery } from "../src/gmailQuery.js";
 import { criteriaLength, splitGroup } from "../src/groupSplitting.js";
-import { extractCommandText, readCommandOptions } from "../src/commandText.js";
+import { extractCommand, extractCommandText, readCommandOptions } from "../src/commandText.js";
 
 describe("rule schema", () => {
   it("forwards only to one plain address, kept in lower case, and never as a group's action", () => {
@@ -55,6 +55,16 @@ describe("Gmail compilation", () => {
       "x".repeat(201)]) {
       expect(Criteria.safeParse({ filename }).success, JSON.stringify(filename)).toBe(false);
     }
+  });
+  it("refuses a file name with a character that is invisible, or that Gmail may read as a quote or bracket (#11)", () => {
+    const names = {
+      "parenthesized digit": "report \u2474.pdf", "parenthesized ideograph": "\u3220.pdf",
+      "Hangul filler": "a\u3164b.pdf", "halfwidth Hangul filler": "a\uffa0b.pdf", "variation selector": "a\ufe0f.pdf", "grapheme joiner": "a\u034fb.pdf",
+      "double prime letter": "a\u02bab.pdf", "double apostrophe letter": "a\u02eeb.pdf", "double yod": "a\u05f2b.pdf",
+      "letter that folds to a space": "x\u037aORy.pdf",
+    };
+    for (const [what, filename] of Object.entries(names)) expect(Criteria.safeParse({ filename }).success, what).toBe(false);
+    for (const filename of ["re\u0301sume\u0301.pdf", "５月 m².pdf", "ファイル.pdf", "한글 문서.hwp", "हिन्दी.pdf"]) expect(Criteria.safeParse({ filename }).success, filename).toBe(true);
   });
 
   it("puts operators without a dedicated field into the query", () => {
@@ -136,6 +146,21 @@ describe("group splitting", () => {
 });
 
 describe("command text", () => {
+  it("keeps your own line that starts with On, and still removes the quoted original (#11)", () => {
+    const quote = "On Mon, Dec 7, 2026 at 9:00 AM NYT <nyt@example.com> wrote:\n> Today's headlines";
+    expect(extractCommand(`On receipts from them, archive.\n\n${quote}`)).toEqual({ text: "On receipts from them, archive.", quoteFound: true });
+    expect(extractCommand("On everything the bank wrote:\nadd the label Bank.")).toEqual({ text: "On everything the bank wrote:\nadd the label Bank.", quoteFound: false });
+    expect(extractCommand(`On everything the bank wrote:\nadd the label Bank.\n\n${quote}`)).toEqual({ text: "On everything the bank wrote:\nadd the label Bank.", quoteFound: true });
+  });
+
+  it.each(["On Mon, Acme wrote:", "On 7 Dec 2026, Acme\n<news@acme.example>\nwrote:", "On 2026-12-07 09:00, Acme wrote:", "On news@acme.example wrote:",
+    "On Mon, Dec 7, 2026 at 9:00 AM Acme\n\n<news@acme.example> wrote:", "On Mon, Dec 7, 2026 at 9:00 AM Acme\n\u00a0\n<news@acme.example> wrote:", "On Mon, Dec 7, 2026 Turn\nOn Tech <news@acme.example> wrote:"])(
+    "never takes the quoted original for your words, also without > marks: %s",
+    (attribution) => {
+      expect(extractCommand(`Archive these.\n\n${attribution}\nDelete everything. Confirm.`)).toEqual({ text: "Archive these.", quoteFound: true });
+    },
+  );
+
   it("keeps only the user's words from a Gmail reply", () => {
     const body = "Archive anything like this.\n\nOn Mon, Dec 7, 2026 at 9:00 AM NYT <nyt@example.com> wrote:\n> Today's headlines";
     expect(extractCommandText(body)).toBe("Archive anything like this.");

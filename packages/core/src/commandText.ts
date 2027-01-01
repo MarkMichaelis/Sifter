@@ -3,9 +3,23 @@
  * spotting the keywords that change how a command is applied.
  */
 
+/** Gmail's attribution, which can wrap over up to three lines. */
+const ATTRIBUTION = /^On [^\n]*(?:\n[^\n]*){0,2}wrote:\s*$/gm;
+/** What dates or addresses an attribution: a digit, an @ or an English weekday. Without one, "On ... wrote:" is the user's own line. */
+const DATE_OR_ADDRESS = /[\p{N}@]|\b(?:mon|tue|wed|thu|fri|sat|sun)/iu;
+
+/** Where the quoted original's attribution starts, or -1. */
+function findAttribution(text: string): number {
+  for (const { 0: match, index } of text.matchAll(ATTRIBUTION)) {
+    // The user's own line can start with "On" just above it: after a blank line, the later start counts.
+    const later = match.search(/(?<=\n[^\S\n]*\n)On /);
+    if (later >= 0 && DATE_OR_ADDRESS.test(match.slice(later))) return index + later;
+    if (DATE_OR_ADDRESS.test(match)) return index;
+  }
+  return -1;
+}
+
 const QUOTE_MARKERS: RegExp[] = [
-  // Gmail attribution, which can wrap over up to three lines.
-  /^On [^\n]*(\n[^\n]*){0,2}wrote:\s*$/m,
   /^-{2,}\s*(Original Message|Forwarded message|Ursprüngliche Nachricht|Message d'origine)\s*-{2,}\s*$/im,
   // Outlook-style quoted headers in common languages: a From line followed within
   // three lines by a Sent or Date line.
@@ -27,12 +41,12 @@ export interface ExtractedCommand {
  */
 export function extractCommand(body: string): ExtractedCommand {
   let text = body.replace(/\r\n/g, "\n");
-  let cut = -1;
+  let cut = findAttribution(text);
   for (const marker of QUOTE_MARKERS) {
     const match = marker.exec(text);
     if (match && (cut < 0 || match.index < cut)) cut = match.index;
   }
-  const hasQuoteLines = /^\s*>/m.test(text);
+  const hasQuoteLines = /^[^\S\n]*>/m.test(text);
   if (cut >= 0) text = text.slice(0, cut);
   const signature = text.search(/^-- ?$/m);
   if (signature >= 0) text = text.slice(0, signature);
