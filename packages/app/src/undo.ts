@@ -35,6 +35,10 @@ export async function undoChange(deps: ApplyDependencies, ctx: CallerContext, ch
   // Bringing back a rule that forwards needs its address still accepted, and the rule still one that may forward, since
   // its row in the Sheet may have been edited by hand; checked before taking the change, for the same reason as below.
   if (back && stored.status === "applied") {
+    // No MCP client starts forwarding, not even again: the owner may have stopped it on purpose (spec: Safety for MCP).
+    if (ctx.channel === "mcp" && back.actions.forwardTo && !stored.result?.neverForwarded) {
+      throw new PlanError('Undoing this would forward mail again, which only an email from you can do: reply "undo" to the email that confirmed it. Nothing was changed.');
+    }
     checkForwardingRule(ctx, back);
     // An undo that starts no forwarding needs no address.
     if (!stored.result?.neverForwarded) await checkForwardingAccepted(deps.mail, back.actions);

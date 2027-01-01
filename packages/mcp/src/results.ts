@@ -20,8 +20,11 @@ export function toResult({ summary, data }: Answer) {
   };
 }
 
-/** A call that didn't do what was asked, in words for the person. */
+/** A call that didn't do what was asked. The text is Sifter's own wording, with nothing from an email or a rule's name in it. */
 export const toError = (text: string) => ({ content: [{ type: "text" as const, text }], isError: true });
+
+/** A refusal whose reason may quote a rule, a group or a sender, whose names can come from an email, so it is data. */
+export const toRefusal = (reason: string) => ({ ...toResult({ summary: "Sifter couldn't do this. Tell the person the reason in the data.", data: { reason } }), isError: true });
 
 export function ruleData(rule: StoredRule) {
   const { id, name, criteria, actions, group, enforcement, filterIds, changeId } = rule;
