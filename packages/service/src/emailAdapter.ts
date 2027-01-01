@@ -403,8 +403,12 @@ async function applyAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comma
     // Errors meant for the person are answered, so a retry doesn't fail the same way forever.
     const lasting = error instanceof PlanError || isPermanent(error);
     const current = lasting ? await deps.app.getChange(ctx, change.id) : undefined;
-    // Recording had started, so the change can't go back to pending (decision 26): the owner finishes or reverses it (decision 100).
-    if (current?.status === "applying" && current.progress?.commitStarted) {
+    // No attempt holds it (its lease is cleared), yet it can't go back to pending (decision 26): the owner finishes or reverses it (decision 100).
+    if (current?.status === "applying" && current.progress?.leaseUntil === 0) {
+      if (error instanceof PlanError) {
+        // What it was planned on has changed, so neither "yes" nor "undo" would get further.
+        return failed(deps, command, error, (reason) => `Sifter couldn't finish this change: ${reason}\n\nPart of it may already be in place. Before you send the command again, send "list my rules" to see what is, and check your filters in Gmail's settings.`, change.id);
+      }
       return failed(deps, command, error, (reason) => `Sifter couldn't finish this change: ${reason}\n\nPart of it may already be in place. Once the cause is fixed, reply "yes" to finish it, or "undo" to reverse it.`, change.id);
     }
     if (error instanceof PlanError) {
@@ -521,7 +525,7 @@ async function undoAndConfirm(deps: EmailAdapterDeps, ctx: CallerContext, comman
     if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS), changeId);
     if (isPermanent(error)) {
       // Left undoing; another "undo" finishes it once the cause is fixed (spec: When something goes wrong).
-      return failed(deps, command, error, (reason) => `Sifter couldn't finish undoing this rule: ${reason}. Reply "undo" again to finish it.`, changeId);
+      return failed(deps, command, error, (reason) => `Sifter couldn't finish undoing this rule: ${reason}\n\nOnce the cause is fixed, reply "undo" again to finish it.`, changeId);
     }
     throw error;
   }

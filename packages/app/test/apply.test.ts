@@ -666,6 +666,16 @@ describe("apply when something fails part way", () => {
     // It is the rule's own now, so deleting the rule removes it.
     expect(await t.rules.getRule(ctx.account, "own")).toMatchObject({ filterIds: [shared], adoptedFilterIds: [] });
     expect((await t.rules.getGroup(ctx.account, "Quiet"))?.staleFilterIds).toEqual([]);
+
+    // When the other rules can't be read, no old filter is deleted; it stays listed for the next rebuild.
+    const before = [...t.mail.filters.keys()];
+    await t.app.planRule(ctx, { name: "c", criteria: { from: ["c@three.example"] }, actions: { skipInbox: true }, group: "Quiet" }, { changeId: "g3", processInbox: false });
+    t.rules.listRules = async () => {
+      throw new Error("Backend error");
+    };
+    await t.app.apply(ctx, "g3", 1);
+    for (const id of before) expect(t.mail.filters.has(id)).toBe(true);
+    expect((await t.rules.getGroup(ctx.account, "Quiet"))?.staleFilterIds).toHaveLength(1);
   });
 
   it("doesn't take over a change whose attempt started recording after it was read (#56)", async () => {
