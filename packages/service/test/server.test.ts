@@ -52,6 +52,22 @@ describe("service endpoints", () => {
     await new Promise((resolve) => server.close(resolve));
   });
 
+  it("asks whether Sifter manages a mailbox now, when that can change", async () => {
+    const taken: string[] = [];
+    const managed = new Set(["new@example.com"]);
+    const changing = createServer(
+      { accounts: ["user@example.com"], manages: async (account) => managed.has(account), version: "test" },
+      { onGmailNotification: async (n) => void taken.push(n.emailAddress), onDailyJob: daily },
+    );
+    await new Promise<void>((resolve) => changing.listen(0, resolve));
+    const url = `http://127.0.0.1:${(changing.address() as AddressInfo).port}/pubsub/gmail`;
+    for (const emailAddress of ["New@Example.com", "user@example.com"]) {
+      expect((await fetch(url, { method: "POST", body: pushBody({ emailAddress, historyId: 1 }) })).status).toBe(204);
+    }
+    await new Promise((resolve) => changing.close(resolve));
+    expect(taken).toEqual(["new@example.com"]);
+  });
+
   it("reports health", async () => {
     const res = await fetch(`${base}/health`);
     expect(res.status).toBe(200);

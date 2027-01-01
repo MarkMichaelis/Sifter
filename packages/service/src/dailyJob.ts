@@ -32,6 +32,8 @@ export interface DailyJobDependencies {
   /** The Pub/Sub topic Gmail pushes notifications to. */
   topicName: string;
   now: () => number;
+  /** Told when an account's watch ends, once it was renewed. */
+  onWatched?(account: string, until: number): Promise<void>;
   /** Overrides CATCH_UP_LIMIT (tests). */
   catchUpLimit?: number;
   /** Overrides WATCH_TIMEOUT_MS (tests). */
@@ -68,11 +70,7 @@ export async function runDailyJob(accounts: readonly DailyJobAccount[], deps: Da
     });
   };
 
-  const renewWatch = async ({ mail, owner }: DailyJobAccount) => {
-    await ensureCommandFilter(mail, owner);
-    return mail.watch(["INBOX", COMMAND_LABEL], deps.topicName);
-  };
-  const watched = await Promise.allSettled(accounts.map((entry) => within(renewWatch(entry), deps.watchTimeoutMs ?? WATCH_TIMEOUT_MS)));
+  const watched = await Promise.allSettled(accounts.map((entry) => renewWatch(entry, deps)));
 
   for (const [i, { account, owner, mail }] of accounts.entries()) {
     const watch = watched[i]!;
@@ -100,6 +98,17 @@ export async function runDailyJob(accounts: readonly DailyJobAccount[], deps: Da
     const message = `The daily job failed for ${failed.join(", ")}.`;
     throw retryOnly ? new RetryLaterError(message) : new Error(message);
   }
+}
+
+/** Makes sure the command filter (and so its label) exists, and starts or renews the account's watch. */
+export function renewWatch({ account, mail, owner }: DailyJobAccount, deps: Pick<DailyJobDependencies, "topicName" | "onWatched" | "watchTimeoutMs">): Promise<{ historyId: string }> {
+  const renew = async () => {
+    await ensureCommandFilter(mail, owner);
+    const watch = await mail.watch(["INBOX", COMMAND_LABEL], deps.topicName);
+    await deps.onWatched?.(account, watch.expiration);
+    return watch;
+  };
+  return within(renew(), deps.watchTimeoutMs ?? WATCH_TIMEOUT_MS);
 }
 
 /** The work's result, or a failure once `ms` are over. The work isn't stopped: renewing a watch late does no harm. */

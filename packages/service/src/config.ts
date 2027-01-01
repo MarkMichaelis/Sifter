@@ -11,10 +11,22 @@ export const CONFIG_PATH = "/etc/sifter/config.json";
 /** The Pub/Sub topic infra/Setup-GoogleCloud.ps1 creates for Gmail notifications. */
 export const TOPIC_ID = "sifter-gmail";
 
+/**
+ * What Sifter needs to work on a mailbox: Gmail, its filters, and the Drive
+ * files Sifter itself makes (the rules Sheet and filter backups). The owner
+ * allows them by signing in, or the Workspace admin through domain-wide
+ * delegation (docs/hosting-setup.md).
+ */
+export const MAILBOX_SCOPES = [
+  "https://www.googleapis.com/auth/gmail.modify",
+  "https://www.googleapis.com/auth/gmail.settings.basic",
+  "https://www.googleapis.com/auth/drive.file",
+] as const;
+
 /** The settings file is missing something or holds something it shouldn't. */
 export class ConfigError extends Error {
-  constructor(message: string) {
-    super(`The settings file isn't usable: ${message}`);
+  constructor(readonly problem: string) {
+    super(`The settings file isn't usable: ${problem}`);
     this.name = "ConfigError";
   }
 }
@@ -23,11 +35,13 @@ export class ConfigError extends Error {
 // account silently never match, and no "+", since Sifter's own command
 // addresses are the account's +sift and +sifter.
 const ADDRESS = /^[A-Za-z0-9._%'-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/;
-const address = z
+export const address = z
   .string()
   .max(320)
   .regex(ADDRESS, "must be one plain email address, without +")
   .transform((a) => a.toLowerCase());
+
+export const projectId = z.string().regex(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/, "must be a Google Cloud project ID");
 
 const Account = z
   .object({
@@ -61,7 +75,7 @@ const Account = z
 const Settings = z
   .object({
     /** The Google Cloud project: Firestore and Vertex AI live there. */
-    projectId: z.string().regex(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/, "must be a Google Cloud project ID"),
+    projectId,
     /** The Firestore database. Default "(default)". */
     firestoreDatabase: z.string().regex(/^[a-z][a-z0-9-]{2,61}[a-z0-9]$/).optional(),
     ai: z
@@ -105,11 +119,8 @@ export interface SifterConfig {
   topicName: string;
 }
 
-/**
- * Reads the settings file's text. An error names where the problem is but
- * never quotes the file, which holds the owner's addresses.
- */
-export function parseConfig(text: string): SifterConfig {
+/** Reads JSON text in the form of `schema`. An error names where the problem is but never quotes the text. */
+export function parseSettings<T extends z.ZodType>(schema: T, text: string): z.output<T> {
   let value: unknown;
   try {
     // A byte order mark, as Windows editors write, isn't part of the JSON.
@@ -117,12 +128,20 @@ export function parseConfig(text: string): SifterConfig {
   } catch {
     throw new ConfigError("it isn't valid JSON.");
   }
-  const result = Settings.safeParse(value);
+  const result = schema.safeParse(value);
   if (!result.success) {
     const problems = result.error.issues.slice(0, 5).map((issue) => `${issue.path.join(".") || "(top)"}: ${safeMessage(issue)}`);
     throw new ConfigError(problems.join("; "));
   }
-  const settings = result.data;
+  return result.data;
+}
+
+/**
+ * Reads the settings file's text. An error names where the problem is but
+ * never quotes the file, which holds the owner's addresses.
+ */
+export function parseConfig(text: string): SifterConfig {
+  const settings = parseSettings(Settings, text);
   let context: DeploymentContext | undefined;
   if (settings.context !== undefined) {
     try {
@@ -165,7 +184,7 @@ export async function loadConfig(read: (path: string) => Promise<string> = (path
 }
 
 /** The owner's own addresses for an account, or undefined when Sifter doesn't manage it. */
-export function ownerFor(config: SifterConfig, account: string): OwnerConfig | undefined {
+export function ownerFor(config: Pick<SifterConfig, "accounts">, account: string): OwnerConfig | undefined {
   const found = config.accounts.find((a) => a.address === account.toLowerCase());
   return found && { addresses: [found.address, ...found.aliases] };
 }

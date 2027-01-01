@@ -13,6 +13,8 @@ import { createServer as createHttpServer, type IncomingMessage, type Server, ty
 export interface ServiceConfig {
   /** Workspace mailboxes Sifter manages, lower-cased. */
   accounts: readonly string[];
+  /** Whether Sifter manages a mailbox now, when that can change while it runs. Default: whether `accounts` lists it. */
+  manages?(account: string): Promise<boolean>;
   /** Build identifier reported by /health. */
   version: string;
 }
@@ -68,13 +70,14 @@ export function createServer(config: ServiceConfig, handlers: ServiceHandlers): 
           log("WARNING", "Ignored a malformed or oversized Pub/Sub push message.");
           return send(res, 204);
         }
-        if (!accounts.has(notification.emailAddress.toLowerCase())) {
-          log("WARNING", "Ignored a notification for an account that isn't configured.", {
+        const account = notification.emailAddress.toLowerCase();
+        if (!(config.manages ? await config.manages(account) : accounts.has(account))) {
+          log("WARNING", "Ignored a notification for an account that Sifter doesn't manage.", {
             emailAddress: notification.emailAddress,
           });
           return send(res, 204);
         }
-        await handlers.onGmailNotification({ ...notification, emailAddress: notification.emailAddress.toLowerCase() });
+        await handlers.onGmailNotification({ ...notification, emailAddress: account });
         return send(res, 204);
       }
       if (req.method === "POST" && path === "/jobs/daily") {
