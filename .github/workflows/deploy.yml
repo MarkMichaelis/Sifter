@@ -1,12 +1,13 @@
 name: Deploy
 
-# Builds the service image and deploys it to Cloud Run.
+# Builds the service image and releases it to Cloud Run, after CI passed on the commit.
+# To deploy by hand, run the CI workflow on main. To retry a failed release, re-run it.
 # Does nothing until the GCP_* repository variables are set (see docs/hosting-setup.md).
 
 on:
-  push:
-    branches: [main]
-  workflow_dispatch:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
 
 concurrency:
   group: deploy
@@ -18,41 +19,44 @@ permissions:
 
 jobs:
   deploy:
-    # Google Cloud only trusts workflows on main (see infra/Setup-GoogleCloud.ps1).
-    if: ${{ vars.GCP_PROJECT_ID != '' && github.ref == 'refs/heads/main' }}
+    # This workflow itself always runs on main, whatever CI ran on, so the CI run decides:
+    # it passed, on this repository's main, and no pull request started it.
+    if: >-
+      vars.GCP_PROJECT_ID != '' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
-      IMAGE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/sifter/service:${{ github.sha }}
+      # The commit CI tested. github.sha is the newest commit on main, which can be a later one.
+      COMMIT: ${{ github.event.workflow_run.head_sha }}
+      IMAGE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/sifter/service:${{ github.event.workflow_run.head_sha }}
+      REGION: ${{ vars.GCP_REGION }}
+      RUNTIME_SA: ${{ vars.GCP_RUNTIME_SA }}
     steps:
-      - uses: actions/checkout@v5
+      # Actions are pinned by commit, because this job can sign in to Google Cloud.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0 # release.sh compares commits
 
-      - uses: google-github-actions/auth@v2
+      - name: Check that the commit is on main
+        run: git merge-base --is-ancestor "$COMMIT" origin/main
+
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SA }}
 
-      - uses: google-github-actions/setup-gcloud@v2
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
 
       - name: Build and push the image
         run: |
-          gcloud auth configure-docker "${{ vars.GCP_REGION }}-docker.pkg.dev" --quiet
+          gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
           docker build -t "$IMAGE" .
           docker push "$IMAGE"
 
-      - id: deploy
-        uses: google-github-actions/deploy-cloudrun@v2
-        with:
-          service: sifter
-          region: ${{ vars.GCP_REGION }}
-          image: ${{ env.IMAGE }}
-          # The service stays private: new services don't allow unauthenticated
-          # calls, and the deploy account can't change who may call it.
-          flags: >-
-            --service-account=${{ vars.GCP_RUNTIME_SA }}
-            --min-instances=0
-            --max-instances=2
-            --memory=512Mi
-            --timeout=300
-
-      - name: Show the service URL
-        run: echo "Deployed to ${{ steps.deploy.outputs.url }}"
+      - name: Release it, check it, and go back if it fails
+        run: bash infra/release.sh

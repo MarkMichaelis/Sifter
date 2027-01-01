@@ -1,5 +1,5 @@
 # Sifter Cloud Run service
-FROM node:22-slim AS build
+FROM node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS build
 WORKDIR /app
 COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/core/package.json packages/core/
@@ -17,7 +17,7 @@ COPY packages/sheets packages/sheets
 COPY packages/service packages/service
 RUN npx tsc -b packages/core packages/gmail packages/ai packages/app packages/sheets packages/service && npm prune --omit=dev
 
-FROM node:22-slim
+FROM node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=build /app/package.json ./

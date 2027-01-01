@@ -1,14 +1,40 @@
-# The one update to be told about: tldts carries the Public Suffix List, which
-# keeps a rule from matching a whole platform (decision 59). It is pinned, so an
-# update is a pull request to review, never an automatic change.
+# The updates to be told about, once a month. Each one is a pull request to review,
+# never an automatic change.
 version: 2
 updates:
+  # tldts carries the Public Suffix List, which keeps a rule from matching a whole
+  # platform (decision 59). It is pinned.
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: monthly
     allow:
       - dependency-name: tldts
+    commit-message:
+      prefix: chore(deps)
+    assignees:
+      - MarkMichaelis
+  # deploy.yml pins its actions by commit and the Dockerfile pins its base image by
+  # digest (decision 100), so their security fixes arrive only this way.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: chore(deps)
+    assignees:
+      - MarkMichaelis
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: monthly
+    ignore:
+      # The Node.js version is a choice of its own (package.json, CI).
+      - dependency-name: node
+        update-types: [version-update:semver-major]
     commit-message:
       prefix: chore(deps)
     assignees:

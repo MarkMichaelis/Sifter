@@ -185,7 +185,7 @@ if (-not $AfterDeploy) {
 
 # --- After the first deploy ---
 if (-not (Test-Gcloud run services describe $ServiceName --region $Region)) {
-    throw "Cloud Run service '$ServiceName' isn't deployed in $Region yet. Run the Deploy workflow first."
+    throw "Cloud Run service '$ServiceName' isn't deployed in $Region yet. Run the CI workflow on main first; it deploys when it passes."
 }
 $url = (Invoke-Gcloud run services describe $ServiceName --region $Region --format 'value(status.url)').Trim()
 

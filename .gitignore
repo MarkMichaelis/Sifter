@@ -5,6 +5,8 @@ coverage/
 .env
 .env.*
 !.env.example
+# The deployment settings (docs/hosting-setup.md, step 5): they hold real addresses.
+sifter-config.json
 .DS_Store
 *.tsbuildinfo
 

@@ -53,7 +53,7 @@ Invariants agents must preserve:
 | Testing          | Vitest |
 | Hosting          | Google Cloud Run (Linux container), Pub/Sub, Cloud Scheduler, Artifact Registry |
 | External APIs    | Gmail API (users.settings.filters, users.watch, history), Google Sheets, Google Drive, Vertex AI |
-| CI/CD            | GitHub Actions: `ci.yml` (typecheck, tests, container build and smoke test), `deploy.yml` (Cloud Run) |
+| CI/CD            | GitHub Actions: `ci.yml` (typecheck, tests, container build and smoke test), `deploy.yml` (Cloud Run, after CI passed) |
 
 ## Build, Test, Format
 
@@ -75,6 +75,16 @@ curl localhost:8080/health
 ```
 
 The container is built from the root `Dockerfile`.
+
+## Deployment
+
+Deployment is continuous: every merge to `main` goes live without an agent or a person in the step.
+
+1. `ci.yml` runs on the merged commit. When it passes, `deploy.yml` starts by itself; nothing else starts it.
+2. `deploy.yml` builds that commit's image and runs `infra/release.sh`. Cloud Run gives the new revision traffic only after it answers `/health`, and the script confirms that the revision has all traffic.
+3. When a step fails, the script gives traffic back to the earlier revision and the Deploy run fails.
+
+After a merge, follow the Deploy run to its end. A commit whose CI run was cancelled by a later merge isn't deployed by itself; the later one holds it. If the Deploy run failed, the earlier version still serves: find the cause and fix it in a pull request. If a deployed version works badly, revert its pull request. The check covers the service's start, its settings file and `/health`, not Gmail, the AI or the Sheet.
 
 ## Domain Glossary
 
