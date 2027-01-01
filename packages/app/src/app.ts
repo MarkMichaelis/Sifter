@@ -7,7 +7,7 @@ import { undoChange } from "./undo.js";
 import type { ChangeStore } from "./changeStore.js";
 import type { LogEntry, RuleStore, StatusLog, StoredGroup, StoredRule, UnmanagedFilter } from "./ruleStore.js";
 import { UNMANAGED_LISTED, type ImportPlan, type ImportPlanStore } from "./importPlanStore.js";
-import { buildPreview, getIfExists } from "./preview.js";
+import { cutText, buildPreview, getIfExists } from "./preview.js";
 import { ChangeNotPendingError, ImportUnfinishedError, PlanError, RuleInput, type CallerContext, type Change } from "./types.js";
 import { checkForwarding, filtersStillForwarding, forwardsNow, narrowed, type ForwardingFilter } from "./forwarding.js";
 import { echoedRecipients, unusedQuotes } from "./commandCheck.js";
@@ -728,7 +728,7 @@ export function createApp(deps: AppDependencies) {
     async planAddMember(ctx: CallerContext, groupName: string, member: GroupMember, options: PlanOptions): Promise<Change> {
       const group = await deps.rules.getGroup(ctx.account, groupName);
       if (!group) {
-        const name = groupName.replace(/\s+/g, " ").trim().slice(0, 80);
+        const name = cutText(groupName.replace(/\s+/g, " ").trim(), 80);
         throw new PlanError(`There is no group named "${name}" yet, so nothing was changed. To start one, send a rule that names it, such as "archive these, in a group called ${name}".`);
       }
       return this.planRule(ctx, { name: normalMember(member).value, criteria: memberCriteria([member]), actions: group.actions, group: group.name }, options);
