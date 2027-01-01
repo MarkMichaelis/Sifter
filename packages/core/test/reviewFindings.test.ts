@@ -185,7 +185,7 @@ describe("finding 9: confirm and apply", () => {
       "isnt new mail only possible?", "Archive these. wouldnt new mail only be better?", "Aren't new messages only affected?", "Won't new mail only be safer?", "Couldn't new mail only work?",
       // Any object of "only apply", and none.
       "only apply my label to new mail", "only apply a label to new mail", "only apply the Acme Corp receipts label to new mail", "only apply labels to new mail",
-      "only apply the To Do label to new mail", "only apply the Sales and Marketing label to new mail", "only apply the Waiting for Reply label to new mail", "only apply this and that to new mail",
+      "only apply the To Do label to new mail", "only apply the Sales and Marketing label to new mail", "only apply the Waiting for Reply label to new mail", "only apply this and that to new mail", "only apply the Old Navy label to new mail", "only apply a b c d e f g h to new mail",
       "only apply the Acme Corp monthly billing receipts label to new mail", 'only apply the "Acme Corp" label to new mail', "only apply new mail", "only apply new mail, thanks",
       "maybe not\nsimply new mail only",
     ]) {
@@ -197,7 +197,9 @@ describe("finding 9: confirm and apply", () => {
       "Process the inbox? Definitely not new mail only",
       // Without a question mark, or with a subject before it, the contraction does negate.
       "isn't new mail only, do the inbox too", "this isn't new mail only, ok?", "more than new mail only", "never just new mail", "don't only apply to new mail, ok?",
-      "only apply the label when I reply to new mail", "only apply new mail labels", "just apply my label to new mail",
+      "only apply the label when I reply to new mail", "only apply it if sent to new mail", "only apply it unless sent to new mail", "only apply new mail labels",
+      "only apply it to the inbox and not to new mail", "only apply it to old mail not to new mail", "only apply it to existing mail and to new mail",
+      "only apply a b c d e f g h i to new mail", "only apply the Acme, Inc. label to new mail", "just apply my label to new mail",
     ]) {
       expect(readCommandOptions(text).newMailOnly, text).toBe(false);
     }
