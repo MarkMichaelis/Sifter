@@ -1,7 +1,6 @@
 import {
   allHeaders,
   canonicalAddress,
-  decodeEncodedWords,
   extractCommand,
   firstHeader,
   headersFromList,
@@ -10,7 +9,8 @@ import {
   readCommandOptions,
   type CommandOptions,
 } from "@sifter/core";
-import { GmailApiError, INVISIBLE, type MailMessage, type MailProvider, type MessageHeader } from "@sifter/gmail";
+import { decodeEntities, GmailApiError, INVISIBLE, type MailMessage, type MailProvider, type MessageHeader } from "@sifter/gmail";
+import { foldedForms, hasUnreadableWord, headerForms, percentForms } from "./encodedForms.js";
 import { isPermanent } from "./permanent.js";
 import { log } from "./server.js";
 
@@ -276,7 +276,7 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
   if (!original && (wanted.length || REPLY_SUBJECT.test(subject))) command.repliedToMissing = true;
 
   command.options = readCommandOptions(extracted.text, {
-    quoteRemoved: await ownWordsOnly(mail, owner, headers, subject, full.text ?? "", extracted.text, extracted.quoteFound, original),
+    quoteRemoved: await ownWordsOnly(mail, headers, subject, full.text ?? "", extracted.text, extracted.quoteFound, original),
   });
   return { kind: "command", command };
 }
@@ -343,7 +343,6 @@ export function fromMailbox(message: MailMessage, owner: OwnerConfig): boolean {
  */
 async function ownWordsOnly(
   mail: MailProvider,
-  owner: OwnerConfig,
   headers: ReturnType<typeof headersFromList>,
   subject: string,
   body: string,
@@ -389,30 +388,11 @@ async function ownWordsOnly(
   const values = [...new Set([...full.headers, ...original.headers].map((h) => h.value))];
   // A header too long to check cheaply could hide anything: show the preview.
   if (values.some((v) => v.length > MAX_CHECKED_HEADER_CHARS)) return false;
-  // An encoded-word in a charset that isn't a plain ASCII superset (UTF-7, UTF-16, EBCDIC...) can't be read reliably: show the preview.
-  if (values.some((v) => [...v.matchAll(ENCODED_WORD)].some((m) => !ASCII_SUPERSET.test((m[1] ?? "").split("*")[0]!)))) return false;
-  const pointsAtCommand = values
-    // A mailto: URL may percent-encode the address (user%2Bsift%40...), and a
-    // display name or address may be an RFC 2047 encoded-word, so decoded forms are checked too.
-    .flatMap((value) => {
-      const unescaped = (v: string) => [v, percentDecoded(v), asciiDecoded(v)];
-      const first = unescaped(value);
-      // Encoded-words decoded properly and byte for byte, also with adjacent words joined
-      // (a split base64 quantum), then unescaped again, since the two may be layered either way.
-      const words = [...first, ...first.map(joinedEncodedWords)].flatMap((v) => [encodedWordsDecoded(v), looseEncodedWords(v)]);
-      return [...new Set([...first, ...words.flatMap(unescaped)])];
-    })
-    .some(
-      (value) =>
-        parseAddressList(value).some((a) => isCommandAddress(a.address, owner)) ||
-        rawAddresses(value.replace(/mailto:/gi, " ")).some((a) => isCommandAddress(a, owner) || /\+sift(er)?@/.test(a)) ||
-        // Failing closed: whatever a client might drop or read differently (spaces and folding,
-        // comments, quotes, escapes, invisible, combining and control characters, compatibility
-        // forms, stray bytes), "+sift@" anywhere among the letters and digits counts.
-        squashedForms(value).some((form) => /\+sift(er)?@/.test(form)) ||
-        // A bare tagged local part that a client might complete with the owner's own domain.
-        value.toLowerCase().split(/[\s<>,;:()"]+/).some((t) => /\+sift(er)?$/.test(t)),
-    );
+  // Text in a charset that can't be read reliably (UTF-7, UTF-16, EBCDIC...) could hide anything too.
+  if (full.unreadable || values.some(hasUnreadableWord)) return false;
+  // Failing closed: "+sift" or "+sifter" with no letter or digit after it counts anywhere, whatever a client
+  // might drop from it, and without a domain too, since a client might complete it with the owner's own.
+  const pointsAtCommand = values.flatMap(headerForms).flatMap(foldedForms).some((form) => TAGGED.test(form));
   if (pointsAtCommand) return false;
   const renderings = [...(full.texts ?? [full.text ?? ""]), firstHeader(originalHeaders, "Subject") ?? ""];
   // The sender also controls its address headers, whose display names a
@@ -436,75 +416,11 @@ async function ownWordsOnly(
     .some((line) => line.length > 0 && (originalText.includes(line) || addresses.some((a) => line.includes(a))));
 }
 
-/**
- * Decodes only the ASCII %XX escapes, one by one, so an invalid byte beside
- * them (which a lenient client may drop or replace) can't keep `%2B` hidden.
- */
-function asciiDecoded(value: string): string {
-  return value.replace(/%([0-7][0-9a-f])/gi, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16)));
-}
-
-/** RFC 2047 encoded-words decoded, or the value as it is if they can't be. */
-function encodedWordsDecoded(value: string): string {
-  try {
-    return decodeEncodedWords(value);
-  } catch {
-    return value;
-  }
-}
-
 /** Longer header values (a long References chain is the usual one) aren't checked: the preview is shown. */
 const MAX_CHECKED_HEADER_CHARS = 16_000;
 
-/**
- * A header value reduced to the letters, digits, "+" and "@" a client might
- * still read as an address: folded to compatibility forms and lower case,
- * with %XX escapes dropped; once with comments and their text kept, and once
- * with quoted-pairs and (innermost) comments removed.
- */
-function squashedForms(value: string): string[] {
-  const folded = value.normalize("NFKC").toLowerCase().replace(/%[0-9a-f]{2}/g, "");
-  const keep = (text: string) => text.replace(/[^a-z0-9+@]/g, "");
-  let uncommented = folded.replace(/\\./g, "");
-  // Linear per pass; a few passes remove nested comments.
-  for (let i = 0; i < 3; i++) uncommented = uncommented.replace(/\([^()]*\)/g, "");
-  return [keep(folded), keep(uncommented)];
-}
-
-/** An RFC 2047 encoded-word: charset, encoding, data. */
-const ENCODED_WORD = /=\?([^?]*)\?([bq])\?([^?]*)\?=/gi;
-/** Charsets whose ASCII bytes mean ASCII, so a byte-for-byte reading can't hide "+sift@". */
-const ASCII_SUPERSET = /^(utf-?8|us-ascii|ascii|iso-8859-\d{1,2}|latin-?\d|(windows|cp)-?125\d|gb2312|gbk|gb18030|big5|euc-(jp|kr)|shift[_-]jis|sjis|koi8-[ru]|iso-2022-(jp|kr))$/i;
-
-/** Adjacent encoded-words with the same charset and encoding joined into one, as some decoders read them. */
-function joinedEncodedWords(value: string): string {
-  return value.replace(/(?:=\?[^?]*\?[bq]\?[^?]*\?=\s*){2,}/gi, (run) => {
-    const words = [...run.matchAll(ENCODED_WORD)];
-    const [cs, enc] = [words[0]![1]!.toLowerCase(), words[0]![2]!.toLowerCase()];
-    if (!words.every((w) => w[1]!.toLowerCase() === cs && w[2]!.toLowerCase() === enc)) return run;
-    return `=?${cs}?${enc}?${words.map((w) => w[3]).join("")}?=`;
-  });
-}
-
-/** Encoded-words decoded byte for byte (latin1), whatever charset they name, for charsets the real decoder doesn't know. */
-function looseEncodedWords(value: string): string {
-  return value.replace(/=\?[^?]*\?([bq])\?([^?]*)\?=/gi, (_m, encoding: string, data: string) =>
-    encoding.toLowerCase() === "b"
-      ? Buffer.from(data, "base64").toString("latin1")
-      : data.replace(/_/g, " ").replace(/=([0-9a-f]{2})/gi, (_e, hex: string) => String.fromCharCode(parseInt(hex, 16))),
-  );
-}
-
-/** Decodes %XX escapes, leaving any run that isn't valid UTF-8 as it is. */
-function percentDecoded(value: string): string {
-  return value.replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
-    try {
-      return decodeURIComponent(run);
-    } catch {
-      return run;
-    }
-  });
-}
+/** A command tag in a folded header value, with anything a client might drop or skip between its letters. */
+const TAGGED = new RegExp(`\\+${[..."sift"].map((c) => `[^a-z0-9+@]*${c}`).join("")}(?:er)?(?![a-z0-9])`);
 
 /** The address without trailing dots, in linear time. */
 function trimTrailingDots(address: string): string {
@@ -573,9 +489,17 @@ export async function wordsForAddress(mail: MailProvider, command: Command, addr
     throw error;
   }
   const headers = [...original.headers, ...command.repliedTo.headers].map((h) => h.value);
-  const values = [...headers, ...headers.map(encodedWordsDecoded), ...(original.texts ?? [original.text ?? ""])];
-  const holds = (value: string) => value.replace(INVISIBLE, "").normalize("NFKC").toLowerCase().includes(address);
-  return values.some((value) => holds(value) || holds(percentDecoded(value))) ? "" : firstParagraph;
+  if (original.unreadable || headers.some(hasUnreadableWord)) return "";
+  // The HTML as written is read too: a client can quote an image's text or a link's address.
+  const bodies = [...(original.texts ?? [original.text ?? ""]), ...(original.htmlParts ?? []).map((html) => decodeEntities(html))];
+  const sought = squashed(address);
+  const holds = (value: string) => foldedForms(value).some((form) => squashed(form).includes(sought));
+  return headers.flatMap(headerForms).some(holds) || bodies.flatMap(percentForms).some(holds) ? "" : firstParagraph;
+}
+
+/** Only the letters, digits and "@" of a text, so nothing between them can hide an address. */
+function squashed(text: string): string {
+  return text.normalize("NFKC").toLowerCase().replace(/[^a-z0-9@]/g, "");
 }
 
 function normalise(text: string): string {

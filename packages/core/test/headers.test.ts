@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   allHeaders,
+  asciiCharset,
+  charsetName,
   decodeEncodedWords,
   headersFromList,
   parseAddress,
@@ -109,5 +111,36 @@ describe("a List-ID", () => {
     [undefined, undefined],
   ])("%j is %j", (value, expected) => {
     expect(parseListId(value)).toBe(expected);
+  });
+});
+
+describe("charsets", () => {
+  it.each([
+    ["UTF-8", "utf-8"],
+    ["us-ascii", "windows-1252"],
+    ["ISO_8859-1", "windows-1252"],
+    ["latin-1", "windows-1252"],
+    ["cp-1251", "windows-1251"],
+    ["windows1250", "windows-1250"],
+    ["windows-874", "windows-874"],
+    ["ks_c_5601-1987", "euc-kr"],
+    [" CP932 ", "shift_jis"],
+    ["cp936", "gbk"],
+    ["cp949", "euc-kr"],
+    ["cp950", "big5"],
+  ])("knows %s as %s", (label, name) => {
+    expect([charsetName(label), asciiCharset(label)]).toEqual([name, true]);
+  });
+
+  it.each(["utf-7", "iso-2022-kr", "ibm850", "cp037", "x-unknown", ""])("can't read %j", (label) => {
+    expect([charsetName(label), asciiCharset(label)]).toEqual([undefined, false]);
+  });
+
+  it("decodes UTF-16, but doesn't count on it", () => {
+    expect([charsetName("utf-16be"), asciiCharset("utf-16be"), asciiCharset("utf-16")]).toEqual(["utf-16be", false, false]);
+  });
+
+  it("decodes an encoded word in a charset known by another label", () => {
+    expect(decodeEncodedWords("=?cp932?b?gZc=?=")).toBe("\uff20");
   });
 });

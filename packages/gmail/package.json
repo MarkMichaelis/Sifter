@@ -12,6 +12,7 @@
     }
   },
   "dependencies": {
-    "@sifter/core": "0.1.0"
+    "@sifter/core": "0.1.0",
+    "entities": "^9.0.0"
   }
 }

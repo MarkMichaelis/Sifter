@@ -139,10 +139,15 @@ export interface MailMessage {
   text?: string;
   /**
    * Every text rendering of the body, when asked for: each text/plain part,
-   * then each text/html part converted to text. A sender controls each part
+   * then each text/html part converted to text, once with the text of its
+   * images. A sender controls each part
    * separately, and mail clients may show or quote any of them.
    */
   texts?: string[];
+  /** Each text/html part as written, when the body was asked for, with what `texts` leaves out, such as link addresses. */
+  htmlParts?: string[];
+  /** Set when a text part is in a charset Sifter can't read reliably, so `texts` may miss what a mail client shows. */
+  unreadable?: true;
   /**
    * The links in the message's own HTML body, when the body was asked for:
    * each `<a href>` with its text, in order. The sender wrote every one.

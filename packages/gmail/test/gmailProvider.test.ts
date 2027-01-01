@@ -141,6 +141,7 @@ describe("GmailProvider.getMessage", () => {
       snippet: "archive",
       internalDate: 1700000000000,
       text: "Archive anything like this.\r\n",
+      htmlParts: ["<p>html</p>"],
       texts: ["Archive anything like this.\r\n", "html", "html"],
       links: [],
     });
@@ -766,6 +767,62 @@ describe("GmailProvider message text", () => {
       ),
     ]);
     expect((await provider.getMessage("m1", { body: true })).text).toBe("Caf\u00e9 receipts");
+  });
+});
+
+describe("GmailProvider message HTML and charsets", () => {
+  const read = async (contentType: string, body: string | Buffer) => {
+    const mimeType = contentType.split(";")[0]!;
+    const { provider } = harness([
+      at("GET", "/messages/m1", () =>
+        json({ id: "m1", threadId: "t1", payload: { mimeType, headers: [{ name: "Content-Type", value: contentType }], body: { data: Buffer.from(body).toString("base64url") } } }),
+      ),
+    ]);
+    return provider.getMessage("m1", { body: true });
+  };
+
+  it("gives the HTML as written, and a text with each image's alt text in its place", async () => {
+    const html = '<p>Hi</p><img src=x alt="a &lt;b&gt;"><img alt=\'c<d\'><img alt=e><img src="y">end';
+    const message = await read("text/html; charset=utf-8", html);
+    expect(message.htmlParts).toEqual([html]);
+    expect(message.texts).toEqual(["Hi\nend", "Hi\n\na <b>\n\nc<d\n\ne\n\nend"]);
+    expect(message.unreadable).toBeUndefined();
+  });
+
+  it.each(["utf-7", "iso-2022-kr", "utf-16", "ibm850", "x-unknown", "'utf-7'"])("marks a part in %s as unreadable", async (charset) => {
+    expect((await read(`text/plain; charset=${charset}`, "Hello")).unreadable).toBe(true);
+  });
+
+  it("reads the charset parameter itself, also in its extended form", async () => {
+    expect((await read('text/plain; x="; charset=utf-8"; charset=utf-7', "Hello")).unreadable).toBe(true);
+    expect((await read("text/plain; charset*=us-ascii'en'utf-7", "Hello")).unreadable).toBe(true);
+    for (const parameters of ['x="a\\"; charset=utf-8; y=\\""; charset=utf-7', "charset*0=utf; charset*1=-7", "charset=utf-8; charset=utf-7"]) {
+      expect((await read(`text/plain; ${parameters}`, "Hello")).unreadable, parameters).toBe(true);
+    }
+  });
+
+  it("leaves a link's parameter that only starts like a character reference", async () => {
+    const html = '<a href="https://x.example/?a=1&region">A</a><a href="https://x.example/?a=1&amp;b=2&copy">B</a>';
+    expect((await read("text/html", html)).links?.map((l) => l.url)).toEqual(["https://x.example/?a=1&region", "https://x.example/?a=1&b=2\u00a9"]);
+  });
+
+  it("reads an image's text however long its tag is, and never inside a comment", async () => {
+    const texts = async (html: string) => (await read("text/html", html)).texts?.[1];
+    expect(await texts(`<img src="data:${"x".repeat(5000)}" alt="Confirm">`)).toBe("Confirm");
+    expect(await texts("<!-- <img -->x<i></i>Confirm.<i></i>y")).toBe("x\n\nConfirm.\n\ny");
+  });
+
+  it("decodes every standard named character reference", async () => {
+    expect((await read("text/html", "&fjlig;x &commat; &frac12; &copy2026 &nosuch; &nbsp1")).text).toBe("fjx @ \u00bd \u00a92026 &nosuch;  1");
+  });
+
+  it.each(["text/plain", "text/plain; charset=''", "text/plain; charset='us-ascii'", "text/plain; charset = windows-874", "text/html; charset=ks_c_5601-1987"])("reads a part with %s", async (contentType) => {
+    const message = await read(contentType, "Hello");
+    expect([message.text, message.unreadable]).toEqual(["Hello", undefined]);
+  });
+
+  it("decodes a charset label mail programs use that isn't a standard one", async () => {
+    expect((await read("text/plain; charset=cp932", Buffer.from([0x81, 0x97]))).text).toBe("\uff20");
   });
 });
 

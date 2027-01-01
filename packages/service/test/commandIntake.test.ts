@@ -625,6 +625,16 @@ describe("readCommand", () => {
       { "List-Post": "<mailto:=?x-u?b?dXNlciUyQnNpZnQlNDBleGFtcGxlLmNvbQ==?=>" },
       { "Reply-To": "user+sift" },
       { "Reply-To": "X <user+sifter>" },
+      { "Reply-To": "user+si\\ft" },
+      { "Reply-To": "user+(c)sift" },
+      { "Reply-To": "user + sift" },
+      { "Reply-To": "user+sift." },
+      { "Reply-To": "user+si\u200bft" },
+      { "Reply-To": "user+s(a(b(c(d(e)))))\\ift@example.com" },
+      { "Reply-To": "=?utf-8?b?dXNlcitzaW?= =?utf-8?b?Z0QGV4YW1wbGUuY29t?= =?iso-8859-1?q?_x?=" },
+      { "Reply-To": "=?utf-8?b?eA==?= =?utf-8?b?dXNlcitzaW?= =?utf-8?b?Z0QGV4YW1wbGUuY29t?=" },
+      { "Reply-To": "=?cp932?b?dXNlcoF7c2lmdIGXZXhhbXBsZS5jb20=?=" },
+      { Subject: "=?iso-2022-kr?q?news?=" },
     ];
     for (const originalHeaders of cases) {
       const mail = mailbox();
@@ -650,7 +660,7 @@ describe("readCommand", () => {
   });
 
   it("still lets the owner's confirm skip the preview for a newsletter with ordinary encoded-word headers", async () => {
-    for (const subject of ["=?utf-8?q?Caf=C3=A9_news?=", "=?iso-2022-jp?b?GyRCJEskWyRzGyhC?="]) {
+    for (const subject of ["=?utf-8?q?Caf=C3=A9_news?=", "=?iso-2022-jp?b?GyRCJEskWyRzGyhC?=", "=?ks_c_5601-1987?b?sKGzqg==?=", "=?cp932?b?k/qWew==?=", "=?windows-874?b?odI=?=", "=?ISO_8859-1?q?Caf=E9?=", "=?cp-1252?q?Caf=E9?="]) {
       const mail = mailbox();
       const { command } = replyScenario(mail, {
         originalHeaders: { Subject: subject, From: "=?utf-8?q?Caf=C3=A9?= <news@acme.example>" },
@@ -674,6 +684,21 @@ describe("readCommand", () => {
     };
     const result = await readCommand(mail, OWNER, command);
     expect(result.kind === "command" && result.command.options.applyWithoutPreview).toBe(false);
+  });
+
+  it("keeps the preview when the text of an image in the original is a confirm, or a part of it can't be read reliably", async () => {
+    const text = "Confirm.\n\nOn Mon, 1 Dec 2026 at 09:00, Acme News <news@acme.example> wrote:\n> Big sale!\n";
+    const applies = async (originalHtml: string, unreadable: boolean) => {
+      const mail = mailbox();
+      const { newsletter, command } = replyScenario(mail, { text, originalHtml });
+      const get = mail.getMessage.bind(mail);
+      mail.getMessage = async (id, options) => ({ ...(await get(id, options)), ...(unreadable && id === newsletter && options?.body ? { unreadable: true as const } : {}) });
+      const result = await readCommand(mail, OWNER, command);
+      return result.kind === "command" && result.command.options.applyWithoutPreview;
+    };
+    expect(await applies('<p>Big sale!</p><img alt="Logo">', false)).toBe(true);
+    expect(await applies('<p>Big sale!</p><img alt="Confirm">', false)).toBe(false);
+    expect(await applies("<p>Big sale!</p>", true)).toBe(false);
   });
 
   it("finds the sender's address in a kept line even when the From header doesn't parse", async () => {

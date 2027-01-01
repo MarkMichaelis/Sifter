@@ -1,5 +1,5 @@
 import { Actions, COMMAND_LABEL, Criteria, firstHeader, headersFromList, parseAddress, parseListId, toGmailFilterAction, toGmailFilterCriteria, type ExistingFilter } from "@sifter/core";
-import { assertFilterLabels, buildMime, GmailApiError, htmlToText, linksIn } from "./gmailProvider.js";
+import { assertFilterLabels, buildMime, GmailApiError, htmlTexts, linksIn } from "./gmailProvider.js";
 import {
   HistoryExpiredError,
   type ForwardingAddress,
@@ -129,7 +129,7 @@ export class FakeMailProvider implements MailProvider {
       snippet: stored.snippet,
       internalDate: stored.internalDate,
       ...(options.body
-        ? { text: stored.text ?? "", texts: [stored.text ?? "", ...(stored.html !== undefined ? [htmlToText(stored.html)] : [])], links: stored.html !== undefined ? linksIn(stored.html) : [] }
+        ? { text: stored.text ?? "", texts: [stored.text ?? "", ...(stored.html !== undefined ? htmlTexts(stored.html) : [])], ...(stored.html !== undefined ? { htmlParts: [stored.html] } : {}), links: stored.html !== undefined ? linksIn(stored.html) : [] }
         : {}),
     };
   }
