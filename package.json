@@ -1,6 +1,7 @@
 {
   "name": "sifter",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "workspaces": [
     "packages/*"
