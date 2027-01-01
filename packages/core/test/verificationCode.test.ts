@@ -111,6 +111,19 @@ describe("verifiedSenderDomain", () => {
     expect(verifiedSenderDomain(headers("no-reply@mail.acme.example", ["mx.google.com; dkim=pass header.d=acme.example"]))).toBe("acme.example");
     expect(verifiedSenderDomain(headers("no-reply@acme.example", ["mx.google.com; dkim=pass header.d=mail.acme.example"]))).toBe("mail.acme.example");
   });
+  it.each([
+    ["a platform's signature for a name on it", "login@shop.myshopify.com", "myshopify.com"],
+    ["a signature by a name on a platform for the platform", "support@duckdns.org", "someone.duckdns.org"],
+  ])("refuses %s (#231)", (_what, from, signer) => {
+    expect(verifiedSenderDomain(headers(from, [`mx.google.com; dkim=pass header.d=${signer}`]))).toBeUndefined();
+  });
+  it.each([
+    ["the name's own", "login@shop.myshopify.com", "shop.myshopify.com"],
+    ["the platform's own, for its own mail", "no-reply@myshopify.com", "myshopify.com"],
+    ["a subdomain's of a name on a platform", "login@shop.myshopify.com", "mail.shop.myshopify.com"],
+  ])("accepts %s signature, also beside the platform's (#231)", (_what, from, signer) => {
+    expect(verifiedSenderDomain(headers(from, [`mx.google.com; dkim=pass header.d=myshopify.com; dkim=pass header.d=${signer}`]))).toBe(signer);
+  });
   it("refuses an unsigned message, a failed signature, another domain's signature, and a lower forged header", () => {
     expect(verifiedSenderDomain(headers("no-reply@bank.example", []))).toBeUndefined();
     expect(verifiedSenderDomain(headers("no-reply@bank.example", ["mx.google.com; dkim=fail header.d=bank.example"]))).toBeUndefined();

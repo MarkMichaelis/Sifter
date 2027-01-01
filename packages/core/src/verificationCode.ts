@@ -1,5 +1,6 @@
 import { extractCommand } from "./commandText.js";
 import { allHeaders, domainOf, firstHeader, parseAddress, type HeaderMap } from "./headers.js";
+import { signatureCovers } from "./matchSelection.js";
 
 /**
  * Finding one-time verification codes in new mail, by fixed rules and never
@@ -137,8 +138,10 @@ function codesIn(codes: readonly FoundCode[], from: number, to: number): string[
  * The domain that vouches for the sender: a DKIM signature that passed, as
  * the receiving server recorded it (only the topmost Authentication-Results
  * header; a sender can write the ones below), by the From address's own
- * domain, its parent or a subdomain of it. Undefined otherwise, so a forged
- * From is never trusted.
+ * domain, its parent or a subdomain of it. Where the wider of the two is a
+ * public suffix, a parent or subdomain counts for nothing: a platform signs
+ * for every name on it, and anyone can have one (#231). Undefined otherwise,
+ * so a forged From is never trusted.
  */
 export function verifiedSenderDomain(headers: HeaderMap): string | undefined {
   const from = parseAddress(firstHeader(headers, "From"))?.address;
@@ -156,5 +159,5 @@ export function verifiedSenderDomain(headers: HeaderMap): string | undefined {
         return /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(value) ? value.toLowerCase() : "";
       }),
     );
-  return signers.find((d) => d && (d === fromDomain || fromDomain.endsWith(`.${d}`) || d.endsWith(`.${fromDomain}`)));
+  return signers.find((d) => d && (d === fromDomain || signatureCovers(fromDomain, [d]) || signatureCovers(d, [fromDomain])));
 }
