@@ -8,7 +8,7 @@ const STORY_ROW = "sponsy-copy";
 const CARD_ROW = "brand-of-the-week";
 const SPONSOR_ROWS: readonly (string | undefined)[] = [BANNER_ROW, STORY_ROW, CARD_ROW];
 const SPONSOR_MARK = /\(sponsor\)$/i;
-const CARD_MARK = /(?:^|\s)sponsor$/i;
+const CARD_LABEL = "brand-of-the-week-label";
 
 /**
  * Leaves out TLDR's sponsored stories, which it marks with "(Sponsor)" at the
@@ -68,9 +68,8 @@ function findInHtml(document: HtmlDocument): Found[] {
     const title = row === BANNER_ROW || row === CARD_ROW ? undefined : titleOf(document, i);
     if (row === undefined && title === undefined) continue;
     const close = elementEnd(document, i);
-    const said = visibleText(document, i, close);
-    const words = lettersOf(said);
-    const sponsored = row === BANNER_ROW || (row === CARD_ROW ? CARD_MARK.test(said.trim()) : title !== undefined && SPONSOR_MARK.test(title));
+    const words = lettersOf(visibleText(document, i, close));
+    const sponsored = row === BANNER_ROW || (row === CARD_ROW ? labelledSponsor(document, i, close) : title !== undefined && SPONSOR_MARK.test(title));
     // A sponsor's place that is empty, or that holds something else, is just part of the page.
     if (words && (sponsored || title !== undefined)) {
       found.push({ block: { html: { start: token.start, end: tokens[close]!.end }, sponsored }, words });
@@ -107,52 +106,71 @@ function onlyRow(document: HtmlDocument, table: number): string | undefined {
   return id;
 }
 
+/** Whether a card's label says only "Sponsor". */
+function labelledSponsor(document: HtmlDocument, open: number, close: number): boolean {
+  const labels = document.tokens.flatMap((t, i) => (i > open && i < close && t.kind === "open" && t.attributes.get("class") === CARD_LABEL ? [i] : []));
+  return labels.length === 1 && /^\s*sponsor\s*$/i.test(visibleText(document, labels[0]!, elementEnd(document, labels[0]!)));
+}
+
 /**
  * The title of the story a table holds; undefined for any other table. A
- * story is a table with no table in it, whose "text-block" starts with a link
- * around the whole title, up to the first line break.
+ * story is a table of one row, with no table in it, whose only "text-block"
+ * starts with a link around the whole title, up to the first line break.
  */
 function titleOf(document: HtmlDocument, table: number): string | undefined {
   const { source, tokens } = document;
-  let block = false;
-  let title: number | undefined;
+  let rows = 0;
+  let blocks = 0;
   let links = 0;
+  let link: number | undefined;
+  let title: string | undefined;
   for (let i = table + 1; i < tokens.length; i++) {
     const token = tokens[i]!;
-    if (token.name === "table") return undefined;
-    if (token.kind === "open" && token.name === "div" && token.attributes.get("class") === "text-block") block = true;
-    if (token.name === "a") links += token.kind === "open" ? 1 : -1;
-    if (token.kind === "open" && token.name === "a") {
-      if (!block || title !== undefined) return undefined;
-      title = i;
+    const opens = token.kind === "open";
+    if (token.name === "table") return opens ? undefined : title;
+    if (opens && token.name === "tr" && ++rows > 1) return undefined;
+    if (opens && token.name === "div" && token.attributes.get("class") === "text-block" && ++blocks > 1) return undefined;
+    if (title !== undefined) continue;
+    if (token.name === "a") links += opens ? 1 : -1;
+    if (opens && token.name === "a") {
+      if (!blocks || link !== undefined) return undefined;
+      link = i;
     }
     if (token.kind === "text" && links !== 1 && source.slice(token.start, token.end).trim()) return undefined;
-    if (token.kind === "open" && token.name === "br") return title === undefined ? undefined : visibleText(document, title, i).replace(/\s+/g, " ").trim() || undefined;
+    if (opens && token.name === "br") {
+      title = link === undefined ? "" : visibleText(document, link, i, false).replace(/\s+/g, " ").trim();
+      if (!title) return undefined;
+    }
   }
   return undefined;
 }
 
 const HIDDEN = new Set(["style", "script", "title"]);
 
+const REFERENCES = /&(?:#x0*([0-9a-f]{1,6});?|#0*(\d{1,7});?|([a-z])(?:acute|grave|circ|uml|tilde|cedil|ring|caron|slash);|([a-z]+);)/gi;
+/** References to letters and brackets; the rest of the list are signs, which a comparison leaves out. */
+const NAMED: ReadonlyMap<string, string> = new Map([
+  ["lpar", "("], ["rpar", ")"], ["szlig", "ß"],
+  ...["amp", "lt", "gt", "quot", "apos", "nbsp", "ensp", "emsp", "thinsp", "lsquo", "rsquo", "ldquo", "rdquo", "laquo", "raquo", "ndash", "mdash", "hellip", "bull", "middot",
+    "larr", "rarr", "trade", "reg", "copy", "shy", "zwj", "zwnj", "euro", "pound", "times", "deg"].map((name): [string, string] => [name, " "]),
+]);
+
 /** What a run of tokens says, a picture by its description, with character references decoded as far as a comparison needs. */
-function visibleText(document: HtmlDocument, first: number, last: number): string {
+function visibleText(document: HtmlDocument, first: number, last: number, pictures = true): string {
   let text = "";
   for (let i = first; i <= last; i++) {
     const token = document.tokens[i]!;
     const before = document.tokens[i - 1];
     if (token.kind === "text" && !(before?.kind === "open" && HIDDEN.has(before.name))) text += document.source.slice(token.start, token.end);
     else if (token.kind === "open" && token.name === "br") text += " ";
-    else if (token.kind === "open" && token.name === "img") text += ` ${token.attributes.get("alt") ?? ""} `;
+    else if (token.kind === "open" && token.name === "img" && pictures) text += ` ${token.attributes.get("alt") ?? ""} `;
   }
-  return text
-    .replace(/&#(?:x0*([0-9a-f]{1,6})|0*(\d{1,7}));?/gi, (written, hex?: string, decimal?: string) => {
-      const code = hex ? parseInt(hex, 16) : Number(decimal);
-      return code <= 0x10ffff ? String.fromCodePoint(code) : written;
-    })
-    .replace(/&([a-z])(?:acute|grave|circ|uml|tilde|cedil|ring|caron|slash);/gi, "$1")
-    .replace(/&lpar;/g, "(")
-    .replace(/&rpar;/g, ")")
-    .replace(/&(?:amp|lt|gt|quot|apos|nbsp|[lr][sd]quo|[nm]dash|hellip|bull|middot|trade|reg|copy|shy|zwn?j|euro|pound);/g, " ");
+  return text.replace(REFERENCES, (written, hex?: string, decimal?: string, accented?: string, name?: string) => {
+    if (accented) return accented;
+    if (name) return NAMED.get(name) ?? written;
+    const code = hex ? parseInt(hex, 16) : Number(decimal);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : written;
+  });
 }
 
 /**
@@ -194,29 +212,23 @@ function matchText(found: readonly Found[], text: string): void {
   }
   finish(at);
   const all = letters.join("");
-  const starts = new Map(paragraphs.map((p, i) => [p.from, i]));
   const ends = new Map(paragraphs.map((p, i) => [p.to, i]));
 
   let outside = "";
   let after = 0;
-  let searched = 0;
+  let first = 0;
   for (const { block, words } of found) {
     if (words.length > MAX_STORY) throw new LayoutError("story-length");
-    let first: number | undefined;
-    let last: number | undefined;
-    do {
-      const match = all.indexOf(words, searched);
-      if (match < 0) throw new LayoutError("text-story");
-      first = starts.get(match);
-      last = ends.get(match + words.length);
-      searched = first === undefined || last === undefined ? match + 1 : match + words.length;
-    } while (first === undefined || last === undefined);
+    while (first < paragraphs.length && !(all.startsWith(words, paragraphs[first]!.from) && ends.has(paragraphs[first]!.from + words.length))) first++;
+    if (first === paragraphs.length) throw new LayoutError("text-story");
+    const last = ends.get(paragraphs[first]!.from + words.length)!;
     const start = paragraphs[first]!.start;
     // The blank lines after it go with it.
     const end = paragraphs[last]!.end + /^(?:[^\S\n]*\n)*/.exec(text.slice(paragraphs[last]!.end))![0].length;
     outside += text.slice(after, start);
     block.text = { start, end };
     after = end;
+    first = last + 1;
   }
   refuseMark(outside + text.slice(after));
 }

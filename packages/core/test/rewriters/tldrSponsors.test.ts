@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { planRewrite, rewriterNamed, rewriteParts, type RewriteParts } from "../../src/index.js";
-import { BANNER, issue, story, textStory, type Story } from "./tldrEmail.js";
+import { BANNER, cell, issue, story, textStory, type Story } from "./tldrEmail.js";
 
 const tldr = rewriterNamed("tldr-sponsors")!;
 const named = (...titles: string[]): Story[] => titles.map((title) => ({ title }));
@@ -48,6 +48,25 @@ describe("the TLDR rewriter", () => {
     expect(await outcomeOf(issue(undefined, NEWS, NEWS, { banner: false, card: "Event" }))).toBe("keep");
   });
 
+  it.each([
+    ["the mark inside its title", "Why (Sponsor) labels matter (3 minute read)"],
+    ["the mark only in a picture's description", 'Real news <img src="x" alt="(Sponsor)">'],
+    ["the mark written so that a reader sees no bracket", "Entities &#38;lpar;Sponsor&#38;rpar;"],
+  ])("keeps a story with %s", async (_, title) => {
+    expect(await outcomeOf({ html: issue(undefined, [{ title }, ...NEWS], NEWS, { banner: false }).html })).toBe("keep");
+  });
+
+  it("keeps a card whose label says more than Sponsor", async () => {
+    expect(await outcomeOf(issue(undefined, NEWS, NEWS, { banner: false, card: "Become a sponsor" }))).toBe("keep");
+  });
+
+  it("reads letters and arrows written as references, and no hidden text", async () => {
+    const parts = issue(AD, [{ title: "Stra&szlig;e &rarr; home" }], NEWS);
+    const html = parts.html.replace("<style>", "<style>/* (Sponsor) */");
+    const text = parts.text!.replaceAll(/&szlig;/gi, "ß").replaceAll(/&rarr;/gi, "→");
+    expect(await outcomeOf({ html, text })).toBe("replace");
+  });
+
   it("tells two equal stories apart by their order", async () => {
     const { copy } = await run(issue(AD, [NEWS[0]!, AD], [AD, NEWS[1]!], { banner: false }));
     expect(copy!.text).not.toContain("SPONSOR");
@@ -86,6 +105,11 @@ describe("when the layout isn't the one it knows, the issue is left alone", () =
     ["a story that says something else in the text part", { ...good, text: good.text!.replace("About Seven ways", "About eight ways") }, "text-story"],
     ["a story missing from the text part", { ...good, text: good.text!.replace(textStory(NEWS[0]!), "") }, "text-story"],
     ["a story that runs on in the text part", { ...good, text: good.text!.replace("(Sponsor).", "(Sponsor). More.") }, "text-story"],
+    ["a heading in the paragraph of a sponsored title", { ...good, text: good.text!.replace(`QUICK LINKS\n\n${textStory(AD)}`, `QUICK LINKS\n${textStory(AD)}`) }, "text-story"],
+    ["a sponsored story whose table holds other stories", { html: good.html.replace(story(AD), story(AD).replace("</td>", `${story(NEWS[0]!)}</td>`)) }, "sponsor-outside-story"],
+    ["a sponsored story with another in the next row", { html: good.html.replace(story(AD), story(AD).replace("</tr>", `</tr><tr>${cell(NEWS[0]!)}</tr>`)) }, "sponsor-outside-story"],
+    ["a sponsored story with another in the same cell", { html: good.html.replace(story(AD), story(AD).replace("</td>", '<div class="text-block"><a href="x">News</a><br>words</div></td>')) }, "sponsor-outside-story"],
+    ["a sponsored title of two links", { html: good.html.replace(story(AD), story(AD).replace("<br>", '<a href="x">More</a><br>')) }, "sponsor-outside-story"],
     ["a banner that shares its table", { html: good.html.replace(BANNER, BANNER.replace("</tbody>", "<tr><td>News</td></tr></tbody>")) }, "sponsor-row"],
     ["a banner outside a table of its own", { html: good.html.replace(BANNER, BANNER.replace('<tr id="together-with">', '<tr><td>News</td></tr><tr id="together-with">')) }, "sponsor-row"],
     ["a very long story", { ...good, html: good.html.replace(story(NEWS[0]!), story({ ...NEWS[0]!, html: "x".repeat(6000) })) }, "story-length"],
