@@ -49,6 +49,18 @@ describe("importing existing filters", () => {
     expect(await t.rules.listUnmanaged(ctx.account)).toHaveLength(1);
   });
 
+  it("records filters up to 200 at a time, because the rules Sheet allows few calls a minute", async () => {
+    const t = setup();
+    for (let i = 0; i < 450; i++) t.mail.addExistingFilter({ criteria: { from: `a${i}@b.example` }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
+    const calls = { putRules: [] as number[], logChanges: [] as number[] };
+    const { putRules, logChanges } = t.rules;
+    t.rules.putRules = async (account, rules) => (calls.putRules.push(rules.length), putRules.call(t.rules, account, rules));
+    t.rules.logChanges = async (account, entries) => (calls.logChanges.push(entries.length), logChanges.call(t.rules, account, entries));
+    expect((await t.app.importFilters(ctx)).imported).toHaveLength(450);
+    expect(calls).toEqual({ putRules: [200, 200, 50], logChanges: [200, 200, 50] });
+    expect(await t.rules.listRules(ctx.account)).toHaveLength(450);
+  });
+
   it("finishes an import that stopped partway, logging each rule exactly once", async () => {
     const t = setup();
     const first = t.mail.addExistingFilter({ criteria: { from: "a@b.example" }, addLabels: [], removeLabels: [{ id: "INBOX" }] });

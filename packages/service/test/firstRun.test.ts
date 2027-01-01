@@ -165,10 +165,15 @@ describe("offering the first import", () => {
     const t = setup();
     await expect(offerFirstImport({ ...t.deps, deadline: NOW }, ctx)).rejects.toThrow(RetryLaterError);
     expect(t.saved).toHaveLength(0);
+    const backupOf = t.offers.backupOf.bind(t.offers);
+    t.offers.backupOf = async (account) => ((t.clock.time += 10_000), backupOf(account));
+    await expect(offerFirstImport({ ...t.deps, deadline: NOW + 5_000 }, ctx)).rejects.toThrow(RetryLaterError);
+    expect(t.saved).toHaveLength(0);
+    t.offers.backupOf = backupOf;
     // Time runs out while the finished plan is stored: an abandoned attempt must not email after its retry did.
     const create = t.plans.createIfAbsent.bind(t.plans);
     t.plans.createIfAbsent = async (plan) => ((t.clock.time += 10_000), create(plan));
-    await expect(offerFirstImport({ ...t.deps, deadline: NOW + 5_000 }, ctx)).rejects.toThrow(RetryLaterError);
+    await expect(offerFirstImport({ ...t.deps, deadline: t.clock.time + 5_000 }, ctx)).rejects.toThrow(RetryLaterError);
     expect(t.mail.sent).toHaveLength(0);
     expect(await offerFirstImport(t.deps, ctx)).toBe("offered");
     expect(t.saved).toHaveLength(2);
