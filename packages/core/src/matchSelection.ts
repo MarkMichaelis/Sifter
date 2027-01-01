@@ -1,3 +1,4 @@
+import { isPublicSuffix } from "./publicSuffix.js";
 import type { Criteria, Enforcement } from "./rules.js";
 import type { SenderIdentity } from "./senderIdentity.js";
 
@@ -112,7 +113,7 @@ export function exactSender(criteria: Criteria, identity: SenderIdentity): Crite
   if (from) {
     const covers = (entry: string) => {
       const value = entry.toLowerCase().replace(/^@/, "");
-      return value === address.toLowerCase() || signatureCovers(domain.toLowerCase(), [value]);
+      return value === address.toLowerCase() || isWithin(domain.toLowerCase(), value);
     };
     if (!from.some(covers)) return criteria;
     return { ...criteria, from: [...new Set(from.map((entry) => (covers(entry) ? address : entry)))] };
@@ -125,8 +126,8 @@ export function exactSender(criteria: Criteria, identity: SenderIdentity): Crite
  * Chooses default criteria for "filter messages like this one", following the
  * plan's order: List-ID, then the sender's domain for automated senders, then
  * the exact sender address. A domain is only widened to when the message was
- * DKIM-signed by that organization and the domain isn't a shared mailbox or
- * newsletter-platform domain. Anything the user states explicitly is applied by
+ * DKIM-signed by that organization and the domain isn't a shared mailbox,
+ * newsletter-platform or public suffix domain. Anything the user states explicitly is applied by
  * the caller on top of this suggestion and always wins; `thisSender` says the
  * owner's words were "this sender", which is the exact address (#208).
  *
@@ -173,6 +174,7 @@ export function suggestMatch(identity: SenderIdentity, options: { thisSender?: b
     identity.domain &&
     isAutomatedAddress(identity.address) &&
     !isSharedDomain(identity.domain) &&
+    !isPublicSuffix(identity.domain) &&
     signatureCovers(identity.domain, identity.signingDomains)
   ) {
     return {
@@ -195,9 +197,19 @@ export function suggestMatch(identity: SenderIdentity, options: { thisSender?: b
   throw new Error("The sender could not be identified from the message headers.");
 }
 
-/** True when one of the DKIM-passing domains is the domain itself or a parent of it; a subdomain's signature never covers its parent, and a domain without a dot covers nothing. */
+/** True when the domain is the other one or a subdomain of it; a domain without a dot holds nothing. */
+function isWithin(domain: string, parent: string): boolean {
+  return parent.includes(".") && (domain === parent || domain.endsWith(`.${parent}`));
+}
+
+/**
+ * True when one of the DKIM-passing domains is the domain itself or a parent
+ * of it; a subdomain's signature never covers its parent. A public suffix
+ * covers nothing: a platform such as myshopify.com signs for every name on it,
+ * so its signature says nothing about whose name it is (#103).
+ */
 export function signatureCovers(domain: string, signingDomains: readonly string[]): boolean {
-  return signingDomains.some((d) => d.includes(".") && (domain === d || domain.endsWith(`.${d}`)));
+  return signingDomains.some((d) => isWithin(domain, d) && !isPublicSuffix(d));
 }
 
 /** The header each identity source corresponds to. */

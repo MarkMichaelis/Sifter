@@ -1,0 +1,15 @@
+# The one update to be told about: tldts carries the Public Suffix List, which
+# keeps a rule from matching a whole platform (decision 59). It is pinned, so an
+# update is a pull request to review, never an automatic change.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    allow:
+      - dependency-name: tldts
+    commit-message:
+      prefix: chore(deps)
+    assignees:
+      - MarkMichaelis

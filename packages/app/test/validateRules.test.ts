@@ -98,6 +98,11 @@ describe("a whole domain", () => {
     ["unreal.example", ["real.example"], needs("unreal.example")],
     ["real.example", ["example"], needs("real.example")],
     ["real.example", [], needs("real.example")],
+    // A platform that is a public suffix signs for every name on it, so only the name's own signature counts (#103).
+    ["shop.myshopify.com", ["myshopify.com"], needs("shop.myshopify.com")],
+    ["acme.co.uk", ["co.uk"], needs("acme.co.uk")],
+    ["shop.myshopify.com", ["myshopify.com", "shop.myshopify.com"], "ok"],
+    ["mail.acme.co.uk", ["acme.co.uk"], "ok"],
   ])("%s with signatures of %j", (domain, signatures, expected) => {
     expect(check({ from: [domain] }, signed(...signatures))).toBe(expected);
   });

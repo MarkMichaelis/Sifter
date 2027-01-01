@@ -111,6 +111,9 @@ describe('a command that says "this sender" (#208)', () => {
     expect(exactSender({ listId: ["News.shop.example"], hasWords: "x" }, listed)).toEqual({ ...exact, hasWords: "x" });
     const sub = { ...automated, address: "no-reply@mail.shop.example", domain: "mail.shop.example" };
     expect(exactSender({ from: ["@shop.example"] }, sub)).toEqual({ from: ["no-reply@mail.shop.example"] });
+    // A platform's whole domain could never be a rule, so the address in its place is what makes one.
+    const hosted = { ...automated, address: "no-reply@shop.myshopify.com", domain: "shop.myshopify.com" };
+    expect(exactSender({ from: ["@myshopify.com"] }, hosted)).toEqual({ from: ["no-reply@shop.myshopify.com"] });
   });
 
   it("never widens a rule or touches another sender's", () => {

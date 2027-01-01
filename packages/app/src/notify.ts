@@ -1,5 +1,4 @@
-import { getDomain } from "tldts";
-import { canonicalAddress, domainOf, firstHeader, gmailPhoneSearchUrl, gmailSearchUrl, parseAddress, parseAddressList, verifiedSenderDomain, type HeaderMap } from "@sifter/core";
+import { canonicalAddress, domainOf, firstHeader, gmailPhoneSearchUrl, gmailSearchUrl, parseAddress, parseAddressList, registrableDomain, verifiedSenderDomain, type HeaderMap } from "@sifter/core";
 import type { MailLink } from "@sifter/gmail";
 import { NOTIFICATION_TAKEN, type StatusRow } from "./ruleStore.js";
 
@@ -142,7 +141,7 @@ const fold = (text: string) => text.normalize("NFKC").replace(/\s+/g, " ").trim(
  */
 export function verifiedLink(signingDomain: string, words: string | readonly string[], links: readonly MailLink[]): MailLink | undefined {
   // Private suffixes (github.io and the like) count, so one user's site can never vouch for another's.
-  const site = getDomain(signingDomain, { allowPrivateDomains: true });
+  const site = registrableDomain(signingDomain);
   if (!site) return undefined;
   for (const want of (typeof words === "string" ? [words] : words).map(fold)) {
     for (const link of links) {
