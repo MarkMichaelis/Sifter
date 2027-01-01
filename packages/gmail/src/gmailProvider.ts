@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { Actions, Criteria, toGmailFilterAction, toGmailFilterCriteria, toGmailSearchQuery, withTrash, type ExistingFilter, type GmailFilterCriteria } from "@sifter/core";
+import { Actions, asciiCharset, charsetName, Criteria, toGmailFilterAction, toGmailFilterCriteria, toGmailSearchQuery, withTrash, type ExistingFilter, type GmailFilterCriteria } from "@sifter/core";
+import { decodeHTML, decodeHTMLAttribute } from "entities";
 import { DelegationRefusedError, type TokenSource } from "./delegatedTokens.js";
 import {
   HistoryExpiredError,
@@ -517,13 +518,11 @@ function toMailMessage(message: GmailMessage, withBody: boolean): MailMessage {
   };
   if (withBody) {
     result.text = bodyText(message.payload);
-    result.texts = [
-      ...findParts(message.payload, "text/plain").map(decode),
-      ...findParts(message.payload, "text/html").flatMap((part) => [
-        htmlToText(decode(part)),
-        htmlToText(decode(part), { everyTagBreaks: true }),
-      ]),
-    ];
+    const plain = findParts(message.payload, "text/plain");
+    const markup = findParts(message.payload, "text/html");
+    result.htmlParts = markup.map(decode);
+    result.texts = [...plain.map(decode), ...result.htmlParts.flatMap(htmlTexts)];
+    if ([...plain, ...markup].some((part) => !asciiCharset(partCharset(part)))) result.unreadable = true;
     const html = findPart(message.payload, "text/html");
     result.links = html ? linksIn(decode(html)) : [];
   }
@@ -637,15 +636,40 @@ function findPart(part: GmailPart | undefined, mimeType: string): GmailPart | un
 /** Decodes a part's body in the charset its Content-Type declares (UTF-8 when none or unknown). */
 function decode(part: GmailPart): string {
   const bytes = Buffer.from(part.body?.data ?? "", "base64url");
-  const contentType = part.headers?.find((h) => h.name.toLowerCase() === "content-type")?.value ?? "";
-  const charset = /charset="?([^";\s]+)"?/i.exec(contentType)?.[1] ?? "utf-8";
-  try {
-    return new TextDecoder(charset).decode(bytes);
-  } catch {
-    return new TextDecoder("utf-8").decode(bytes);
-  }
+  return new TextDecoder(charsetName(partCharset(part)) ?? "utf-8").decode(bytes);
 }
 
+/** One parameter of a header value: its name, then a quoted or bare value. */
+const PARAMETER = /;\s*([^\s=;]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;\s]*))/g;
+
+/**
+ * The charset a part's Content-Type declares, UTF-8 when none, and "" when it
+ * declares several or one in pieces (`charset*0=`), which mail clients read
+ * differently. The form `charset*=` names a charset and language before the value.
+ */
+function partCharset(part: GmailPart): string {
+  const contentType = part.headers?.find((h) => h.name.toLowerCase() === "content-type")?.value ?? "";
+  const declared = [...contentType.matchAll(PARAMETER)].filter((m) => /^charset(\*|$)/i.test(m[1]!));
+  if (!declared.length) return "utf-8";
+  const [, name, quoted, bare] = declared[0]!;
+  if (declared.length > 1 || /\d/.test(name!)) return "";
+  const value = quoted ?? bare!;
+  return (name!.endsWith("*") ? value.split("'").at(-1)! : value.replace(/'/g, "").trim()) || "utf-8";
+}
+
+/** The texts a mail client may make of an HTML body: as shown, and with a break at every tag and each image's text in its place. */
+export function htmlTexts(html: string): string[] {
+  return [htmlToText(html), htmlToText(html, { everyTagBreaks: true })];
+}
+
+/** The alt text of an image's tag on a line of its own, still as HTML text. */
+function imageText(tag: string): string {
+  const alt = [...tag.matchAll(ATTRIBUTE)].find((m) => m[1]!.toLowerCase() === "alt");
+  return `\n${(alt?.[2] ?? alt?.[3] ?? alt?.[4] ?? "").replace(/</g, "&lt;")}\n`;
+}
+
+/** The start of an image's tag. */
+const IMAGE_TAG = /<img\b/gi;
 /** The start of a line break's tag, of a block's opening or closing tag, and of any tag ("<" and a letter, "/", "!" or "?", as in a browser). */
 const BREAK_TAG = /<br\b/gi;
 const BLOCK_TAG = /<\/?(?:p|div|li|tr|td|th|h[1-6]|blockquote|table|section|article|header|footer|pre|ul|ol|dl|dt|dd|hr)\b/gi;
@@ -659,6 +683,7 @@ const ANY_TAG = /<[a-z\/!?]/gi;
 export function htmlToText(html: string, options: { everyTagBreaks?: boolean } = {}): string {
   // Raw-text elements first: a "<!--" inside one starts no comment.
   let text = withoutRawText(html).replace(/<!--(?:-?>|[\s\S]*?(?:--!?>|$))/g, "");
+  if (options.everyTagBreaks) text = replaceTags(text, IMAGE_TAG, imageText);
   text = replaceTags(text, BREAK_TAG, "\n");
   text = replaceTags(text, BLOCK_TAG, "\n");
   text = replaceTags(text, ANY_TAG, options.everyTagBreaks ? "\n" : "");
@@ -695,7 +720,7 @@ function withoutRawText(html: string): string {
 }
 
 /** Replaces each whole tag whose start matches `opening`; one that never ends stays as written. */
-function replaceTags(html: string, opening: RegExp, replacement: string): string {
+function replaceTags(html: string, opening: RegExp, replacement: string | ((tag: string) => string)): string {
   const open = new RegExp(opening.source, opening.flags);
   const seen = new Uint8Array(html.length);
   const kept: string[] = [];
@@ -703,7 +728,7 @@ function replaceTags(html: string, opening: RegExp, replacement: string): string
   for (let start = open.exec(html); start; start = open.exec(html)) {
     const end = tagEnd(html, start.index, seen);
     if (end < 0) continue;
-    kept.push(html.slice(from, start.index), replacement);
+    kept.push(html.slice(from, start.index), typeof replacement === "string" ? replacement : replacement(html.slice(start.index, end + 1)));
     from = open.lastIndex = end + 1;
   }
   return kept.join("") + html.slice(from);
@@ -712,6 +737,7 @@ function replaceTags(html: string, opening: RegExp, replacement: string): string
 /** Zero-width, soft-hyphen and similar characters a client renders as nothing. */
 export const INVISIBLE = /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u206a-\u206f\ufeff]/g;
 
+/** Common references read in any case and without their ";", and invisible ones read as nothing. Every other standard one is read as a browser does. */
 const NAMED_ENTITIES: Record<string, string> = {
   amp: "&",
   lt: "<",
@@ -739,17 +765,20 @@ const NAMED_ENTITIES: Record<string, string> = {
   rdquo: "\u201d",
 };
 
-/** Decodes character references (decimal, hex and the common named ones) in one pass, so none is decoded twice. */
+/** Decodes character references (decimal, hex and the standard named ones) in one pass, so none is decoded twice. */
 export function decodeEntities(text: string, options: { attribute?: boolean } = {}): string {
-  if (!options.attribute) return text.replace(/&#(\d+);?|&#x([0-9a-f]+);?|&([a-z]+);?/gi, decodeEntity);
+  if (!options.attribute) return text.replace(/&#(\d+);?|&#x([0-9a-f]+);?|&([a-z][a-z0-9]*;|[a-z]+)/gi, entityDecoder(decodeHTML));
   // In an attribute, as in a browser, a named reference without ";" before "=" or a letter or digit stays as written.
-  return text.replace(/&#(\d+);?|&#x([0-9a-f]+);?|&([a-z]+)(?:;|(?![=a-z0-9]))/gi, decodeEntity);
+  return text.replace(/&#(\d+);?|&#x([0-9a-f]+);?|&([a-z][a-z0-9]*;|[a-z]+(?![=a-z0-9]))/gi, entityDecoder(decodeHTMLAttribute));
 }
 
-function decodeEntity(entity: string, dec?: string, hex?: string, name?: string): string {
-  if (dec !== undefined) return codePoint(Number(dec));
-  if (hex !== undefined) return codePoint(parseInt(hex, 16));
-  return NAMED_ENTITIES[name!.toLowerCase()] ?? entity;
+/** Decodes one matched character reference, with `standard` for a name that isn't in Sifter's own short list. */
+function entityDecoder(standard: (entity: string) => string) {
+  return (entity: string, dec?: string, hex?: string, name?: string): string => {
+    if (dec !== undefined) return codePoint(Number(dec));
+    if (hex !== undefined) return codePoint(parseInt(hex, 16));
+    return NAMED_ENTITIES[name!.replace(";", "").toLowerCase()] ?? standard(entity);
+  };
 }
 
 function codePoint(n: number): string {

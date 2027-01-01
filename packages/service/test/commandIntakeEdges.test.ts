@@ -9,13 +9,14 @@ const OWNER: OwnerConfig = { addresses: ["user@example.com"] };
 afterEach(() => vi.restoreAllMocks());
 
 /** A message, and a command that replies to it. */
-function reply(over: { original?: Record<string, string>; originalText?: string; originalLabels?: string[]; command?: Record<string, string>; text?: string } = {}) {
+function reply(over: { original?: Record<string, string>; originalText?: string; originalHtml?: string; originalLabels?: string[]; command?: Record<string, string>; text?: string } = {}) {
   const mail = new FakeMailProvider("user@example.com");
   const original = mail.addMessage({
     threadId: "t1",
     ...(over.originalLabels ? { labelIds: over.originalLabels } : {}),
     headers: { From: "news@acme.example", To: "user@example.com", Subject: "Sale", "Message-ID": "<o1@acme.example>", ...over.original },
     text: over.originalText ?? "Big sale!",
+    ...(over.originalHtml !== undefined ? { html: over.originalHtml } : {}),
   });
   const command = mail.addMessage({
     threadId: "t1",
@@ -184,8 +185,51 @@ describe("wordsForAddress", () => {
     ["a header", { original: { "Reply-To": ADDRESS } }],
     ["a header, percent-encoded", { original: { "List-Post": "<mailto:helper%40example.org>" } }],
     ["a header, as an encoded word", { original: { "X-Note": "=?utf-8?q?helper=40example.org?=" } }],
+    ["a display name with a quoted pair", { original: { From: '"helper\\@example.org" <news@acme.example>' } }],
+    ["a header, with comments inside it", { original: { "Reply-To": "helper(a(b(c(d(e)))))@example(x).org" } }],
+    ["a header, as encoded words split inside a base64 group", { original: { From: "=?utf-8?b?aGVscGVyQG?= =?utf-8?b?V4YW1wbGUub3Jn?= <news@acme.example>" } }],
+    ["a header, as split encoded words beside one of another charset", { original: { From: "=?utf-8?b?aGVscGVyQG?= =?utf-8?b?V4YW1wbGUub3Jn?= =?iso-8859-1?q?_team?= <news@acme.example>" } }],
+    ["a header, in full-width letters of a Windows charset", { original: { From: "=?cp932?b?aGVscGVygZdleGFtcGxlLm9yZw==?= <news@acme.example>" } }],
+    ["the text of an image", { originalHtml: '<p>Ask us</p><img src="x" alt="helper@example.org">' }],
+    ["the texts of two images", { originalHtml: '<img alt="helper&commat;"><img alt=\'example.org\'>' }],
+    ["a mailto: link", { originalHtml: '<a href="mailto:helper%40example.org">Write</a>' }],
+    ["a mailto: link, with character references", { originalHtml: '<a href="mailto:helper&#64;example&period;org">Write</a>' }],
+    ["a title", { originalHtml: '<span title="helper@example.org">Write</span>' }],
+    ["its HTML, split across tags", { originalHtml: "<table><tr><td>helper@</td><td>example.</td><td>org</td></tr></table>" }],
+    ["its HTML, behind a reference that shows as nothing", { originalHtml: "<p>helper&NoBreak;<b>@</b>example.org</p>" }],
+    ["its HTML, behind a reference that shows as letters", { originalHtml: "<p>h&ell;per@example.org, hel&popf;er@example.org</p>" }],
+    ["its HTML, split by spaces", { originalHtml: "<p>helper @ <b>example</b> . org</p>" }],
   ])("gives nothing when the original holds the address in %s", async (_where, over) => {
     expect(await inReply(over)).toBe("");
+  });
+
+  it("finds an address that holds a percent sign, as it is written", async () => {
+    const address = "a%41b@example.org";
+    const { mail, original } = reply({ originalText: `Write to ${address}` });
+    expect(await wordsForAddress(mail, command({ text: `Forward to ${address}`, repliedTo: { messageId: original, headers: [], isSifterReply: false } }), address)).toBe("");
+  });
+
+  it.each(["ibm850", "utf-7", "iso-2022-kr", "utf-16"])("gives nothing when a header of the original is in %s, which can't be read reliably", async (charset) => {
+    expect(await inReply({ original: { From: `=?${charset}?q?Acme?= <news@acme.example>` } })).toBe("");
+  });
+
+  it("gives nothing when a part of the original is in a charset that can't be read reliably", async () => {
+    const unread = (mail: FakeMailProvider, id: string) => {
+      const real = mail.getMessage.bind(mail);
+      mail.getMessage = async (messageId, options) => ({ ...(await real(messageId, options)), ...(messageId === id ? { unreadable: true as const } : {}) });
+    };
+    expect(await inReply({}, unread)).toBe("");
+  });
+
+  it("still gives the first paragraph for an ordinary HTML newsletter that names other addresses", async () => {
+    const originalHtml = '<p>Hi</p><img alt="Sale"><a href="mailto:news%40acme.example">Ask help</a><p>example.org</p>';
+    expect(await inReply({ originalHtml, original: { Subject: "=?ks_c_5601-1987?b?sKGzqg==?=" } })).toBe(`Forward these to ${ADDRESS}`);
+  });
+
+  it("reads a crafted header and body in linear time", async () => {
+    const started = Date.now();
+    await inReply({ original: { "X-Junk": "(".repeat(200_000), "X-Words": "=?utf-8?b?YQ?= ".repeat(20_000) }, originalHtml: '<img alt="'.repeat(50_000) });
+    expect(Date.now() - started).toBeLessThan(5000);
   });
 
   it("gives nothing when the original is gone, and passes any other failure on", async () => {

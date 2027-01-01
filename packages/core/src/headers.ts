@@ -49,6 +49,32 @@ export function allHeaders(headers: HeaderMap, name: string): readonly string[] 
   return headers.get(name.toLowerCase()) ?? [];
 }
 
+/** Charset labels in common use that the WHATWG list, which TextDecoder follows, doesn't have. */
+const CHARSET_ALIASES: Readonly<Record<string, string>> = { cp932: "shift_jis", cp936: "gbk", cp949: "euc-kr", cp950: "big5" };
+
+/** The standard name of a charset, such as "euc-kr" for "ks_c_5601-1987", or undefined when Sifter can't decode it. */
+export function charsetName(label: string): string | undefined {
+  const lower = label.trim().toLowerCase();
+  const known = CHARSET_ALIASES[lower] ?? lower.replace(/^(?:cp|windows)-?(125\d)$/, "windows-$1").replace(/^latin-(\d)$/, "latin$1");
+  try {
+    return new TextDecoder(known).encoding;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether a charset can be read reliably: Sifter can decode it, and it is not
+ * UTF-16, whose byte order clients guess. Every other charset that can be
+ * decoded here reads plain ASCII bytes as ASCII (ISO-2022-JP outside its
+ * escape sequences, which the decoder follows). UTF-7, EBCDIC and ISO-2022-KR
+ * can't be decoded here.
+ */
+export function asciiCharset(label: string): boolean {
+  const name = charsetName(label);
+  return name !== undefined && !name.startsWith("utf-16");
+}
+
 /** Decodes RFC 2047 encoded words such as `=?utf-8?Q?Journal=20of=20Business?=`. */
 export function decodeEncodedWords(value: string): string {
   return value
@@ -66,7 +92,7 @@ export function decodeEncodedWords(value: string): string {
                 ),
                 "latin1",
               );
-        return new TextDecoder(charset.toLowerCase()).decode(bytes);
+        return new TextDecoder(charsetName(charset) ?? charset).decode(bytes);
       } catch {
         return text;
       }
