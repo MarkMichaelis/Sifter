@@ -1,4 +1,4 @@
-import { allHeaders, domainOf, parseAddress, parseAddressList, type HeaderMap } from "./headers.js";
+import { allHeaders, domainOf, parseAddress, parseAddressList, parseListId, type HeaderMap } from "./headers.js";
 import { canonicalAddress } from "./senderIdentity.js";
 
 /** An email's Date must be this close to when it was received, since Gmail dates the copy from it. */
@@ -9,6 +9,16 @@ export type RewriteEligibility =
   | { eligible: true; signingDomain: string }
   /** Another sender's email, or one this rule must leave alone; `reason` names the check. */
   | { eligible: false; reason: "sender" | "sifter" | "signature" | "recipient" | "date" };
+
+export interface EligibilityOptions {
+  senderDomains: readonly string[];
+  addresses: readonly string[];
+  receivedAt: number;
+  /** The signing domain must also be the From domain or a parent of it (personal definitions). */
+  aligned?: boolean;
+  /** The email's one List-ID must be this, and signed: for a domain that many senders share. */
+  listId?: string | undefined;
+}
 
 /**
  * Whether a rewrite rule may touch an email, from its headers (spec: Rewrite
@@ -23,7 +33,7 @@ export type RewriteEligibility =
  * copies the selector and the start of `b=` from one that passes. A signature over part of the body (`l=`) doesn't count:
  * anyone could add to the rest.
  */
-export function rewriteEligibility(headers: HeaderMap, options: { senderDomains: readonly string[]; addresses: readonly string[]; receivedAt: number }): RewriteEligibility {
+export function rewriteEligibility(headers: HeaderMap, options: EligibilityOptions): RewriteEligibility {
   const no = (reason: Extract<RewriteEligibility, { eligible: false }>["reason"]) => ({ eligible: false, reason }) as const;
   const within = (domain: string) => options.senderDomains.some((d) => domain === d || domain.endsWith(`.${d}`));
 
@@ -32,8 +42,11 @@ export function rewriteEligibility(headers: HeaderMap, options: { senderDomains:
   if (!sender || parseAddressList(from[0]).length !== 1 || !within(domainOf(sender.address))) return no("sender");
   if ([...headers.keys()].some((name) => name.startsWith("x-sifter-"))) return no("sifter");
 
-  const signature = passingSignatures(headers).find((s) => within(s.domain));
+  const fromDomain = domainOf(sender.address);
+  const signature = passingSignatures(headers).find((s) => within(s.domain) && (!options.aligned || fromDomain === s.domain || fromDomain.endsWith(`.${s.domain}`)) && (options.listId === undefined || s.covers.has("list-id")));
   if (!signature) return no("signature");
+  const lists = allHeaders(headers, "List-ID");
+  if (options.listId !== undefined && (lists.length !== 1 || parseListId(lists[0]) !== options.listId)) return no("sender");
 
   const own = new Set(options.addresses.map(canonicalAddress));
   const to = allHeaders(headers, "To");

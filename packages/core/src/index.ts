@@ -16,3 +16,4 @@ export * from "./verificationCode.js";
 export * from "./paymentDetails.js";
 export * from "./rewriters/index.js";
 export * from "./rewriteEligibility.js";
+export * from "./rewriteDefinition.js";

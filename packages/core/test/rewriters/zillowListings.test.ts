@@ -127,7 +127,7 @@ describe("the shared checks on a rewriter's answer", () => {
     expect(await plan({ findBlocks })).toEqual({ outcome: "failed", check: "text-block-not-whole" });
   });
   it("refuses to remove a block that the text part doesn't hold", async () => {
-    const findBlocks: Rewriter["findBlocks"] = (d, t) => zillow.findBlocks(d, t).map(({ text: _, ...b }) => b);
+    const findBlocks: Rewriter["findBlocks"] = (d, t) => zillow.findBlocks(d, t).map(({ text, ...b }) => (b.item === "11" || !text ? b : { ...b, text }));
     expect(await plan({ findBlocks })).toEqual({ outcome: "failed", check: "text-block-missing" });
   });
   it("leaves an email alone that would be left empty, for a rewriter that doesn't trash", async () => {

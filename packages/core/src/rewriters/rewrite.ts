@@ -16,7 +16,7 @@ export interface RewriteParts {
 export interface RewriteBlock {
   /** Where it is in the HTML: one or more whole elements. */
   html: Range;
-  /** Where it is in the text part: whole lines. A block without one is always kept when there is a text part. */
+  /** Where it is in the text part: whole lines. When only some blocks have one, a block without it is never removed; when none has, the text part shows none of them and stays as it is. */
   text?: Range;
   /** The sender's own ID for what the block shows, for a rewriter that remembers what it has seen. */
   item?: string;
@@ -57,8 +57,12 @@ export interface Rewriter {
   note(removed: number): string;
   /** The template the email uses, by its fixed marker; undefined for any other email. */
   templateOf(document: HtmlDocument): string | undefined;
-  /** Finds every block, in order; throws a LayoutError when the layout isn't the one it knows. */
-  findBlocks(document: HtmlDocument, text: string | undefined): RewriteBlock[];
+  /**
+   * Finds every block, in order; throws a LayoutError when the layout isn't
+   * the one it knows. For a copy, `kept` is the source of each block that was
+   * kept, for a rewriter that tells where a block ends by the blocks beside it.
+   */
+  findBlocks(document: HtmlDocument, text: string | undefined, kept?: readonly string[]): RewriteBlock[];
   /** Which blocks to remove, by index. */
   choose(blocks: readonly RewriteBlock[], state: RewriteState): Promise<ReadonlySet<number>>;
 }
@@ -109,8 +113,8 @@ function failed(error: unknown): RewriteDecision {
 }
 
 /** The blocks a rewriter finds, each a run of whole elements and whole lines, in the same order in both parts, none overlapping. */
-function findChecked(rewriter: Rewriter, document: HtmlDocument, text: string | undefined): RewriteBlock[] {
-  const blocks = rewriter.findBlocks(document, text);
+function findChecked(rewriter: Rewriter, document: HtmlDocument, text: string | undefined, kept?: readonly string[]): RewriteBlock[] {
+  const blocks = rewriter.findBlocks(document, text, kept);
   const starts = new Map(document.tokens.map((t, i) => [t.start, i]));
   const places = unsafePlaces(document);
   let htmlEnd = 0;
@@ -131,8 +135,24 @@ function findChecked(rewriter: Rewriter, document: HtmlDocument, text: string | 
 
 /** Elements a table can't be directly inside: a browser closes them, or moves the table out. */
 const NO_TABLE_INSIDE = new Set(["p", "table", "thead", "tbody", "tfoot", "tr", "colgroup", "caption", "head"]);
+/** Rows and cells, which belong straight inside these: a browser opens and closes nothing for one, so it can go whole. */
+const BELONGS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["tr", new Set(["table", "thead", "tbody", "tfoot"])],
+  ["td", new Set(["tr"])],
+  ["th", new Set(["tr"])],
+]);
 /** Elements that end the search for an open paragraph. */
 const SCOPES = new Set(["td", "th", "table", "caption"]);
+
+/** Whether an element can stand straight inside another, with a paragraph open around it or not, and a browser closes or moves nothing for it. */
+export function canStandIn(name: string, parent: string, inParagraph: boolean): boolean {
+  return !inParagraph && (!NO_TABLE_INSIDE.has(parent) || BELONGS.get(name)?.has(parent) === true);
+}
+
+/** Whether a paragraph is open inside an element, given whether one is open around it. */
+export function opensParagraph(name: string, inParagraph: boolean): boolean {
+  return name === "p" || (!SCOPES.has(name) && inParagraph);
+}
 
 /**
  * Where a tag starts at which a browser would first close an open paragraph
@@ -146,9 +166,9 @@ function unsafePlaces(document: HtmlDocument): Set<number> {
   for (const token of document.tokens) {
     if (token.kind === "open") {
       const parent = open.at(-1);
-      if (parent && (parent.inParagraph || NO_TABLE_INSIDE.has(parent.name))) places.add(token.start);
+      if (parent && !canStandIn(token.name, parent.name, parent.inParagraph)) places.add(token.start);
       if (VOID_ELEMENTS.has(token.name)) continue;
-      open.push({ name: token.name, inParagraph: token.name === "p" || (!SCOPES.has(token.name) && !!parent?.inParagraph) });
+      open.push({ name: token.name, inParagraph: opensParagraph(token.name, !!parent?.inParagraph) });
       counts.set(token.name, (counts.get(token.name) ?? 0) + 1);
     } else if (token.kind === "close" && counts.get(token.name)) {
       let closed;
@@ -193,7 +213,7 @@ export function rewriteParts(rewriter: Rewriter, parts: RewriteParts, removed: r
   if (!verify(blocks)) throw new LayoutError("planned-blocks");
   const gone = new Set(removed);
   if (!removed.length || removed.some((i) => !blocks[i]) || gone.size >= blocks.length) throw new LayoutError("removed-blocks");
-  if (parts.text !== undefined && removed.some((i) => !blocks[i]!.text)) throw new LayoutError("text-block-missing");
+  if (parts.text !== undefined && blocks.some((b) => b.text) && removed.some((i) => !blocks[i]!.text)) throw new LayoutError("text-block-missing");
   const note = rewriter.note(gone.size);
   if (!/^[\w ,.'-]+$/.test(note)) throw new LayoutError("note");
 
@@ -286,7 +306,7 @@ function checkCopy(
   }
 
   const kept = blocks.filter((_, i) => !gone.has(i));
-  const again = findChecked(rewriter, copied, copy.text);
+  const again = findChecked(rewriter, copied, copy.text, kept.map((b) => original.html.slice(b.html.start, b.html.end)));
   const same = (part: "html" | "text", a: RewriteBlock, b: RewriteBlock) =>
     (original[part] ?? "").slice(a[part]?.start, a[part]?.end ?? 0) === (copy[part] ?? "").slice(b[part]?.start, b[part]?.end ?? 0);
   if (again.length !== kept.length || kept.some((b, i) => b.item !== again[i]!.item || !same("html", b, again[i]!) || !same("text", b, again[i]!))) {

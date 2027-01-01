@@ -2,8 +2,10 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { expect, it } from "vitest";
-import { REWRITERS, rewriterVersion } from "../../src/index.js";
+import { CUSTOM_REWRITER, REWRITERS, rewriterVersion } from "../../src/index.js";
 
+/** The catalog, and the one rewriter that runs personal definitions. */
+const NAMES = [...REWRITERS.map((r) => r.name), CUSTOM_REWRITER];
 const folder = resolve(import.meta.dirname, "../../src/rewriters");
 
 /** Every file a rewriter's code comes from, itself included: what it imports, and what those import. */
@@ -32,18 +34,18 @@ function versionOf(name: string): string {
  *   npx vitest run packages/core/test/rewriters/versions.test.ts --update
  */
 it("holds the version of every rewriter's code as it is now", async () => {
-  const entries = REWRITERS.map((r) => `  "${r.name}": "${versionOf(r.name)}",\n`).join("");
+  const entries = NAMES.map((name) => `  "${name}": "${versionOf(name)}",\n`).join("");
   const file = `/** The hash of each rewriter's source and the shared files it uses. Written by test/rewriters/versions.test.ts; don't edit. */\nexport const REWRITER_VERSIONS: Readonly<Record<string, string>> = {\n${entries}};\n`;
   await expect(file).toMatchFileSnapshot(join(folder, "versions.ts"));
 });
 
 it("gives every rewriter a file of its own, which no other rewriter imports", () => {
-  const own = REWRITERS.map((r) => `${r.name}.ts`);
+  const own = NAMES.map((name) => `${name}.ts`);
   expect(readdirSync(folder).filter((f) => !["html.ts", "index.ts", "rewrite.ts", "versions.ts"].includes(f)).sort()).toEqual([...own].sort());
-  for (const r of REWRITERS) {
-    const used = [...sourcesOf(join(folder, `${r.name}.ts`))].map((f) => relative(folder, f));
-    expect(used.filter((f) => own.includes(f))).toEqual([`${r.name}.ts`]);
+  for (const name of NAMES) {
+    const used = [...sourcesOf(join(folder, `${name}.ts`))].map((f) => relative(folder, f));
+    expect(used.filter((f) => own.includes(f))).toEqual([`${name}.ts`]);
     expect(used).toContain("rewrite.ts");
-    expect(rewriterVersion(r.name)).toMatch(/^[0-9a-f]{32}$/);
+    expect(rewriterVersion(name)).toMatch(/^[0-9a-f]{32}$/);
   }
 });
