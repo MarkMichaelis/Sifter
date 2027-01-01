@@ -1,4 +1,5 @@
 import {
+  canonicalAddress,
   firstHeader,
   gmailSearchLink,
   headersFromList,
@@ -23,6 +24,7 @@ import {
   ForwardingWaitError,
   memberCriteria,
   normalMember,
+  OwnAddressError,
   PlanError,
   type App,
   type CallerContext,
@@ -39,9 +41,11 @@ import { log } from "./server.js";
 import {
   DELIVERY_HEADERS,
   MAX_ANSWER_WALK,
+  MAX_CHOICES,
   readCommand,
   SIFTER_ASKED_HEADER,
   SIFTER_CHANGE_HEADER,
+  SIFTER_CHOICES_HEADER,
   SIFTER_COMMAND_HEADER,
   SIFTER_IMPORT_HEADER,
   SIFTER_KIND_HEADER,
@@ -49,6 +53,7 @@ import {
   fromMailbox,
   wordsForAddress,
   type AnswerTarget,
+  type ChangeVersion,
   type Command,
   type OwnerConfig,
   type UnlistedSender,
@@ -95,19 +100,28 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
   const importId = command.repliedTo?.isSifterReply ? command.repliedTo.sifterImportId : undefined;
   if (importId) return answerImportPlan(deps, ctx, command, importId);
 
+  const choices = command.repliedTo?.isSifterReply ? command.repliedTo.sifterChoices : undefined;
+  if (choices) return answerChoice(deps, ctx, command, choices);
+
   const changeId = command.repliedTo?.isSifterReply ? command.repliedTo.sifterChangeId : undefined;
   if (changeId) return answerPreview(deps, ctx, command, changeId);
 
-  // An answer to Sifter's question is read with the commands before it, about the email the first one was about.
+  // An answer to Sifter's question, or a correction (a reply to your own earlier command, #216), is read with the
+  // commands before it, about the email the first one was about.
   const isAnswer = !!command.repliedTo?.isSifterReply && command.repliedTo.sifterAskedId !== undefined;
-  const earlier = isAnswer ? await earlierCommands(deps, command) : [];
+  const isReplyToOther = !!command.repliedTo && !command.repliedTo.isSifterReply;
+  const { earlier, cut } = isAnswer || isReplyToOther ? await earlierCommands(deps, command, { corrections: true }) : { earlier: [], cut: false };
+  const isCorrection = isReplyToOther && earlier.length > 0;
   const about = earlier[0]?.command ?? command;
   // Sifter's own reply is not an email the command is about.
-  const aboutEmail = about.repliedTo && !about.repliedTo.isSifterReply ? about.repliedTo : undefined;
-  // What plans the change: the answer, with the first command's email as evidence and "new mail only" as the latest
-  // command that speaks of it says ("do the inbox too" undoes it); an answer never skips the preview, since the request
+  const aboutEmail = !cut && about.repliedTo && !about.repliedTo.isSifterReply ? about.repliedTo : undefined;
+  // The email is gone, or the walk back to it stopped short: a rule for "this sender" would be a guess.
+  const stoppedAt = about.repliedTo?.isSifterReply ? (about.repliedTo.sifterAskedId ?? about.repliedTo.sifterChangeId) : undefined;
+  if (isCorrection && (cut || about.repliedToMissing || stoppedAt !== undefined)) return reply(deps, command, "refused", ORIGINAL_MISSING);
+  // What plans the change: the answer or correction, with the first command's email as evidence and "new mail only" as the latest
+  // command that speaks of it says ("do the inbox too" undoes it); it never skips the preview, since the request
   // is pieced together from several emails.
-  const planned: Command = isAnswer
+  const planned: Command = isAnswer || isCorrection
     ? (() => {
         const { repliedTo: _sifters, ...rest } = command;
         const said = [command, ...earlier.map((e) => e.command).reverse()].find((c) => c.options.newMailOnly || c.options.includeInbox);
@@ -157,7 +171,7 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
       subjectIsGuess: ![command.text, ...earlier.flatMap((e) => [e.command.text, e.question ?? ""])].some((words) => NAMES_SUBJECT.test(words)),
     });
   } catch (error) {
-    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS));
+    if (error instanceof PlanError) return reply(deps, command, "refused", refusal(error, ctx, planned));
     return failedToPlan(deps, command, error);
   }
   if (planned.options.applyWithoutPreview && change.rule.actions.forwardTo) {
@@ -203,19 +217,14 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
     });
     if (asked?.intent === "list") return list(deps, ctx, command, asked.group, asked.target);
   }
-  if (!change || change.status === "undoing" || change.status === "undone") {
-    return reply(deps, command, "not-pending", "That preview is no longer pending (it expired, or was stopped or undone). Send the command again for a new preview.");
-  }
+  if (!change || change.status === "undoing" || change.status === "undone") return reply(deps, command, "not-pending", NO_LONGER_PENDING);
   if (YES.test(withoutSignOff(command.text))) {
-    // Applying or applied already: finish or report it, never apply it twice.
-    if (change.status !== "pending") return applyAndConfirm(deps, ctx, command, change);
-    // A yes applies only the version the replied-to preview showed.
-    if (command.repliedTo?.sifterPreviewVersion === change.version) return applyAndConfirm(deps, ctx, command, change);
-    const why =
-      command.repliedTo?.sifterPreviewVersion === undefined
-        ? "The message you answered wasn't a preview, so nothing was applied. Here is the preview to answer."
-        : "The rule has changed since the preview you answered, so nothing was applied. Here is the current preview.";
-    return preview(deps, command, change, why);
+    const shownVersion = command.repliedTo?.sifterPreviewVersion;
+    if (shownVersion === change.version) {
+      const newer = await newerForSameSender(deps, ctx, command, change);
+      if (newer.length) return askWhich(deps, command, [change, ...newer], "You answered an older preview, and a newer one for the same sender is waiting too, so nothing was applied yet.");
+    }
+    return applyShown(deps, ctx, command, change, shownVersion);
   }
   if (change.kind === "delete" && change.status === "pending") {
     // A delete is only confirmed or left; anything to change goes in a new command.
@@ -232,7 +241,7 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
   }
 
   // An answer to Sifter's question about this change is read with the commands that led to it since the preview.
-  const earlier = command.repliedTo?.sifterAskedId !== undefined ? await earlierCommands(deps, command) : [];
+  const { earlier } = command.repliedTo?.sifterAskedId !== undefined ? await earlierCommands(deps, command) : { earlier: [] };
   let interpretation;
   try {
     interpretation = await deps.ai.interpret({ command: command.text, pendingRule: change.rule, ...(earlier.length ? { earlier: shown(earlier) } : {}) });
@@ -265,6 +274,115 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
     }
     return failedToPlan(deps, command, error, change.id);
   }
+}
+
+const NO_LONGER_PENDING = "That preview is no longer pending (it expired, or was stopped or undone). Send the command again for a new preview.";
+
+/** Applies a change the owner approved, but only the version Sifter's email showed (undefined when it showed none). */
+function applyShown(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, change: Change, shownVersion: number | undefined): Promise<CommandOutcome> {
+  // Applying or applied already: finish or report it, never apply it twice.
+  if (change.status !== "pending" || shownVersion === change.version) return applyAndConfirm(deps, ctx, command, change);
+  const why =
+    shownVersion === undefined
+      ? "The message you answered wasn't a preview, so nothing was applied. Here is the preview to answer."
+      : "The rule has changed since the preview you answered, so nothing was applied. Here is the current preview.";
+  return preview(deps, command, change, why);
+}
+
+/** Still waits for the owner's yes: not one that had it and waits for a forwarding address (decision 82). */
+function awaitsYes(change: Change | undefined): change is Change {
+  return change?.kind === "rule" && change.status === "pending" && change.waitingSince === undefined;
+}
+
+/**
+ * The rules for the same sender that were previewed in this conversation after
+ * the preview a "yes" answers, oldest first, and still wait for an answer
+ * (#216): the owner may have meant one of those. Only Sifter's own replies count.
+ */
+async function newerForSameSender(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, change: Change): Promise<Change[]> {
+  if (!awaitsYes(change)) return [];
+  const thread = await deps.mail.getThread(command.threadId, ["From", ...DELIVERY_HEADERS, SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_PREVIEW_HEADER]);
+  const answered = thread.findIndex((m) => m.id === command.repliedTo?.messageId);
+  const ids = new Set<string>();
+  for (const m of thread.slice(answered + 1)) {
+    const headers = headersFromList(m.headers);
+    const id = firstHeader(headers, SIFTER_CHANGE_HEADER)?.trim();
+    if (!id || id === change.id || !fromMailbox(m, deps.owner) || !firstHeader(headers, SIFTER_COMMAND_HEADER) || !firstHeader(headers, SIFTER_PREVIEW_HEADER)) continue;
+    // Placed by its latest preview.
+    ids.delete(id);
+    ids.add(id);
+  }
+  const newer = (await Promise.all([...ids].map((id) => deps.app.getChange(ctx, id)))).filter(awaitsYes);
+  return newer.filter((other) => sameSender(change, other)).slice(1 - MAX_CHOICES);
+}
+
+/** Whether two rules are for the same sender: they share an address, a domain or a List-ID, or they name it differently but were made from the same email. */
+function sameSender(a: Change, b: Change): boolean {
+  const senders = (c: Change) => (c.rule.criteria.from ?? []).map((f) => canonicalAddress(f).replace(/^@/, ""));
+  const lists = (c: Change) => (c.rule.criteria.listId ?? []).map((l) => l.toLowerCase());
+  const covers = (x: string, y: string) => x === y || (!x.includes("@") && (y.endsWith(`@${x}`) || y.endsWith(`.${x}`)));
+  const [fromA, fromB, listsA, listsB] = [senders(a), senders(b), lists(a), lists(b)];
+  if (fromA.some((x) => fromB.some((y) => covers(x, y) || covers(y, x))) || listsA.some((l) => listsB.includes(l))) return true;
+  const comparable = (fromA.length > 0 && fromB.length > 0) || (listsA.length > 0 && listsB.length > 0);
+  return !comparable && a.evidenceMessageId !== undefined && a.evidenceMessageId === b.evidenceMessageId;
+}
+
+/** Shows the waiting rules, numbered, and asks which one to apply. */
+function askWhich(deps: EmailAdapterDeps, command: Command, changes: readonly Change[], why: string): Promise<CommandOutcome> {
+  const line = (c: Change, i: number) => {
+    const age = i === 0 ? "older" : i === changes.length - 1 ? "newest" : "newer";
+    return `${i + 1}. (${age}) "${clean(c.rule.name)}": ${clean(toGmailSearchQuery(c.rule.criteria), 300)} → ${describeActions(c.rule.actions)}${c.rule.group ? ` (in the group "${clean(c.rule.group, 80)}")` : ""}${c.processInbox ? "" : " (new mail only)"}`;
+  };
+  const text = [
+    why,
+    "",
+    "Which rule do you want?",
+    "",
+    ...changes.map(line),
+    "",
+    `Reply with its number only, such as "${changes.length}". Any other rule here stays waiting: to apply it too, reply "yes" to its preview afterwards. To apply none, don't reply. To change a rule, reply to its preview.`,
+  ].join("\n");
+  return reply(deps, command, "asked", text, undefined, undefined, { choices: changes.map(({ id, version }) => ({ id, version })) });
+}
+
+const CHOICE_FILLER = new Set(["yes", "ok", "okay", "apply", "rule", "number", "option", "the", "please"]);
+const CHOICE_WORDS = new Map<string, number | "last">([
+  ...["first", "older", "oldest", "one", "1st"].map((w) => [w, 1] as const),
+  ...["second", "two", "2nd"].map((w) => [w, 2] as const),
+  ...["third", "three", "3rd"].map((w) => [w, 3] as const),
+  ...["fourth", "four", "4th"].map((w) => [w, 4] as const),
+  ...["fifth", "five", "5th"].map((w) => [w, 5] as const),
+  ...["newest", "latest", "last"].map((w) => [w, "last"] as const),
+]);
+
+/** The one rule an answer names, from 0; undefined when it says anything else, so nothing is applied on a guess. */
+function readChoice(text: string, count: number): number | undefined {
+  const words = withoutSignOff(text).toLowerCase().split(/[\s.!,#()"]+/).filter((w) => w && !CHOICE_FILLER.has(w));
+  // "The second one": there, "one" isn't a number.
+  if (words.length === 2 && words[1] === "one") words.pop();
+  if (words.length !== 1) return undefined;
+  const named = CHOICE_WORDS.get(words[0]!) ?? (/^\d$/.test(words[0]!) ? Number(words[0]) : undefined);
+  const number = named === "last" ? count : named;
+  return number !== undefined && number >= 1 && number <= count ? number - 1 : undefined;
+}
+
+/** Answers the reply to "Which rule do you want?" (#216), without the AI: it applies the rule named, at the version the question showed, or asks again. */
+async function answerChoice(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, choices: readonly ChangeVersion[]): Promise<CommandOutcome> {
+  const picked = readChoice(command.text, choices.length);
+  if (picked !== undefined) {
+    const { id, version } = choices[picked]!;
+    const change = await deps.app.getChange(ctx, id);
+    if (!change || change.status === "undoing" || change.status === "undone") return reply(deps, command, "not-pending", NO_LONGER_PENDING);
+    if (change.rule.actions.forwardTo && awaitsYes(change)) {
+      // Forwarding starts only on a "yes" to the rule's own preview, which says what it means (decisions 81 and 82).
+      return preview(deps, command, change, 'A rule that forwards mail needs a "yes" to its own preview, so nothing was applied yet. Here it is.');
+    }
+    return applyShown(deps, ctx, command, change, version);
+  }
+  const waiting = (await Promise.all(choices.map((c) => deps.app.getChange(ctx, c.id)))).filter(awaitsYes);
+  if (!waiting.length) return reply(deps, command, "not-pending", NO_LONGER_PENDING);
+  if (waiting.length === 1) return preview(deps, command, waiting[0]!, "Only this rule is still waiting, and nothing was applied yet.");
+  return askWhich(deps, command, waiting, "Your answer didn't name one of the rules by its number alone, so nothing was applied yet.");
 }
 
 function preview(deps: EmailAdapterDeps, command: Command, change: Change, note?: string): Promise<CommandOutcome> {
@@ -485,10 +603,11 @@ async function reply(
   text: string,
   changeId?: string,
   previewVersion?: number,
-  options: { silent?: boolean; importId?: string; html?: string } = {},
+  options: { silent?: boolean; importId?: string; html?: string; choices?: readonly ChangeVersion[] } = {},
 ): Promise<CommandOutcome> {
   const headers: Record<string, string> = { [SIFTER_COMMAND_HEADER]: command.messageId };
   if (options.importId) headers[SIFTER_IMPORT_HEADER] = options.importId;
+  if (options.choices) headers[SIFTER_CHOICES_HEADER] = options.choices.map((c) => `${c.id}:${c.version}`).join(" ");
   // A question, a request to rephrase or a refusal: answering it walks back to this command (and, about a pending change, revises it).
   if (kind === "asked" || kind === "rephrase" || kind === "refused") headers[SIFTER_ASKED_HEADER] = command.messageId;
   if (changeId) headers[SIFTER_CHANGE_HEADER] = changeId;
@@ -523,26 +642,32 @@ function shown(earlier: ReadonlyArray<{ command: Command; question?: string }>):
 
 /**
  * For an answer to Sifter's question: the commands before it, oldest
- * first, each with the question Sifter asked about it. Each is read again
- * as a command (so it is still the owner's, sent from this mailbox) and
- * must be in the same thread; the walk stops at one that isn't, or that
- * is gone. With none, the answer stands alone.
+ * first, each with the question Sifter asked about it. With `corrections`,
+ * also the commands that a reply to your own command corrects, and the
+ * command behind a preview one of them answered (neither has a question).
+ * Each is read again as a command (so it is still the owner's, sent from
+ * this mailbox) and must be in the same thread; the walk stops at one that
+ * isn't, or that is gone. With none, the command stands alone. `cut` says
+ * that the walk reached its limit with another command still before it.
  */
-async function earlierCommands(deps: EmailAdapterDeps, command: Command): Promise<Array<{ command: Command; question?: string }>> {
+async function earlierCommands(deps: EmailAdapterDeps, command: Command, options: { corrections?: boolean } = {}): Promise<{ earlier: Array<{ command: Command; question?: string }>; cut: boolean }> {
   const chain: Array<{ command: Command; question?: string }> = [];
   const seen = new Set([command.messageId]);
   let current = command;
-  while (chain.length < MAX_ANSWER_WALK) {
-    const asked = current.repliedTo?.isSifterReply ? current.repliedTo : undefined;
-    if (!asked?.sifterAskedId || seen.has(asked.sifterAskedId)) break;
-    seen.add(asked.sifterAskedId);
-    const read = await readCommand(deps.mail, deps.owner, asked.sifterAskedId);
+  for (;;) {
+    const to = current.repliedTo;
+    const askedId = to?.isSifterReply ? to.sifterAskedId : undefined;
+    const previousId = askedId ?? (options.corrections && to ? (to.isSifterReply ? to.sifterChangeId && to.sifterCommandId : to.messageId) : undefined);
+    if (!to || !previousId || seen.has(previousId)) break;
+    seen.add(previousId);
+    const read = await readCommand(deps.mail, deps.owner, previousId);
     if (read.kind !== "command" || read.command.threadId !== command.threadId) break;
-    const question = await questionText(deps.mail, asked.messageId);
+    if (chain.length === MAX_ANSWER_WALK) return { earlier: chain, cut: true };
+    const question = askedId ? await questionText(deps.mail, to.messageId) : undefined;
     chain.unshift({ command: read.command, ...(question ? { question } : {}) });
     current = read.command;
   }
-  return chain;
+  return { earlier: chain, cut: false };
 }
 
 /** The text of Sifter's question (its whole body is the question); gone means none. */
@@ -595,6 +720,20 @@ async function forwardingWords(mail: MailProvider, actions: Actions, commands: r
 
 /** Room for a refusal that names a forwarding address (at most 254 characters) and still says what to do. */
 const REFUSAL_CHARS = 600;
+
+const ORIGINAL_MISSING =
+  "You replied to your own earlier command, and Sifter can't find the email that command was about, so it can't tell which email you mean. Nothing was changed. Reply to the original email instead, or send a new email that names the sender.";
+
+const OWN_MESSAGE = "You replied to a message from your own address, so Sifter can't tell which email you mean. Reply to the original email instead. If you do mean your own mail, say what else the rule should look for, such as words in the subject. Nothing was changed.";
+
+/** Why a rule can't be planned. In a reply to the owner's own message, the own-address refusal says what went wrong there instead (#216). */
+function refusal(error: PlanError, ctx: CallerContext, command: Command): string {
+  if (error instanceof OwnAddressError && command.repliedTo && !command.repliedTo.isSifterReply) {
+    const { appearsFromOwner, address, listId } = identifySender(headersFromList(command.repliedTo.headers), { addresses: ctx.ownerAddresses });
+    if (appearsFromOwner && !address && !listId) return OWN_MESSAGE;
+  }
+  return clean(error.message, REFUSAL_CHARS);
+}
 
 const REPHRASE = "Sorry, I couldn't turn that into a rule. Could you rephrase it? For example: \"Label these Receipts and skip the inbox.\"";
 
@@ -955,7 +1094,7 @@ async function planAndAnswer(deps: EmailAdapterDeps, ctx: CallerContext, command
   try {
     change = await plan();
   } catch (error) {
-    if (error instanceof PlanError) return reply(deps, command, "refused", clean(error.message, REFUSAL_CHARS));
+    if (error instanceof PlanError) return reply(deps, command, "refused", refusal(error, ctx, command));
     return failedToPlan(deps, command, error);
   }
   return confirmOrPreview(deps, ctx, command.options.applyWithoutPreview, command, change);

@@ -9,7 +9,7 @@ import {
   type SenderIdentity,
   signatureCovers,
 } from "@sifter/core";
-import { PlanError, RuleInput, type CallerContext } from "./types.js";
+import { OwnAddressError, PlanError, RuleInput, type CallerContext } from "./types.js";
 
 /** Headers that name a sender; matching one of them is matching a sender, not content. */
 const SENDER_HEADERS = new Set([
@@ -200,9 +200,7 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
   const ownAddress = !narrowedBySender && from.some((f) => isAddress(f) && owners.has(canonicalAddress(f)));
   const ownDomain = !narrowedBySender && from.some((f) => !isAddress(f) && ownerDomains.has(f.replace(/^@/, "").toLowerCase()));
   if ((ownAddress || ownDomain) && !narrowedByContent) {
-    throw new PlanError(
-      "A rule can't match on your own address alone, since that would catch your own mail. Add the newsletter's name or list ID.",
-    );
+    throw new OwnAddressError();
   }
 
   for (const domain of from.filter((f) => !isAddress(f)).map((f) => f.replace(/^@/, "").toLowerCase())) {

@@ -146,6 +146,14 @@ export class PlanError extends Error {
   }
 }
 
+/** The rule would match on the owner's own address alone, which would catch their own mail. */
+export class OwnAddressError extends PlanError {
+  constructor() {
+    super("A rule can't match on your own address alone, since that would catch your own mail. Add the newsletter's name or list ID.");
+    this.name = "OwnAddressError";
+  }
+}
+
 /** The owner's yes was taken, but the forwarding address still has to confirm; the change stays pending and waits (decision 82). */
 export class ForwardingWaitError extends Error {
   constructor(

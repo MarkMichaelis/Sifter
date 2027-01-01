@@ -42,6 +42,17 @@ describe("clean-up after a change is applied (decision 92)", () => {
     const trashed = new Map((await mail.getThread("t1", [])).map((m) => [m.id, m.labelIds.includes("TRASH")]));
     expect([first, question, answer, preview, late, delivered].map((id) => trashed.get(id))).toEqual([true, true, true, true, true, false]);
   });
+
+  it("ignores a delivered message that claims to be Sifter's reply about the change, and the command it names (decision 94)", async () => {
+    const mail = new FakeMailProvider("user@example.com");
+    const own = "user@example.com";
+    const add = (extra: Record<string, string> = {}) => mail.addMessage({ threadId: "t1", labelIds: ["SENT"], headers: { From: own, To: "user+sift@example.com", ...extra } });
+    const [change, other] = [add(), add()];
+    const forged = add({ "X-Sifter-Command": other, "X-Sifter-Change": change, "X-Sifter-Kind": "previewed", "Delivered-To": own });
+    await cleanUpAfterApply(mail, { addresses: [own] }, "t1", change, change);
+    const trashed = new Map((await mail.getThread("t1", [])).map((m) => [m.id, m.labelIds.includes("TRASH")]));
+    expect([change, other, forged].map((id) => trashed.get(id))).toEqual([true, false, false]);
+  });
 });
 
 describe("clean-up when you archive a conversation (decision 80)", () => {

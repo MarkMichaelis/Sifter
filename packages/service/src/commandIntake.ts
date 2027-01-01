@@ -36,7 +36,11 @@ export const SIFTER_KIND_HEADER = "X-Sifter-Kind";
 export const SIFTER_IMPORT_HEADER = "X-Sifter-Import";
 /** On Sifter's question, refusal or request to rephrase (about a pending change too): the command it answered, so an answer is read with it (spec step 4). */
 export const SIFTER_ASKED_HEADER = "X-Sifter-Asked";
-/** How far back an answer to Sifter's question is followed, both when it is read and when the exchange is cleaned up. */
+/** On Sifter's question which of several waiting rules to apply: each change as ID:version, in the order numbered (#216). */
+export const SIFTER_CHOICES_HEADER = "X-Sifter-Choices";
+/** How many rules that question offers at most. */
+export const MAX_CHOICES = 5;
+/** How far back an answer to Sifter's question, or a correction of a command, is followed when it is read; and how far a question's exchange is cleaned up. */
 export const MAX_ANSWER_WALK = 20;
 
 /**
@@ -88,6 +92,12 @@ export interface OwnerConfig {
   addresses: readonly string[];
 }
 
+/** A pending change, at the version an email of Sifter's showed. */
+export interface ChangeVersion {
+  id: string;
+  version: number;
+}
+
 export interface Command {
   /** The command's provider message ID: the key for claims, replies and pending changes. */
   messageId: string;
@@ -126,6 +136,8 @@ export interface Command {
     sifterAskedId?: string;
     /** The X-Sifter-Import value (the import plan a plan email or its answer is about), only when isSifterReply. */
     sifterImportId?: string;
+    /** The X-Sifter-Choices value (the waiting changes a question offers, in order), only when isSifterReply. */
+    sifterChoices?: ChangeVersion[];
   };
 }
 
@@ -197,10 +209,9 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
   if (firstHeader(headers, SIFTER_COMMAND_HEADER) !== undefined) return { kind: "ignored", reason: "sifter-reply" };
 
   const from = parseAddress(firstHeader(headers, "From"))?.address;
-  if (!from || !meta.labelIds.includes("SENT")) return { kind: "ignored", reason: "not-sent-by-owner" };
   // The SENT label proves nothing by itself: Gmail also puts it on delivered mail whose From is the mailbox's own
   // address or one it can send as, whoever wrote it (decisions 92 and 94).
-  if (!composedHere(meta)) return { kind: "ignored", reason: "not-sent-by-owner" };
+  if (!from || !composedHere(meta)) return { kind: "ignored", reason: "not-sent-by-owner" };
   // A read receipt (a disposition notification) answering one of Sifter's replies is never a command.
   const contentType = firstHeader(headers, "Content-Type") ?? "";
   if (/^\s*multipart\/report\s*;/i.test(contentType) && /;\s*report-type\s*=\s*"?disposition-notification"?\s*(;|$)/i.test(contentType)) {
@@ -235,7 +246,7 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
   const wanted = [...inReplyTo, ...references.slice(-1)];
   let original: MailMessage | undefined;
   if (wanted.length) {
-    const thread = await mail.getThread(meta.threadId, [...new Set([...REPLIED_TO_HEADERS, ...DELIVERY_HEADERS]), SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_PREVIEW_HEADER, SIFTER_ASKED_HEADER, SIFTER_IMPORT_HEADER]);
+    const thread = await mail.getThread(meta.threadId, [...new Set([...REPLIED_TO_HEADERS, ...DELIVERY_HEADERS]), SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_PREVIEW_HEADER, SIFTER_ASKED_HEADER, SIFTER_IMPORT_HEADER, SIFTER_CHOICES_HEADER]);
     original = findRepliedTo({ id: messageId, headers: meta.headers }, thread);
     if (original) {
       const sifterCommandId = firstHeader(headersFromList(original.headers), SIFTER_COMMAND_HEADER)?.trim();
@@ -247,6 +258,7 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
       const importHeader = firstHeader(headersFromList(original.headers), SIFTER_IMPORT_HEADER)?.trim();
       // Sifter's plan IDs are Gmail message IDs or "first-run"; anything else can't name a plan, so it isn't looked up.
       const sifterImportId = importHeader && /^[\w-]{1,100}$/.test(importHeader) ? importHeader : undefined;
+      const sifterChoices = readChoices(firstHeader(headersFromList(original.headers), SIFTER_CHOICES_HEADER));
       command.repliedTo = {
         messageId: original.id,
         headers: original.headers.filter((h) => REPLIED_TO_HEADERS.some((n) => n.toLowerCase() === h.name.toLowerCase())),
@@ -256,6 +268,7 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
         ...(isSifterReply && sifterPreviewVersion ? { sifterPreviewVersion } : {}),
         ...(isSifterReply && sifterAskedId ? { sifterAskedId } : {}),
         ...(isSifterReply && sifterImportId ? { sifterImportId } : {}),
+        ...(isSifterReply && sifterChoices ? { sifterChoices } : {}),
       };
     }
   }
@@ -266,6 +279,13 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
     quoteRemoved: await ownWordsOnly(mail, owner, headers, subject, full.text ?? "", extracted.text, extracted.quoteFound, original),
   });
   return { kind: "command", command };
+}
+
+/** Reads X-Sifter-Choices; undefined when there is none or it isn't one Sifter writes. */
+export function readChoices(value: string | undefined): ChangeVersion[] | undefined {
+  const entries = value?.trim().split(/\s+/) ?? [];
+  if (!entries.length || entries.length > MAX_CHOICES || !entries.every((e) => /^[\w-]{1,100}:[1-9]\d{0,8}$/.test(e))) return undefined;
+  return entries.map((e) => ({ id: e.slice(0, e.indexOf(":")), version: Number(e.slice(e.indexOf(":") + 1)) }));
 }
 
 /** The addresses Gmail lets the mailbox send as; undefined when Gmail refuses to list them for good. */

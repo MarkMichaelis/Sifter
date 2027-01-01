@@ -96,7 +96,7 @@ function setup(answers: Array<Interpretation | Error>) {
     const m = await mail.getMessage(id, { headers: ["Message-ID"] });
     return m.headers.find((h) => h.name === "Message-ID")!.value;
   }
-  return { mail, newsletter, requests, applied, store, rules, app, command, run, messageIdOf, notes, clock, finish: () => finishWaiting(deps, ctx) };
+  return { deps, mail, newsletter, requests, applied, store, rules, app, command, run, messageIdOf, notes, clock, finish: () => finishWaiting(deps, ctx) };
 }
 
 /** A command in a new email, not a reply, so the rule needn't match the newsletter (#204). */
@@ -446,18 +446,19 @@ describe("respondToCommand", () => {
   it("after a yes, leaves another pending preview in the thread and other people's messages alone", async () => {
     const t = setup([createRule, createRule]);
     const first = t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");
-    const preview = sentIdOf(await t.run(first));
+    const otherPreview = sentIdOf(await t.run(first));
     const second = t.command("Label these Receipts too.\n\nOn Mon, Acme wrote:\n> x\n");
-    const otherPreview = sentIdOf(await t.run(second));
+    const preview = sentIdOf(await t.run(second));
     const forged = t.mail.addMessage({
       threadId: "t1",
-      headers: { From: "someone@elsewhere.example", To: "user@example.com", "X-Sifter-Command": first, "X-Sifter-Change": first },
+      headers: { From: "someone@elsewhere.example", To: "user@example.com", "X-Sifter-Command": second, "X-Sifter-Change": second },
       text: "x",
     });
+    // To the newer preview: a yes to the older one asks first (#216).
     await t.run(t.command("yes", { inReplyTo: await t.messageIdOf(preview) }));
     const trashed = async (id: string) => (await t.mail.getMessage(id)).labelIds.includes("TRASH");
     expect(await trashed(preview)).toBe(true);
-    expect(await trashed(second)).toBe(false);
+    expect(await trashed(first)).toBe(false);
     expect(await trashed(otherPreview)).toBe(false);
     expect(await trashed(forged)).toBe(false);
   });
@@ -1166,8 +1167,8 @@ describe("respondToCommand", () => {
     const t = setup([inGroup({ skipInbox: true }), inGroup({ skipInbox: true, markRead: true })]);
     const p1 = await t.messageIdOf(sentIdOf(await t.run(t.command("Archive these.\n\nOn Mon, Acme wrote:\n> x\n"))));
     const p2 = await t.messageIdOf(sentIdOf(await t.run(t.command("Archive and read these.\n\nOn Mon, Acme wrote:\n> x\n"))));
-    expect((await t.run(t.command("yes", { inReplyTo: p1 }))).kind).toBe("applied");
-    expect((await t.run(t.command("yes", { inReplyTo: p2 }))).kind).toBe("refused");
+    expect((await t.run(t.command("yes", { inReplyTo: p2 }))).kind).toBe("applied");
+    expect((await t.run(t.command("yes", { inReplyTo: p1 }))).kind).toBe("refused");
     expect(t.mail.sent.at(-1)?.text).toMatch(/group Auto-archive has changed/);
   });
 
@@ -1991,5 +1992,268 @@ describe('a command about "this sender" (#208)', () => {
     const leaveId = leave.ask("Take this sender out of Later");
     expect((await leave.run(leaveId)).kind).toBe("previewed");
     expect((await leave.app.getChange(ctx, leaveId))?.member).toEqual(domain);
+  });
+});
+
+describe("a correction: a reply to your own earlier command (#216)", () => {
+  const ownRule: Interpretation = { intent: "create", rule: { name: "Mine", criteria: { from: ["user@example.com"] }, actions: { skipInbox: true } } };
+  const acmeRule: Interpretation = { intent: "create", rule: { name: "Acme", criteria: { from: ["billing@acme.example"] }, actions: { skipInbox: true } } };
+
+  it("is planned against the email the first command was about, read with that command, and previewed even when it says confirm", async () => {
+    const t = setup([createRule, createRule]);
+    const first = t.command("Label these Receipts.");
+    await t.run(first);
+    const correction = t.command("I meant: archive them too. Confirm.\n\nOn Mon, User <user@example.com> wrote:\n> Label these Receipts.\n", { inReplyTo: await t.messageIdOf(first) });
+    const outcome = await t.run(correction);
+    expect(outcome.kind).toBe("previewed");
+    expect(t.applied).toEqual([]);
+    expect(t.requests[1]?.repliedTo).toMatchObject({ subject: "Your March invoice", suggestedMatch: "list:billing.acme.example" });
+    expect(t.requests[1]?.earlier).toEqual([{ command: "Label these Receipts." }]);
+    expect((await t.app.getChange(ctx, correction))?.evidenceMessageId).toBe(t.newsletter);
+  });
+
+  it("is previewed even if intake let its confirm through", async () => {
+    const t = setup([createRule]);
+    const first = t.command("Label these Receipts.");
+    const read = await readCommand(t.mail, OWNER, t.command("Archive them too. Confirm.", { inReplyTo: await t.messageIdOf(first) }));
+    if (read.kind !== "command") throw new Error("not a command");
+    const command = { ...read.command, options: { ...read.command.options, applyWithoutPreview: true } };
+    expect((await respondToCommand(t.deps, ctx, command)).kind).toBe("previewed");
+    expect(t.applied).toEqual([]);
+  });
+
+  it.each([
+    ["a preview", { "X-Sifter-Change": "gone" }],
+    ["a question", { "X-Sifter-Asked": "gone" }],
+  ])("says what to do when the first command answered %s about a command that is gone", async (_what, headers) => {
+    const t = setup([]);
+    t.mail.addMessage({ threadId: "t1", labelIds: ["SENT"], headers: { From: "user@example.com", "Message-ID": "<sifter-1@mail.example.com>", "X-Sifter-Command": "gone", ...headers } });
+    const first = t.command("Archive them", { inReplyTo: "<sifter-1@mail.example.com>" });
+    expect((await t.run(t.command("And star them", { inReplyTo: await t.messageIdOf(first) }))).kind).toBe("refused");
+    expect(t.mail.sent.at(-1)?.text).toContain("can't find the email");
+  });
+
+  it("never takes one of your own commands for the email when the chain is longer than Sifter walks back", async () => {
+    const t = setup([]);
+    let last = t.command("Archive this sender");
+    for (let i = 0; i < 21; i++) last = t.command(`Correction ${i}`, { inReplyTo: await t.messageIdOf(last) });
+    expect((await t.run(last)).kind).toBe("refused");
+    expect(t.mail.sent.at(-1)?.text).toContain("Reply to the original email instead");
+  });
+
+  it("is followed back through corrections, questions and previews to the first command", async () => {
+    const ask: Interpretation = { intent: "unclear", question: "Which label?" };
+    const t = setup([ask, createRule, { ...createRule, intent: "revise" }, createRule, createRule]);
+    const first = t.command("Label these, new mail only.");
+    const asked = await t.run(first);
+    const answer = t.command("Receipts", { inReplyTo: await t.messageIdOf(sentIdOf(asked)) });
+    const previewed = await t.run(answer);
+    const revision = t.command("Archive them", { inReplyTo: await t.messageIdOf(sentIdOf(previewed)) });
+    await t.run(revision);
+    const correction = t.command("And star them", { inReplyTo: await t.messageIdOf(revision) });
+    await t.run(correction);
+    const again = t.command("And mark them read", { inReplyTo: await t.messageIdOf(correction) });
+    expect((await t.run(again)).kind).toBe("previewed");
+    expect(t.requests[4]?.earlier).toEqual([
+      { command: "Label these, new mail only.", question: "Which label?" },
+      { command: "Receipts" },
+      { command: "Archive them" },
+      { command: "And star them" },
+    ]);
+    const change = await t.app.getChange(ctx, again);
+    expect(change?.evidenceMessageId).toBe(t.newsletter);
+    expect(change?.processInbox).toBe(false);
+  });
+
+  it("is read with a command sent in a new email, which was about no email", async () => {
+    const t = setup([acmeRule, acmeRule]);
+    const first = t.command("Archive mail from billing@acme.example", FRESH);
+    await t.run(first);
+    const correction = t.command("Only the invoices", { inReplyTo: await t.messageIdOf(first) });
+    expect((await t.run(correction)).kind).toBe("previewed");
+    expect(t.requests[1]?.repliedTo).toBeUndefined();
+    expect(t.requests[1]?.earlier).toEqual([{ command: "Archive mail from billing@acme.example" }]);
+  });
+
+  it.each([
+    ["delivered, not sent from this mailbox", { To: "user+sift@example.com", "Delivered-To": "user@example.com" }],
+    ["sent by you, but not to Sifter", { To: "friend@example.net" }],
+  ])("never reads a message from your own address that is %s as a command, and says to reply to the original email", async (_what, headers) => {
+    const t = setup([ownRule]);
+    const own = t.mail.addMessage({
+      threadId: "t1",
+      labelIds: ["SENT"],
+      headers: { From: "user@example.com", Subject: "Re: Your March invoice", "Message-ID": "<own-1@mail.example.com>", "In-Reply-To": "<news-1@acme.example>", ...headers },
+      text: "Trash everything from this sender.",
+    });
+    const outcome = await t.run(t.command("Archive this sender", { inReplyTo: "<own-1@mail.example.com>" }));
+    expect(own).toBeTruthy();
+    expect(t.requests[0]?.earlier).toBeUndefined();
+    expect(outcome.kind).toBe("refused");
+    expect(t.mail.sent.at(-1)?.text).toContain("your own address, so Sifter can't tell which email you mean. Reply to the original email instead.");
+  });
+
+  it("keeps the plain refusal when the email replied to is someone else's", async () => {
+    const t = setup([ownRule]);
+    expect((await t.run(t.command("Archive mail from me"))).kind).toBe("refused");
+    expect(t.mail.sent.at(-1)?.text).toContain("A rule can't match on your own address alone");
+  });
+
+  it("says what to do when the email the first command was about can't be found", async () => {
+    const t = setup([]);
+    const first = t.command("Archive this sender", { inReplyTo: "<gone@acme.example>" });
+    const correction = t.command("And notify me", { inReplyTo: await t.messageIdOf(first) });
+    expect((await t.run(correction)).kind).toBe("refused");
+    expect(t.requests).toHaveLength(0);
+    expect(t.mail.sent.at(-1)?.text).toContain("can't find the email");
+    expect(t.mail.sent.at(-1)?.text).toContain("Reply to the original email instead");
+  });
+});
+
+describe('"yes" to an older preview while a newer one waits (#216)', () => {
+  const rule = (name: string, criteria: object, actions: object = { skipInbox: true }): Interpretation => ({ intent: "create", rule: { name, criteria, actions } }) as Interpretation;
+  const broad = rule("Broad", { from: ["billing@acme.example"] });
+  const exact = rule("Exact", { from: ["billing@acme.example"], subjectWords: "invoice" }, { star: true });
+
+  /** Two commands about the newsletter, each with its preview, and the answers to them. */
+  async function two(...rules: Interpretation[]) {
+    const t = setup([...rules]);
+    const ids: string[] = [];
+    const previews: string[] = [];
+    for (let i = 0; i < rules.length; i++) {
+      ids.push(t.command(`Command ${i + 1}`));
+      previews.push(await t.messageIdOf(sentIdOf(await t.run(ids[i]!))));
+    }
+    const answer = async (text: string, inReplyTo: string) => {
+      const id = t.command(text, { inReplyTo });
+      const outcome = await t.run(id);
+      return { id, kind: outcome.kind, sentId: sentIdOf(outcome), messageId: await t.messageIdOf(sentIdOf(outcome)), text: t.mail.sent.at(-1)!.text };
+    };
+    return { ...t, ids, previews, answer };
+  }
+
+  it("applies nothing, shows both rules and asks; the number then applies that rule only", async () => {
+    const t = await two(broad, exact);
+    const asked = await t.answer("yes", t.previews[0]!);
+    expect(asked.kind).toBe("asked");
+    expect(t.applied).toEqual([]);
+    expect(asked.text).toMatch(/1\. .*"Broad".*skip inbox/);
+    expect(asked.text).toMatch(/2\. .*"Exact".*star/);
+    const chosen = await t.answer("2", asked.messageId);
+    expect(chosen.kind).toBe("applied");
+    expect(t.applied).toEqual([{ id: t.ids[1], version: 1 }]);
+    expect(t.requests).toHaveLength(2);
+    // The question and its answers belong to the exchange that applied the rule; the other command and its preview stay.
+    const trashed = async (id: string) => (await t.mail.getMessage(id)).labelIds.includes("TRASH");
+    expect(await Promise.all([asked.id, asked.sentId, chosen.id, t.ids[1]!, t.ids[0]!].map(trashed))).toEqual([true, true, true, true, false]);
+    // The older one can still be applied by its own yes, now that nothing newer waits.
+    expect((await t.answer("yes", t.previews[0]!)).kind).toBe("applied");
+    expect(t.applied).toHaveLength(2);
+  });
+
+  it.each(["1", "1.", "yes 1", "Rule 1 please", "one", "the first one", "the older one", "1st"])("reads %j as the older rule", async (text) => {
+    const t = await two(broad, exact);
+    const asked = await t.answer("yes", t.previews[0]!);
+    expect((await t.answer(text, asked.messageId)).kind).toBe("applied");
+    expect(t.applied).toEqual([{ id: t.ids[0], version: 1 }]);
+  });
+
+  it.each(["yes", "3", "0", "1 and 2", "one two", "not 1", "2 but star it", "undo", "constructor"])("asks again rather than guess at %j", async (text) => {
+    const t = await two(broad, exact);
+    const asked = await t.answer("yes", t.previews[0]!);
+    const again = await t.answer(text, asked.messageId);
+    expect(again.kind).toBe("asked");
+    expect(t.applied).toEqual([]);
+    expect((await t.answer("2", again.messageId)).kind).toBe("applied");
+  });
+
+  it("shows a forwarding rule's own preview again, since only a yes to that starts forwarding (decision 82)", async () => {
+    const t = await two(broad, rule("Forward", { from: ["billing@acme.example"] }, { star: true }));
+    t.mail.mayAddForwarding = true;
+    // The newer rule forwards: revised to, so its latest preview is newer still.
+    await t.app.revise(ctx, t.ids[1]!, { name: "Forward", criteria: { from: ["billing@acme.example"] }, actions: { forwardTo: "books@example.net" } }, { ownWords: ["Forward these to books@example.net"] });
+    const asked = await t.answer("yes", t.previews[0]!);
+    expect(asked.text).toContain("forward to books@example.net");
+    const chosen = await t.answer("2", asked.messageId);
+    expect(chosen.kind).toBe("previewed");
+    expect(chosen.text).toContain('needs a "yes" to its own preview');
+    expect(t.applied).toEqual([]);
+    expect(t.mail.confirmationsSent).toEqual([]);
+    // That yes starts the wait for the address; the rule then no longer waits for an answer, so the older one applies.
+    expect((await t.answer("yes", chosen.messageId)).kind).toBe("waiting");
+    expect((await t.answer("yes", t.previews[0]!)).kind).toBe("applied");
+  });
+
+  it("offers the latest four newer rules at most", async () => {
+    const t = await two(...["A", "B", "C", "D", "E", "F"].map((name) => rule(name, { from: ["billing@acme.example"] })));
+    const asked = await t.answer("yes", t.previews[0]!);
+    expect([...asked.text.matchAll(/^\d\. \(\w+\) "(\w)"/gm)].map((m) => m[1])).toEqual(["A", "C", "D", "E", "F"]);
+    expect((await t.answer("the newest one", asked.messageId)).kind).toBe("applied");
+    expect(t.applied).toEqual([{ id: t.ids[5], version: 1 }]);
+  });
+
+  it("re-sends the current preview, rather than ask, on yes to a version since revised", async () => {
+    const t = await two(broad, exact);
+    await t.app.revise(ctx, t.ids[0]!, { name: "Broad", criteria: { from: ["billing@acme.example"] }, actions: { markRead: true } });
+    const outcome = await t.answer("yes", t.previews[0]!);
+    expect(outcome.kind).toBe("previewed");
+    expect(outcome.text).toContain("changed since");
+  });
+
+  it("applies at once on yes to the newest preview", async () => {
+    const t = await two(broad, exact);
+    expect((await t.answer("yes", t.previews[1]!)).kind).toBe("applied");
+    expect(t.applied).toEqual([{ id: t.ids[1], version: 1 }]);
+  });
+
+  it("applies at once when the newer preview is for another sender", async () => {
+    const t = await two(broad, rule("Other", { from: ["news@other.example"] }));
+    expect((await t.answer("yes", t.previews[0]!)).kind).toBe("applied");
+  });
+
+  it.each([
+    ["the sender's whole domain", rule("Domain", { from: ["@acme.example"] })],
+    ["the same email's mailing list", createRule],
+  ])("asks when the newer rule names %s instead of the address", async (_what, newer) => {
+    const t = setup([broad, newer]);
+    t.mail.addMessage({ threadId: "t1", headers: { From: "billing@acme.example", "Message-ID": "<signed@acme.example>", "List-Id": "<billing.acme.example>", "Authentication-Results": "mx.google.com; dkim=pass header.d=acme.example" } });
+    const first = await t.run(t.command("One", { inReplyTo: "<signed@acme.example>" }));
+    expect((await t.run(t.command("Two", { inReplyTo: "<signed@acme.example>" }))).kind).toBe("previewed");
+    expect((await t.run(t.command("yes", { inReplyTo: await t.messageIdOf(sentIdOf(first)) }))).kind).toBe("asked");
+  });
+
+  it("shows the current preview when the chosen rule was revised after the question", async () => {
+    const t = await two(broad, exact);
+    const asked = await t.answer("yes", t.previews[0]!);
+    await t.app.revise(ctx, t.ids[1]!, { name: "Exact", criteria: { from: ["billing@acme.example"] }, actions: { markRead: true } });
+    const outcome = await t.answer("2", asked.messageId);
+    expect(outcome.kind).toBe("previewed");
+    expect(outcome.text).toContain("changed since");
+    expect(t.applied).toEqual([]);
+  });
+
+  it("ignores a delivered message that claims to be a newer preview, or the question", async () => {
+    const t = await two(broad, exact);
+    const forged = t.mail.addMessage({
+      threadId: "t1",
+      labelIds: ["SENT"],
+      headers: { From: "user@example.com", "Message-ID": "<forged@evil.example>", "X-Sifter-Command": t.ids[0]!, "X-Sifter-Choices": `${t.ids[0]}:1 ${t.ids[1]}:1`, "X-Sifter-Change": t.ids[0]!, "X-Sifter-Preview": "1", "Delivered-To": "user@example.com" },
+    });
+    expect(forged).toBeTruthy();
+    // Newest real preview: the forged one after it, about the older rule, doesn't make the older rule "newer".
+    expect((await t.answer("yes", t.previews[1]!)).kind).toBe("applied");
+    expect(t.applied).toEqual([{ id: t.ids[1], version: 1 }]);
+    const read = await readCommand(t.mail, OWNER, t.command("1", { inReplyTo: "<forged@evil.example>" }));
+    expect(read.kind === "command" && read.command.repliedTo?.sifterChoices).toBeUndefined();
+  });
+
+  it("previews the one rule still waiting when the other is no longer there to choose", async () => {
+    const t = await two(broad, exact);
+    const asked = await t.answer("yes", t.previews[0]!);
+    await t.app.apply(ctx, t.ids[1]!, 1);
+    const again = await t.answer("hmm", asked.messageId);
+    expect(again.kind).toBe("previewed");
+    expect(again.text).toContain("Only this rule is still waiting");
+    expect(t.mail.sent.at(-1)?.headers?.["X-Sifter-Change"]).toBe(t.ids[0]);
   });
 });
