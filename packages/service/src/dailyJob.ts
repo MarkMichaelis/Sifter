@@ -1,4 +1,4 @@
-import type { MailProvider } from "@sifter/gmail";
+import { MailboxDisconnectedError, type MailProvider } from "@sifter/gmail";
 import { COMMAND_LABEL, commandFilter, ensureCommandFilter } from "./cleanup.js";
 import type { OwnerConfig } from "./commandIntake.js";
 import type { NotificationProcessor } from "./notifications.js";
@@ -61,6 +61,11 @@ export async function runDailyJob(accounts: readonly DailyJobAccount[], deps: Da
   const failed: string[] = [];
   let retryOnly = true;
   const fail = (account: string, error: unknown) => {
+    if (error instanceof MailboxDisconnectedError) {
+      // Its owner ended Sifter's access: there is nothing left to do for it, so nothing to retry.
+      log("WARNING", "The daily job left out a mailbox that is no longer connected.", { account });
+      return;
+    }
     failed.push(account);
     const later = error instanceof RetryLaterError;
     if (!later) retryOnly = false;

@@ -199,11 +199,14 @@ describe("disconnecting", () => {
     expect((await store.list())[0]?.status).toBe("disconnected");
   });
 
-  it("touches only the mailbox of the person who signed in", async () => {
+  it("touches only the mailbox of the person who signed in, and marks it even if it never signed in", async () => {
     await store.connect(PERSON, "cipher", MAILBOX_SCOPES);
+    // A mailbox reached through delegation has no record until its owner says stop.
     google.email = "eve@other.example";
-    expect((await back(await press("/disconnect"))).html).toContain("wasn't connected");
-    expect((await store.list())[0]?.status).toBe("connected");
+    expect((await back(await press("/disconnect"))).html).toContain("is disconnected");
+    expect(urls().some((u) => u.endsWith("/stop"))).toBe(false);
+    expect((await store.get(PERSON))?.status).toBe("connected");
+    expect((await store.get("eve@other.example"))?.status).toBe("disconnected");
   });
 });
 
