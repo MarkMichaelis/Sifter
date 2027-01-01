@@ -416,6 +416,7 @@ export class FirestoreChangeStore extends FirestoreJsonStore<Change> implements 
  */
 export class FirestoreImportPlanStore extends FirestoreJsonStore<ImportPlan> implements ImportPlanStore {
   protected readonly collection = IMPORT_PLANS_COLLECTION;
+  readonly maxPlanBytes = MAX_NEW_RECORD_BYTES;
 
   override async createIfAbsent(plan: ImportPlan): Promise<ImportPlan> {
     const name = this.recordDoc(plan.account, plan.id);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { toGmailFilterAction, toGmailFilterCriteria, toGmailSearchQuery } from "../src/gmailQuery.js";
+import { filterSearchQuery, toGmailFilterAction, toGmailFilterCriteria, toGmailSearchQuery } from "../src/gmailQuery.js";
 import type { Criteria } from "../src/rules.js";
 
 /** Criteria, the Gmail filter that they become, and the search that previews them. */
@@ -80,4 +80,8 @@ describe("actions become a Gmail filter action", () => {
   ])("%j", (actions, expected) => {
     expect(toGmailFilterAction(actions, id)).toStrictEqual(expected);
   });
+});
+
+it("shows a Gmail filter's size of 0", () => {
+  expect(filterSearchQuery({ from: "a@one.example", size: 0, sizeComparison: "larger" })).toBe("from:(a@one.example) larger:0");
 });

@@ -37,6 +37,8 @@ export interface ConsolidationPlan {
   /** Gmail filters they would have with every approvable item applied. */
   after: number;
   items: ConsolidationItem[];
+  /** Merges found but left out, because the plan would be too large to keep with them; missing when there are none. */
+  mergesLeftOut?: number;
 }
 
 /**
@@ -44,9 +46,10 @@ export interface ConsolidationPlan {
  * consolidating existing filters, step 4). Removals come first, then merges,
  * then conflicts, which are listed for you to settle and never applied by
  * approving the plan. A merge becomes a new group, named for its actions and
- * unique among `groupNames`, or several when one can't hold all the senders; a rule whose senders include a bare word stays
- * out of it, since a group matches a domain as `@domain`, which is narrower,
- * and a merge left with fewer than two rules is dropped.
+ * unique among `groupNames`, or several when one can't hold all the senders; a
+ * rule whose senders include a bare word stays out of it, since a group matches
+ * a domain as `@domain`, which is narrower, and a merge left with fewer than
+ * two rules is dropped.
  */
 export function buildConsolidationPlan(
   rules: readonly PlanRule[],
@@ -57,11 +60,15 @@ export function buildConsolidationPlan(
   options: {
     /** The longest member list (as stored, see groupMembersLength) the rule store can hold for one group. */
     maxGroupMembersLength?: number;
+    /** The most merge items the plan may hold; it counts the rest in `mergesLeftOut`. */
+    maxMerges?: number;
   } = {},
 ): ConsolidationPlan {
   const byId = new Map(rules.map((r) => [r.id, r]));
   const taken = new Set(groupNames.map((n) => n.toLowerCase()));
   const items: Omit<ConsolidationItem, "number">[] = [];
+  const { maxGroupMembersLength, maxMerges = Infinity } = options;
+  let merges = 0;
   const order: Record<AnalysisFinding["kind"], number> = { unused: 0, duplicate: 1, covered: 2, merge: 3, conflict: 4 };
 
   const known = (ids: readonly string[]) => ids.every((id) => byId.has(id));
@@ -88,13 +95,14 @@ export function buildConsolidationPlan(
           return from?.length && from.every((s) => groupSender(s) !== undefined);
         });
         if (merged.length < 2) break;
-        for (const { ruleIds, members } of groupsOf(merged.map((id) => byId.get(id)!), options.maxGroupMembersLength)) {
+        for (const { ruleIds, members } of groupsOf(merged.map((id) => byId.get(id)!), maxGroupMembersLength)) {
           if (ruleIds.length < 2) continue;
           const name = uniqueName(`Imported: ${summarize(finding.actions)}`, taken);
           const group: PlannedGroup = { name, actions: finding.actions, members };
           const count = groupFilterCount(group);
           // A merge must leave fewer filters, and a sender too long for one filter can't go in a group.
           if (count === undefined || count >= new Set(ruleIds.flatMap((id) => byId.get(id)!.filterIds)).size) continue;
+          if (++merges > maxMerges) continue;
           taken.add(name.toLowerCase());
           items.push({ kind: "merge", remove: ruleIds, related: [], approvable: true, group });
         }
@@ -105,13 +113,19 @@ export function buildConsolidationPlan(
 
   const before = new Set(rules.flatMap((r) => r.filterIds)).size + otherFilters;
   const removed = new Set(items.flatMap((i) => i.remove.flatMap((id) => byId.get(id)?.filterIds ?? [])));
-  const added = items.reduce((sum, i) => sum + (i.group ? groupFilterCount(i.group)! : 0), 0);
-  return { before, after: before - removed.size + added, items: items.map((item, i) => ({ number: i + 1, ...item })) };
+  // Groups with many senders in common can need the very same filter, which Gmail keeps once.
+  const added = new Set(items.flatMap((i) => (i.group ? groupFilters(i.group) : [])));
+  return {
+    before,
+    after: before - removed.size + added.size,
+    items: items.map((item, i) => ({ number: i + 1, ...item })),
+    ...(merges > maxMerges ? { mergesLeftOut: merges - maxMerges } : {}),
+  };
 }
 
 /**
  * Rules to merge, shared out over as many groups as the rule store needs:
- * each group takes rules in order until the next one's senders no longer fit.
+ * each rule, in order, joins the first group its senders still fit in.
  * A rule's senders all go in one group, since the group replaces the rule. A
  * rule too big for a group by itself is left out.
  */
@@ -121,23 +135,31 @@ function groupsOf(rules: readonly PlanRule[], maxLength = Infinity): Array<{ rul
   for (const rule of rules) {
     const own = new Set(rule.criteria.from!.map((s) => s.toLowerCase()));
     if (groupMembersLength(members(own)) > maxLength) continue;
-    const last = groups.at(-1);
-    const added = [...own].filter((s) => !last?.senders.has(s));
     // As JSON lists, `[…]` and `[…]` join into one list with a comma for one pair of brackets: one character less.
-    const addedLength = added.length ? groupMembersLength(members(new Set(added))) - 1 : 0;
-    if (last && last.length + addedLength <= maxLength) {
-      last.ruleIds.push(rule.id);
-      for (const s of added) last.senders.add(s);
-      last.length += addedLength;
+    const lengthWith = (group: (typeof groups)[number]) => {
+      const added = [...own].filter((s) => !group.senders.has(s));
+      return group.length + (added.length ? groupMembersLength(members(new Set(added))) - 1 : 0);
+    };
+    const group = groups.find((g) => lengthWith(g) <= maxLength);
+    if (group) {
+      group.length = lengthWith(group);
+      group.ruleIds.push(rule.id);
+      for (const s of own) group.senders.add(s);
     } else groups.push({ ruleIds: [rule.id], senders: own, length: groupMembersLength(members(own)) });
   }
   return groups.map(({ ruleIds, senders }) => ({ ruleIds, members: members(senders) }));
 }
 
-/** Gmail filters a group needs: one per criteria chunk and label, as a filter adds one label; undefined when a sender is too long for any filter. */
+/** The Gmail filters a group needs, each as a key: one per criteria chunk and label, as a filter adds one label. Throws when a sender is too long for any filter. */
+function groupFilters(group: PlannedGroup): string[] {
+  const labels = group.actions.addLabels?.length ? group.actions.addLabels : [undefined];
+  return splitGroup(group).flatMap((criteria) => labels.map((label) => JSON.stringify([criteria, { ...group.actions, addLabels: label }])));
+}
+
+/** How many Gmail filters a group needs; undefined when a sender is too long for any filter. */
 function groupFilterCount(group: PlannedGroup): number | undefined {
   try {
-    return splitGroup(group).length * Math.max(1, group.actions.addLabels?.length ?? 0);
+    return groupFilters(group).length;
   } catch {
     return undefined;
   }

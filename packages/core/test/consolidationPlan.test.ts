@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildConsolidationPlan, groupMembersLength, type PlanRule } from "../src/index.js";
+import { buildConsolidationPlan, groupMembersLength, splitGroup, type PlanRule } from "../src/index.js";
 
 const rule = (id: string, filterIds: string[], criteria: PlanRule["criteria"], actions: PlanRule["actions"]): PlanRule => ({ id, name: `Imported filter: ${id}`, filterIds, criteria, actions });
 
@@ -132,5 +132,32 @@ describe("building a consolidation plan", () => {
     ]);
     for (const item of plan.items) expect(groupMembersLength(item.group!.members)).toBe(max);
     expect(plan).toMatchObject({ before: 9, after: 5 });
+  });
+
+  it("puts a rule in the first group with room, so small rules after big ones still merge", () => {
+    const rules = [["a", 6], ["c", 6], ["b", 1], ["d", 1]].map(([id, n]) => rule(`${id}`, [`f-${id}`], { from: Array.from({ length: Number(n) }, (_, i) => `${id}${i}@x.example`) }, { skipInbox: true }));
+    const member = (r: PlanRule) => r.criteria.from!.map((value) => ({ kind: "address" as const, value }));
+    const max = groupMembersLength([...member(rules[0]!), ...member(rules[2]!)]);
+    const plan = buildConsolidationPlan(rules, [{ kind: "merge", ruleIds: ["a", "c", "b", "d"], actions: { skipInbox: true }, senders: [] }], [], 0, { maxGroupMembersLength: max });
+    expect(plan.items.map((i) => i.remove)).toEqual([["a", "b"], ["c", "d"]]);
+  });
+
+  it("counts once a filter that two groups need", () => {
+    // Enough shared senders to fill a whole filter, which sorts first in both groups.
+    const shared = Array.from({ length: 60 }, (_, i) => `a-shared-sender-${100 + i}@x.example`);
+    const rules = ["p", "q", "r", "s"].map((id) => rule(id, [`f-${id}`, `g-${id}`], { from: [...shared, `z${id}@x.example`] }, { skipInbox: true }));
+    const member = (ids: string[]) => [...shared, ...ids.map((id) => `z${id}@x.example`)].map((value) => ({ kind: "address" as const, value }));
+    const plan = buildConsolidationPlan(rules, [{ kind: "merge", ruleIds: ["p", "q", "r", "s"], actions: { skipInbox: true }, senders: [] }], [], 0, { maxGroupMembersLength: groupMembersLength(member(["p", "q"])) });
+    const filters = plan.items.flatMap((i) => splitGroup(i.group!).map((c) => JSON.stringify(c)));
+    expect(plan.items).toHaveLength(2);
+    expect(new Set(filters).size).toBeLessThan(filters.length);
+    expect(plan.after).toBe(new Set(filters).size);
+  });
+
+  it("holds at most the merges asked for, and says how many it left out", () => {
+    const rules = [{ skipInbox: true }, { star: true }, { markRead: true }].flatMap((actions, n) => [0, 1].map((i) => rule(`r${n}${i}`, [`f${n}${i}`], { from: [`a${n}${i}@x.example`] }, actions)));
+    const findings = [0, 1, 2].map((n) => ({ kind: "merge" as const, ruleIds: [`r${n}0`, `r${n}1`], actions: rules[2 * n]!.actions, senders: [] }));
+    expect(buildConsolidationPlan(rules, findings, [], 0, { maxMerges: 1 })).toMatchObject({ before: 6, after: 5, items: [{ remove: ["r00", "r01"] }], mergesLeftOut: 2 });
+    expect(buildConsolidationPlan(rules, findings, [], 0, { maxMerges: 3 })).not.toHaveProperty("mergesLeftOut");
   });
 });

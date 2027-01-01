@@ -89,4 +89,10 @@ describe("the consolidation plan email", () => {
     expect(empty).toContain("Gmail filters now: 3. Sifter found nothing to consolidate.");
     expect(empty).not.toContain('Reply "yes"');
   });
+
+  it("says how many merges were left out, and how to get them", () => {
+    const text = (mergesLeftOut: number) => renderConsolidationPlan({ ...plan, plan: { ...plan.plan, mergesLeftOut } });
+    expect(text(3)).toContain('\n\n3 more merges would make this plan too large to keep. Once this plan is applied, reply "new plan" to get them.\n');
+    expect(text(1)).toContain('1 more merge would make this plan too large to keep. Once this plan is applied, reply "new plan" to get it.');
+  });
 });

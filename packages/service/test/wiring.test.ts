@@ -6,7 +6,7 @@ import { parseConfig } from "../src/config.js";
 import { COMMAND_LABEL } from "../src/cleanup.js";
 import { SIFTER_IMPORT_HEADER } from "../src/commandIntake.js";
 import { FIRST_IMPORT_ID, InMemoryImportOffers } from "../src/firstRun.js";
-import { InMemoryProcessingStateStore } from "../src/notifications.js";
+import { DEFAULT_HANDLER_TIMEOUT_MS, InMemoryProcessingStateStore } from "../src/notifications.js";
 import type { PushNote } from "../src/pushover.js";
 import { RetryLaterError } from "../src/server.js";
 import { createHandlers, productionDependencies, runningSignal, STATUS_WAIT_MS } from "../src/wiring.js";
@@ -14,13 +14,12 @@ import { createHandlers, productionDependencies, runningSignal, STATUS_WAIT_MS }
 const ACCOUNT = "user@example.com";
 const NOW = Date.UTC(2026, 11, 7);
 
-const config = parseConfig(
-  JSON.stringify({
-    projectId: "my-sifter",
-    ai: { provider: "gemini", model: "gemini-model", location: "us-central1" },
-    accounts: [{ address: "User@Example.com", aliases: ["alias@example.com"] }],
-  }),
-);
+const CONFIG_JSON = JSON.stringify({
+  projectId: "my-sifter",
+  ai: { provider: "gemini", model: "gemini-model", location: "us-central1" },
+  accounts: [{ address: "User@Example.com", aliases: ["alias@example.com"] }],
+});
+const config = parseConfig(CONFIG_JSON);
 
 const createRule: Interpretation = {
   intent: "create",
@@ -273,6 +272,52 @@ describe("the signal of the work in hand", () => {
     expect(seen.length).toBeGreaterThan(inJob);
     for (const signal of seen) expect(signal).toBeInstanceOf(AbortSignal);
     expect(runningSignal()).toBeUndefined();
+  });
+
+  it("ends the waits of Sheets and Drive calls when the message runs out of time", async () => {
+    const limited: string[] = [];
+    const withSheet = parseConfig(JSON.stringify({ ...JSON.parse(CONFIG_JSON), accounts: [{ address: ACCOUNT, spreadsheetId: "RulesSheet0000000000000000" }, { address: "new@example.com" }] }));
+    const production = productionDependencies(withSheet, {
+      fetch: async (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/email")) return new Response("runtime@my-sifter.iam.gserviceaccount.com");
+        if (url.endsWith(":signJwt")) return Response.json({ signedJwt: "jwt" });
+        if (url.includes("token")) return Response.json({ access_token: "token", expires_in: 3600 });
+        if (url.includes("firestore")) return Response.json((JSON.parse(String(init?.body)) as { documents: string[] }).documents.map((missing) => ({ missing })));
+        limited.push(new URL(url).hostname);
+        return Response.json({ error: { message: "slow down" } }, { status: 429, headers: { "retry-after": "60" } });
+      },
+    });
+    const t = setup();
+    let ended: PromiseSettledResult<unknown>[] | undefined;
+    const handlers = createHandlers(config, {
+      mailFor: () => t.mail,
+      ai: { interpret: async () => createRule },
+      changes: t.changes,
+      rules: t.rules,
+      processing: new InMemoryProcessingStateStore(),
+      now: () => NOW,
+      prepareAccount: async () => {
+        // Late enough that the calls' own tries would go on long after the message's time.
+        await new Promise((resolve) => setTimeout(resolve, DEFAULT_HANDLER_TIMEOUT_MS - 10_000));
+        ended = await Promise.allSettled([production.rules.listRules(ACCOUNT), production.backups!.save(ACCOUNT, "a", "text/plain", "b"), production.prepareAccount!("new@example.com")]);
+      },
+    });
+    await handlers.onDailyJob();
+    t.command("Label mail from the Acme billing list Receipts and skip the inbox.");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const handled = handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: t.mail.historyId }).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(DEFAULT_HANDLER_TIMEOUT_MS - 1);
+      expect(limited.sort()).toEqual(["sheets.googleapis.com", "sheets.googleapis.com", "www.googleapis.com"]);
+      expect(ended).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await handled).toBeInstanceOf(Error);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(ended?.map((r) => (r.status === "rejected" ? String((r.reason as Error).message) : r.status))).toEqual([1, 2, 3].map(() => expect.stringContaining("slow down")));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

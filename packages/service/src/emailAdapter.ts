@@ -1729,6 +1729,8 @@ export function renderConsolidationPlan(plan: ImportPlan): string {
       lines.push(`${item.number}. ${text}`);
     }
   }
+  const more = plan.plan.mergesLeftOut;
+  if (more) lines.push("", `${more} more ${more === 1 ? "merge" : "merges"} would make this plan too large to keep. Once this plan is applied, reply "new plan" to get ${more === 1 ? "it" : "them"}.`);
   if (conflicts.length) {
     lines.push("", "For you to decide (approving the plan doesn't change these; send a command to change or delete one):");
     for (const item of conflicts) {
