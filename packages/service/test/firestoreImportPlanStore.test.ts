@@ -192,6 +192,8 @@ describe("the size of a stored record", () => {
     const { fake, store } = firestore();
     const error = await store.createIfAbsent(bigPlan(1000, 40)).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(RecordTooLargeError);
+    // What planning keeps its plans under.
+    expect(store.maxPlanBytes).toBe((error as RecordTooLargeError).limit);
     expect((error as Error).message).toMatch(/imp-1/);
     expect(await store.get(ACCOUNT, "imp-1")).toBeUndefined();
     expect(await store.getPending(ACCOUNT, NOW)).toBeUndefined();

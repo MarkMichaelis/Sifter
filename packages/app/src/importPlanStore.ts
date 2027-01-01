@@ -87,6 +87,8 @@ export type ImportChecks = Record<string, { at: number; found: boolean }>;
 
 /** Import plans, per account. Firestore in production (decision 62). */
 export interface ImportPlanStore {
+  /** The largest new plan it can keep, in bytes of JSON; without it, any size. */
+  readonly maxPlanBytes?: number;
   get(account: string, id: string): Promise<ImportPlan | undefined>;
   /** The account's newest plan, whatever its state; undefined when it has none or no longer keeps it. */
   getNewest(account: string): Promise<ImportPlan | undefined>;

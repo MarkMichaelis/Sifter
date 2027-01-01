@@ -80,6 +80,39 @@ describe("planning the takeover of existing filters", () => {
     expect(plan).toMatchObject({ before: 2, after: 1, items: [{ kind: "merge", group: { members: [{ kind: "domain", value: "@one.example" }, { kind: "address", value: "b@two.example" }] } }] });
   });
 
+  it("names only the 20 filters left alone that are listed, and cuts a long search", async () => {
+    const t = setup();
+    for (let i = 0; i < 21; i++) t.mail.addExistingFilter({ criteria: { query: `n${i} ${"x".repeat(300)}` }, addLabels: [], removeLabels: [], forward: "y@three.example" });
+    const { unmanaged } = await t.app.planImport(ctx, { changeId: "imp-1" });
+    expect(unmanaged.map((u) => u.search?.length)).toEqual([...Array<number>(20).fill(200), undefined]);
+  });
+
+  it("leaves out the merges that would make the plan too large to keep, and keeps the rest", async () => {
+    const t = setup();
+    // Four merges of two filters each, and a duplicate.
+    for (const label of ["SPAM", "UNREAD", "IMPORTANT", "INBOX"]) {
+      for (const n of [1, 2]) t.mail.addExistingFilter({ criteria: { from: `${label.toLowerCase()}${n}@one.example` }, addLabels: [], removeLabels: [{ id: label }] });
+    }
+    for (let i = 0; i < 2; i++) t.mail.addExistingFilter({ criteria: { from: "dup@one.example" }, addLabels: [{ id: "STARRED" }], removeLabels: [] });
+    for (const from of ["spam1", "spam2", "unread1", "unread2", "important1", "important2", "inbox1", "inbox2", "dup"]) t.mail.addMessage({ headers: { From: `${from}@one.example` }, internalDate: t.now() - DAY });
+    const size = (plan: unknown) => Buffer.byteLength(JSON.stringify(plan));
+    const whole = await t.app.planImport(ctx, { changeId: "imp-1" });
+    expect(whole.plan.items.map((i) => i.kind)).toEqual(["duplicate", "merge", "merge", "merge", "merge"]);
+
+    // Exactly enough room, then each time a byte less than the last plan took.
+    let maxPlanBytes = size(whole);
+    for (const merges of [4, 3, 2, 1, 0]) {
+      t.advance(8 * DAY);
+      Object.assign(t.plans, { maxPlanBytes });
+      const plan = await t.app.planImport(ctx, { changeId: `imp-${9 - merges}` });
+      expect(plan.plan.items.map((i) => i.kind)).toEqual(["duplicate", ...Array<string>(merges).fill("merge")]);
+      expect(plan.plan.mergesLeftOut).toBe(merges === 4 ? undefined : 4 - merges);
+      expect(Object.keys(plan.snapshot)).toHaveLength(2 + 2 * merges);
+      expect(size(plan)).toBeLessThanOrEqual(maxPlanBytes);
+      maxPlanBytes = size(plan) - 1;
+    }
+  });
+
   it("refuses without a place to keep plans", async () => {
     const mail = new FakeMailProvider("user@example.com");
     const app = createApp({ mail, changes: new InMemoryChangeStore(), rules: new InMemoryRuleStore(), backups: { save: async () => "f" } });

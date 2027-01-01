@@ -83,6 +83,24 @@ describe("the daily job", () => {
     expect(t.handled).toEqual([waiting]);
   });
 
+  it("starts an account's watch without waiting for another's", async () => {
+    const t = setup();
+    const first = new FakeMailProvider("first@example.com");
+    const watch = first.watch.bind(first);
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    // The first account's watch is renewed only once the second's has begun.
+    first.watch = async (labels, topic) => (await gate, watch(labels, topic));
+    const second = t.mail.watch.bind(t.mail);
+    t.mail.watch = async (labels, topic) => (open(), second(labels, topic));
+    const processor = new NotificationProcessor({ listAddedMessages: (_a, start) => t.mail.listAddedMessages(start) }, t.store, async () => undefined, { now: () => NOW });
+    const accounts = [
+      { account: "first@example.com", owner: { addresses: ["first@example.com"] }, mail: first },
+      { account: ACCOUNT, owner: { addresses: [ACCOUNT] }, mail: t.mail },
+    ];
+    await runDailyJob(accounts, { processor, topicName: "projects/p/topics/gmail", now: () => NOW, watchTimeoutMs: 500 });
+  });
+
   it("renews every account's watch before any catch-up, and shares one time budget across the job", async () => {
     let clock = NOW;
     const busy = new FakeMailProvider("busy@example.com");

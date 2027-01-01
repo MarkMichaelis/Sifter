@@ -606,25 +606,29 @@ export function createApp(deps: AppDependencies) {
       const imported = rules.filter((r) => r.id.startsWith(IMPORT_PREFIX) && !r.group);
       const importedFilters = new Set(imported.flatMap((r) => r.filterIds));
       const others = filters.filter((f) => !importedFilters.has(f.id)).length;
-      const plan = buildConsolidationPlan(imported, findings, groups.map((g) => g.name), others, {
-        ...(deps.rules.maxGroupMembersLength === undefined ? {} : { maxGroupMembersLength: deps.rules.maxGroupMembersLength }),
-      });
-      const named = new Set(plan.items.flatMap((i) => [...i.remove, ...i.related]));
       const created = now();
-      return deps.importPlans.createIfAbsent({
-        id: options.changeId,
-        account: ctx.account,
-        status: "pending",
-        version: 1,
-        createdAt: created,
-        expiresAt: created + CHANGE_TTL_MS,
-        backupFileIds: backup.fileIds,
-        // Only those listed carry their search, cut to what a name shows, so 1,000 of them don't fill the stored plan.
-        unmanaged: unmanaged.map((u, i) => ({ filterId: u.filterId, reason: u.reason, ...(i < UNMANAGED_LISTED ? { search: filterSearchQuery(u.filter.criteria).slice(0, 200) } : {}) })),
-        plan,
-        ruleNames: Object.fromEntries(imported.filter((r) => named.has(r.id)).map((r) => [r.id, r.name])),
-        snapshot: Object.fromEntries(imported.filter((r) => named.has(r.id)).map((r) => [r.id, { criteria: r.criteria, actions: r.actions, filterIds: r.filterIds }])),
-      });
+      const planWith = (maxMerges: number): ImportPlan => {
+        const plan = buildConsolidationPlan(imported, findings, groups.map((g) => g.name), others, {
+          maxMerges,
+          ...(deps.rules.maxGroupMembersLength === undefined ? {} : { maxGroupMembersLength: deps.rules.maxGroupMembersLength }),
+        });
+        const named = new Set(plan.items.flatMap((i) => [...i.remove, ...i.related]));
+        return {
+          id: options.changeId,
+          account: ctx.account,
+          status: "pending",
+          version: 1,
+          createdAt: created,
+          expiresAt: created + CHANGE_TTL_MS,
+          backupFileIds: backup.fileIds,
+          // Only those listed carry their search, cut to what a name shows, so 1,000 of them don't fill the stored plan.
+          unmanaged: unmanaged.map((u, i) => ({ filterId: u.filterId, reason: u.reason, ...(i < UNMANAGED_LISTED ? { search: filterSearchQuery(u.filter.criteria).slice(0, 200) } : {}) })),
+          plan,
+          ruleNames: Object.fromEntries(imported.filter((r) => named.has(r.id)).map((r) => [r.id, r.name])),
+          snapshot: Object.fromEntries(imported.filter((r) => named.has(r.id)).map((r) => [r.id, { criteria: r.criteria, actions: r.actions, filterIds: r.filterIds }])),
+        };
+      };
+      return deps.importPlans.createIfAbsent(largestPlan(planWith, deps.importPlans.maxPlanBytes));
     },
 
     /** Applies an approved import plan, all of its proposed items or the numbers named; see applyImportPlan. */
@@ -793,4 +797,23 @@ function criteriaWords(criteria: unknown): string {
   if (typeof criteria === "boolean") return "";
   if (typeof criteria === "object") return Object.values(criteria as Record<string, unknown>).map(criteriaWords).join(" ");
   return String(criteria);
+}
+
+/** The plan with as many merges as fit in `maxBytes` of JSON; with none when it is too large even so, which the store then refuses. */
+function largestPlan(planWith: (maxMerges: number) => ImportPlan, maxBytes = Infinity): ImportPlan {
+  const fits = (plan: ImportPlan) => Buffer.byteLength(JSON.stringify(plan), "utf8") <= maxBytes;
+  const whole = planWith(Infinity);
+  if (fits(whole)) return whole;
+  let best = planWith(0);
+  let low = 1;
+  let high = whole.plan.items.filter((i) => i.kind === "merge").length - 1;
+  while (low <= high) {
+    const merges = Math.floor((low + high) / 2);
+    const plan = planWith(merges);
+    if (fits(plan)) {
+      best = plan;
+      low = merges + 1;
+    } else high = merges - 1;
+  }
+  return best;
 }
