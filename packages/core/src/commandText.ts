@@ -175,14 +175,14 @@ const NEGATION = /\b(no|not|never|without|nothing|none|neither|nor|cannot|except
 
 const NEW_MAIL = String.raw`(new|future|incoming|upcoming)\s+(mail|e-?mails?|messages?)`;
 const FROM_NOW = String.raw`(from\s+now\s+on|going\s+forwards?|from\s+here\s+on(\s+out)?)`;
-/** "Isn't", "wouldn't" and the like (up to the "n't") that open a sentence ending in a question mark. */
-const QUESTION_OPENER = String.raw`(^|[.!?;\n])\s{0,9}(is|are|would|should|could|wo)(?=n't\s[^.!?;\n]{0,200}\?)`;
+/** "Isn't", "wouldn't" and the like (up to the "n't" or "nt") that open a question. Not "don't", which opens a request. */
+const QUESTION_OPENER = String.raw`(^|[.!?;:,("“\n–—-]|\b(but|so|and))\s{0,9}(is|are|was|were|would|should|could|wo|ca|does)(?=n'?t\s[^.!?;]{0,200}\?)`;
 /**
  * Words that negate the phrase after them on the same line: "not just new mail", "isnt for new mail only", "rather than just new mail".
  * Not across a line break, where a new line usually starts a new thought, and not "why not", "or not", "not more than" or
  * "better late than never". Nor does a contraction that opens a question ("isn't new mail only better?"), since it suggests it.
  */
-const NEGATED = String.raw`(\b(?<!\b(why|or|if|whether)\s+)not|\bcannot|(?<!${QUESTION_OPENER})n't|\b(do|does|did|is|are|was|were|ca|wo|should|would|could|has|have|had|must|ai)nt|\b(?<!\bthan\s+)never|\b(rather|(?<!\b(nothing|anything|no|not|never)\s+)more)\s+than|\bnot[^\S\n]+(really|simply|merely))[^\S\n]+`;
+const NEGATED = String.raw`(\b(?<!\b(why|or|if|whether)\s+)not|\bcannot|(?<!${QUESTION_OPENER})n't|\b(do|does|did|is|are|was|were|ca|wo|should|would|could|has|have|had|must|ai)(?<!${QUESTION_OPENER})nt|\b(?<!\bthan\s+)never|\b(rather|(?<!(\b(nothing|anything|no|not|never)|n't)\s+((want|need|any|much)\s+(for\s+)?)?)more)\s+than|\bnot[^\S\n]+(really|simply|merely))[^\S\n]+`;
 /** Small words that can stand between a negation and the phrase it negates: "not just for the new mail only". */
 const FILLER = String.raw`((just|only|for|to|on|the)\s+){0,3}`;
 /** "Only" or "just" that isn't negated. Lookbehinds are checked only at a word start, so they stay fast. */
@@ -202,8 +202,8 @@ const NEW_MAIL_ONLY = [
   new RegExp(String.raw`${ONLY}\s+(for\s+|to\s+|on\s+)?(the\s+)?${NEW_MAIL}\b`),
   new RegExp(String.raw`${ONLY}\s+appl(y|ies)\s+((it|this|them|that)\s+)?(to|on|for)\s+(the\s+)?${NEW_MAIL}\b`),
   // With a noun object or "affects", only "only" counts ("just apply the label to new mail" softens an ordinary command), and an object
-  // (up to five words, none of which starts a condition) needs "to", "on" or "for" after it.
-  new RegExp(String.raw`\b(?<!${NEGATED})only\s+(appl(y|ies)\s+((?!(to|on|for|from|if|when|unless|and|or|but)\s)[^\s.,;:!?]+\s+){0,5}(to|on|for)\s+|affects?\s+)(the\s+)?${NEW_MAIL}\b`),
+  // (up to eight words without punctuation, none of which starts a condition) needs "to", "on" or "for" after it.
+  new RegExp(String.raw`\b(?<!${NEGATED})only\s+(appl(y|ies)\s+((?!(if|when|unless)\s)[^\s.,;:!?]+\s+){0,8}(to|on|for)\s+|affects?\s+)(the\s+)?${NEW_MAIL}\b`),
   new RegExp(String.raw`\b(?<!${NEGATED})only\s+apply\s+${NEW_MAIL}\b${CLAUSE_END}`),
   new RegExp(String.raw`\b(?<!${NEGATED}${FILLER})${FROM_NOW}\s+only\b${CLAUSE_END}`),
   new RegExp(String.raw`${ONLY}\s+${FROM_NOW}\b${CLAUSE_END}`),
@@ -219,7 +219,7 @@ const NOT_RETROACTIVE = [
 ];
 
 /** "Not just new mail, " opening a sentence: it asks for more, so its "not" doesn't refuse the inbox named after it. */
-const MORE_THAN_NEW = new RegExp(String.raw`^\s*(no, )?not (just|only) ((for|to|on) )?(the )?${NEW_MAIL}( only)?, `);
+const MORE_THAN_NEW = new RegExp(String.raw`^[\s¶]*((no|yes), )?not (just|only) ((for|to|on) )?(the )?${NEW_MAIL}( only)?(,| [–—-]+) (but )?`);
 
 // "Apply now" is deliberately absent: it is a common marketing call to action.
 const STANDALONE_APPLY = /^(please\s+|yes,?\s+)?(confirm(ed)?|apply)(\s+(it|this|that|them))?$/;
