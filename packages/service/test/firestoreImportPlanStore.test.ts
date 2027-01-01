@@ -53,6 +53,8 @@ describe.each([
     await store.replace(plan({ id: "imp-2", createdAt: NOW + 1, status: "applied", version: 2 }), 1);
     // Only the newest plan is ever looked for: planning returns a pending plan rather than making another.
     expect(await store.getPending(ACCOUNT, NOW)).toBeUndefined();
+    expect(await store.getNewest("User@Example.com")).toMatchObject({ id: "imp-2", status: "applied" });
+    expect(await store.getNewest("other@example.com")).toBeUndefined();
   });
 
   it("keeps the latest search results of an account, in any case of its address", async () => {

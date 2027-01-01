@@ -154,6 +154,14 @@ export class OwnAddressError extends PlanError {
   }
 }
 
+/** An import plan that can't be applied any more (expired, undone or no longer kept), so a new plan is needed. */
+export class ImportPlanOverError extends PlanError {
+  constructor(message: string) {
+    super(message);
+    this.name = "ImportPlanOverError";
+  }
+}
+
 /** The owner's yes was taken, but the forwarding address still has to confirm; the change stays pending and waits (decision 82). */
 export class ForwardingWaitError extends Error {
   constructor(

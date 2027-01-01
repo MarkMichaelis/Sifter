@@ -205,7 +205,7 @@ describe("applying an approved import plan", () => {
     await expect(t.app.applyImport(ctx, "imp-1")).rejects.toThrow(/expired/);
     await t.app.planImport(ctx, { changeId: "imp-2" });
     await expect(t.app.applyImport(ctx, "imp-1")).rejects.toThrow(/expired|newer/);
-    await expect(t.app.applyImport(ctx, "imp-9")).rejects.toThrow(/no import plan/i);
+    await expect(t.app.applyImport(ctx, "imp-9")).rejects.toThrow(/no longer has that plan/i);
   });
 
   it("refuses an older pending plan once a newer one exists", async () => {

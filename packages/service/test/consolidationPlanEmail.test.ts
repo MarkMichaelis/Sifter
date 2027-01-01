@@ -52,7 +52,7 @@ describe("the consolidation plan email", () => {
         "Left exactly as they are, because Sifter can't manage them:",
         "- It forwards mail, which Sifter never changes.",
         "",
-        'Reply "yes" to apply every proposed change, or "yes" and the numbers, such as "yes 1 2", to apply only those. This plan expires 2026-12-14 00:00 UTC; after that, ask for a new one.',
+        'Reply "yes" to apply every proposed change, or "yes" and the numbers, such as "yes 1 2", to apply only those. This plan expires 2026-12-14 00:00 UTC; after that, reply "new plan" to get a new one.',
       ].join("\n"),
     );
   });

@@ -256,7 +256,7 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
       const sifterPreviewVersion = previewHeader && /^[1-9]\d{0,8}$/.test(previewHeader) ? Number(previewHeader) : undefined;
       const sifterAskedId = firstHeader(headersFromList(original.headers), SIFTER_ASKED_HEADER)?.trim();
       const importHeader = firstHeader(headersFromList(original.headers), SIFTER_IMPORT_HEADER)?.trim();
-      // Sifter's plan IDs are Gmail message IDs or "first-run"; anything else can't name a plan, so it isn't looked up.
+      // Sifter's plan IDs are "first-run" or "plan-" and a Gmail message ID; anything else can't name a plan, so it isn't looked up.
       const sifterImportId = importHeader && /^[\w-]{1,100}$/.test(importHeader) ? importHeader : undefined;
       const sifterChoices = readChoices(firstHeader(headersFromList(original.headers), SIFTER_CHOICES_HEADER));
       command.repliedTo = {

@@ -48,6 +48,33 @@ describe.each([
   });
 });
 
+describe.each([
+  ["in memory", (): ImportOffers => new InMemoryImportOffers()],
+  ["Firestore", (): ImportOffers => firestore().store],
+])("asking for a new plan (%s)", (_, make) => {
+  it("opens an offered account for one more offer, with a plan ID and a backup of its own", async () => {
+    const offers = make();
+    await offers.recordBackup(ACCOUNT, ["json", "xml"]);
+    await offers.markOffered(ACCOUNT);
+    expect(await offers.requestedPlan(ACCOUNT)).toBeUndefined();
+    await offers.requestPlan(ACCOUNT, "plan-m1");
+    expect((await offers.status(ACCOUNT)).offered).toBe(false);
+    expect(await offers.requestedPlan("User@Example.com")).toBe("plan-m1");
+    expect(await offers.backupOf(ACCOUNT)).toBeUndefined();
+    // A second request before the offer changes nothing.
+    await offers.recordBackup(ACCOUNT, ["json-2", "xml-2"]);
+    await offers.requestPlan(ACCOUNT, "plan-m2");
+    expect(await offers.requestedPlan(ACCOUNT)).toBe("plan-m1");
+    expect(await offers.backupOf(ACCOUNT)).toEqual(["json-2", "xml-2"]);
+    // The same request handled again after its offer asks for no other plan.
+    await offers.markOffered(ACCOUNT);
+    await offers.requestPlan(ACCOUNT, "plan-m1");
+    expect((await offers.status(ACCOUNT)).offered).toBe(true);
+    await offers.requestPlan(ACCOUNT, "plan-m3");
+    expect(await offers.requestedPlan(ACCOUNT)).toBe("plan-m3");
+  });
+});
+
 describe("the first-import offers in Firestore", () => {
   it("find their own claim when its commit landed but the answer was lost", async () => {
     const t = firestore();

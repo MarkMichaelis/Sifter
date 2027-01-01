@@ -14,7 +14,8 @@ const DAY = 24 * 60 * 60 * 1000;
 async function setup() {
   const mail = new FakeMailProvider(ACCOUNT);
   let time = Date.UTC(2026, 11, 7);
-  const backups: BackupStore = { save: async (_account, name) => `file-${name.length}` };
+  const saved: string[] = [];
+  const backups: BackupStore = { save: async (_account, name) => (saved.push(name), `file-${saved.length}`) };
   const plans = new InMemoryImportPlanStore();
   const rules = new InMemoryRuleStore();
   const app = createApp({ mail, changes: new InMemoryChangeStore(), rules, backups, importPlans: plans, now: () => time });
@@ -35,7 +36,10 @@ async function setup() {
     sentIds.push(sent);
     return sent;
   };
-  await offerFirstImport({ mail, app, offers: new InMemoryImportOffers(), now: () => time, deadline: Number.POSITIVE_INFINITY }, ctx);
+  const offers = new InMemoryImportOffers();
+  /** What the daily job does for the account. */
+  const offer = () => offerFirstImport({ mail, app, offers, now: () => time, deadline: Number.POSITIVE_INFINITY }, ctx);
+  await offer();
   const planEmail = sentIds[0]!;
 
   async function messageIdOf(id: string): Promise<string> {
@@ -63,12 +67,12 @@ async function setup() {
   async function respond(id: string) {
     const read = await readCommand(mail, OWNER, id);
     if (read.kind !== "command") throw new Error(`not a command: ${read.reason}`);
-    const outcome = await respondToCommand({ mail, ai, app, owner: OWNER }, ctx, read.command);
+    const outcome = await respondToCommand({ mail, ai, app, owner: OWNER, requestImportPlan: (id) => offers.requestPlan(ACCOUNT, id) }, ctx, read.command);
     const reply = sentIds.at(-1)!;
     const sent = mail.sent.at(-1)!;
     return { outcome, reply, sent };
   }
-  return { mail, plans, rules, keep, dup, planEmail, answer, reply, respond, sentIds, messageIdOf, advance: (ms: number) => (time += ms) };
+  return { mail, offers, offer, saved, plans, rules, keep, dup, planEmail, answer, reply, respond, sentIds, messageIdOf, advance: (ms: number) => (time += ms) };
 }
 
 describe("answering the consolidation plan email", () => {
@@ -129,7 +133,139 @@ describe("answering the consolidation plan email", () => {
     const { outcome, sent } = await t.answer("yes");
     expect(outcome.kind).toBe("refused");
     expect(sent.text).toMatch(/expired/);
+    expect(sent.text).toMatch(/Reply "new plan"/);
     expect(t.mail.existingFilters.has(t.dup)).toBe(true);
+  });
+
+  it("makes a new plan by the next daily job when the owner answers an expired one with \"new plan\"", async () => {
+    const t = await setup();
+    expect(t.mail.sent[0]!.text).toMatch(/after that, reply "new plan"/);
+    t.advance(8 * DAY);
+    const refusal = await t.answer("yes");
+    // Also in reply to Sifter's answer about the plan.
+    const { outcome, sent } = await t.answer("New plan, please.", refusal.reply);
+    expect(outcome.kind).toBe("import-requested");
+    expect(sent.text).toMatch(/within a day/);
+    // Planning stays out of the message handler.
+    expect(t.saved).toHaveLength(2);
+    const added = t.mail.addExistingFilter({ criteria: { from: "a@one.example" }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
+    expect(await t.offer()).toBe("offered");
+    expect(t.saved).toHaveLength(4);
+    const planEmail = t.mail.sent.at(-1)!;
+    const id = planEmail.headers![SIFTER_IMPORT_HEADER]!;
+    expect(id).not.toBe(FIRST_IMPORT_ID);
+    expect(await t.plans.get(ACCOUNT, id)).toMatchObject({ status: "pending", backupFileIds: ["file-3", "file-4"] });
+    expect(await t.offer()).toBe("already");
+    const applied = await t.answer("yes", t.sentIds.at(-1)!);
+    expect(applied.outcome.kind).toBe("applied");
+    expect(t.mail.existingFilters.has(added)).toBe(false);
+  });
+
+  it("asks for one plan however often \"new plan\" is sent or redelivered", async () => {
+    const t = await setup();
+    t.advance(8 * DAY);
+    const id = await t.reply("new plan");
+    await t.respond(id);
+    expect((await t.answer("new plan")).outcome.kind).toBe("import-requested");
+    await t.offer();
+    expect((await t.respond(id)).outcome.kind).toBe("already-answered");
+    expect(await t.offer()).toBe("already");
+  });
+
+  it("makes no new plan while one can still be answered, and says which to answer", async () => {
+    const t = await setup();
+    const open = await t.answer("new plan");
+    expect(open.outcome.kind).toBe("refused");
+    expect(open.sent.text).toMatch(/can still be answered/);
+    expect((await t.offers.status(ACCOUNT)).offered).toBe(true);
+    t.advance(8 * DAY);
+    await t.answer("new plan");
+    await t.offer();
+    // The first plan's email, once a newer plan is out.
+    for (const text of ["new plan", "yes"]) {
+      const old = await t.answer(text);
+      expect(old.outcome.kind).toBe("refused");
+      expect(old.sent.text).toMatch(/newer plan/);
+    }
+  });
+
+  it("makes a new plan after one was applied or undone, but not while either is half done", async () => {
+    const t = await setup();
+    const deleteFilter = t.mail.deleteFilter.bind(t.mail);
+    t.mail.deleteFilter = async () => {
+      throw new GmailApiError(400, "Bad filter", "failedPrecondition");
+    };
+    expect((await t.answer("yes")).outcome.kind).toBe("failed");
+    const busy = await t.answer("new plan");
+    expect(busy.outcome.kind).toBe("refused");
+    expect(busy.sent.text).toMatch(/isn't finished/);
+    t.mail.deleteFilter = deleteFilter;
+    await t.answer("yes");
+    const createFilter = t.mail.createFilter.bind(t.mail);
+    t.mail.createFilter = t.mail.deleteFilter = async () => {
+      throw new GmailApiError(400, "Bad filter", "failedPrecondition");
+    };
+    expect((await t.answer("undo")).outcome.kind).toBe("failed");
+    expect((await t.answer("new plan")).sent.text).toMatch(/Undoing the newest plan isn't finished/);
+    t.mail.createFilter = createFilter;
+    t.mail.deleteFilter = deleteFilter;
+    await t.answer("undo");
+    const undone = await t.answer("yes");
+    expect(undone.sent.text).toMatch(/has been undone.*Reply "new plan"/s);
+    expect((await t.answer("new plan")).outcome.kind).toBe("import-requested");
+  });
+
+  it("makes no new plan while a newer one is half applied, whichever plan's email asks", async () => {
+    const t = await setup();
+    t.advance(8 * DAY);
+    await t.answer("new plan");
+    await t.offer();
+    t.mail.deleteFilter = async () => {
+      throw new GmailApiError(400, "Bad filter", "failedPrecondition");
+    };
+    expect((await t.answer("yes", t.sentIds.at(-1)!)).outcome.kind).toBe("failed");
+    const { outcome, sent } = await t.answer("new plan");
+    expect(outcome.kind).toBe("refused");
+    expect(sent.text).toMatch(/Applying the newest plan isn't finished/);
+  });
+
+  it("holds a plan asked for until an undo that stopped partway is finished", async () => {
+    const t = await setup();
+    await t.answer("yes");
+    await t.answer("new plan");
+    const createFilter = t.mail.createFilter.bind(t.mail);
+    t.mail.createFilter = async () => {
+      throw new GmailApiError(400, "Bad filter", "failedPrecondition");
+    };
+    expect((await t.answer("undo")).outcome.kind).toBe("failed");
+    const emails = t.mail.sent.length;
+    expect(await t.offer()).toBe("waiting");
+    expect(t.saved).toHaveLength(2);
+    expect(t.mail.sent).toHaveLength(emails);
+    t.mail.createFilter = createFilter;
+    expect((await t.answer("undo")).outcome.kind).toBe("undone");
+    expect(await t.offer()).toBe("offered");
+  });
+
+  it("makes another plan for each later request, also in reply to the same email, above a signature", async () => {
+    const t = await setup();
+    const ids = new Set<string>();
+    for (let round = 0; round < 2; round++) {
+      t.advance(8 * DAY);
+      expect((await t.answer("new plan\n\nAlex Example\nExample Inc.")).outcome.kind).toBe("import-requested");
+      expect(await t.offer()).toBe("offered");
+      ids.add(t.mail.sent.at(-1)!.headers![SIFTER_IMPORT_HEADER]!);
+    }
+    expect(ids.size).toBe(2);
+  });
+
+  it("makes a new plan when the old one is no longer kept", async () => {
+    const t = await setup();
+    t.advance(60 * DAY);
+    t.plans.get = async () => undefined;
+    const gone = await t.answer("yes");
+    expect(gone.sent.text).toMatch(/no longer has that plan.*Reply "new plan"/s);
+    expect((await t.answer("new plan")).outcome.kind).toBe("import-requested");
   });
 
   it("names a skipped item's rule, from the plan, in the answer", async () => {

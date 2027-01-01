@@ -153,11 +153,12 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     return { account: account.toLowerCase(), ownerAddresses: owner(account).addresses, channel: "email" };
   }
 
+  const offers = deps.importPlans && deps.offers;
   const handleCommand = createCommandHandler({
     providerFor: mailFor,
     ownerFor: owner,
     async onCommand(account, command) {
-      await respondToCommand({ mail: mailFor(account), ai: deps.ai, app: appFor(account), owner: owner(account), ...notifyFor(account) }, ctxFor(account), command);
+      await respondToCommand({ mail: mailFor(account), ai: deps.ai, app: appFor(account), owner: owner(account), ...(offers ? { requestImportPlan: (id: string) => offers.requestPlan(account, id) } : {}), ...notifyFor(account) }, ctxFor(account), command);
     },
     async onUnlistedSender(account, refused) {
       await refuseUnlistedSender({ mail: mailFor(account), ai: deps.ai, app: appFor(account), owner: owner(account), ...notifyFor(account) }, refused);
@@ -229,8 +230,7 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
       }
       // The first import comes after the watches and the catch-up, within the job's time. It runs in the account's
       // queue, as a command does, since importing must not race a command that is making a filter.
-      const offers = deps.offers;
-      if (offers && deps.importPlans) {
+      if (offers) {
         const failOffer = (account: string, error: unknown) => {
           log(error instanceof RetryLaterError ? "WARNING" : "ERROR", "Couldn't offer the first import.", { account, error: error instanceof Error ? error.message : String(error) });
           fail(error);
@@ -253,7 +253,7 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
             const result = await processor.exclusive(account, () =>
               offerFirstImport({ mail: mailFor(account), app: appFor(account), offers, now, deadline, ...notifyFor(account) }, ctxFor(account)),
             );
-            if (result !== "already") log("INFO", "Offered the first import.", { account, result });
+            if (result !== "already") log("INFO", "Handled the first import's offer.", { account, result });
           } catch (error) {
             failOffer(account, error);
           }

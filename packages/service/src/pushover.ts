@@ -142,7 +142,7 @@ async function refusalReasons(response: Response, secrets: readonly string[]): P
 /** Every kind of email Sifter sends the owner. */
 export type ReplyKind =
   | "previewed" | "applied" | "undone" | "listed" | "rephrase" | "refused" | "asked"
-  | "not-available" | "not-pending" | "waiting" | "too-late" | "failed" | "import-plan" | "import-refused";
+  | "not-available" | "not-pending" | "waiting" | "too-late" | "failed" | "import-plan" | "import-refused" | "import-requested";
 
 /** Sifter's own fixed words for each kind, so no text from anyone's email leaves Google. */
 const MESSAGES: Record<ReplyKind, string> = {
@@ -160,6 +160,7 @@ const MESSAGES: Record<ReplyKind, string> = {
   failed: "Sifter couldn't finish your command. Details are in Gmail.",
   "import-plan": "Sifter has a plan for your existing Gmail filters. Answer it in Gmail.",
   "import-refused": "Sifter backed up and took over your Gmail filters. Details are in Gmail.",
+  "import-requested": "Sifter will make a new plan for your Gmail filters. Details are in Gmail.",
 };
 
 /**

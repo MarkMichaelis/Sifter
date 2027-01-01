@@ -31,11 +31,19 @@ export interface ImportOffers {
   /** The backup files the first import made, if it got that far. */
   backupOf(account: string): Promise<string[] | undefined>;
   recordBackup(account: string, fileIds: readonly string[]): Promise<void>;
+  /**
+   * Opens an offered account for one more offer, whose plan gets the ID
+   * `planId` and a backup of its own. Does nothing while an offer is already
+   * due, or when `planId` was the last one asked for (the same request again).
+   */
+  requestPlan(account: string, planId: string): Promise<void>;
+  /** The plan ID last asked for; undefined for the first offer. */
+  requestedPlan(account: string): Promise<string | undefined>;
 }
 
 /** For tests; production keeps them in Firestore. */
 export class InMemoryImportOffers implements ImportOffers {
-  private readonly records = new Map<string, { offered?: true; attemptedAt?: number; claim?: { token: string; until: number }; backup?: string[] }>();
+  private readonly records = new Map<string, { offered?: true; attemptedAt?: number; claim?: { token: string; until: number }; backup?: string[]; planId?: string }>();
 
   async status(account: string): Promise<{ offered: boolean; attemptedAt?: number }> {
     const { offered, attemptedAt } = this.record(account);
@@ -69,6 +77,18 @@ export class InMemoryImportOffers implements ImportOffers {
     this.record(account).backup = [...fileIds];
   }
 
+  async requestPlan(account: string, planId: string): Promise<void> {
+    const record = this.record(account);
+    if (!record.offered || record.planId === planId) return;
+    delete record.offered;
+    delete record.backup;
+    record.planId = planId;
+  }
+
+  async requestedPlan(account: string): Promise<string | undefined> {
+    return this.record(account).planId;
+  }
+
   private record(account: string) {
     const key = account.toLowerCase();
     const record = this.records.get(key) ?? {};
@@ -79,7 +99,7 @@ export class InMemoryImportOffers implements ImportOffers {
 
 export interface FirstRunDependencies {
   mail: MailProvider;
-  app: Pick<App, "planImport" | "backupFilters">;
+  app: Pick<App, "planImport" | "backupFilters" | "unfinishedImport">;
   offers: ImportOffers;
   now: () => number;
   /** When the job's time is over (epoch ms): past it no backup or email is started. */
@@ -92,7 +112,8 @@ export interface FirstRunDependencies {
  * The first run in an account (spec: Importing and consolidating existing
  * filters): backs up and takes over its filters, and emails the
  * consolidation plan to the command address, where a reply answers it.
- * Done once per account, by one attempt at a time. What an attempt did is
+ * Done once per account, and once more each time the owner asks for a new
+ * plan (requestPlan), by one attempt at a time. What an attempt did is
  * kept: the backup, the filters taken over, the searches made and the plan.
  * So one that runs out of time (RetryLaterError) is finished by the next,
  * without a second backup (one that stopped after the email went sends the
@@ -100,7 +121,7 @@ export interface FirstRunDependencies {
  * and it isn't tried again. Any other failure is thrown, and the next run
  * tries again.
  */
-export async function offerFirstImport(deps: FirstRunDependencies, ctx: CallerContext): Promise<"offered" | "refused" | "expired" | "already"> {
+export async function offerFirstImport(deps: FirstRunDependencies, ctx: CallerContext): Promise<"offered" | "refused" | "expired" | "already" | "waiting"> {
   checkTime(deps);
   const claim = await deps.offers.claim(ctx.account, deps.now(), FIRST_IMPORT_LEASE_MS);
   if (claim.status === "done") return "already";
@@ -117,8 +138,11 @@ export async function offerFirstImport(deps: FirstRunDependencies, ctx: CallerCo
   }
 }
 
-async function planAndEmail(deps: FirstRunDependencies, ctx: CallerContext): Promise<"offered" | "refused" | "expired"> {
+async function planAndEmail(deps: FirstRunDependencies, ctx: CallerContext): Promise<"offered" | "refused" | "expired" | "waiting"> {
   const to = commandAddress(ctx.account);
+  const planId = (await deps.offers.requestedPlan(ctx.account)) ?? FIRST_IMPORT_ID;
+  // Filters that a half-done apply or undo made so far would be taken for existing ones. The owner was told how to finish it; the offer stays due.
+  if (await deps.app.unfinishedImport(ctx)) return "waiting";
   let plan;
   try {
     // The backup is made once and kept: planning may be cut short (by the job's time limit, say) and tried again.
@@ -128,7 +152,7 @@ async function planAndEmail(deps: FirstRunDependencies, ctx: CallerContext): Pro
       backupFileIds = (await deps.app.backupFilters(ctx)).fileIds;
       await deps.offers.recordBackup(ctx.account, backupFileIds);
     }
-    plan = await deps.app.planImport(ctx, { changeId: FIRST_IMPORT_ID, backupFileIds, deadline: deps.deadline });
+    plan = await deps.app.planImport(ctx, { changeId: planId, backupFileIds, deadline: deps.deadline });
   } catch (error) {
     if (!(error instanceof RecordTooLargeError)) throw error;
     await send(deps, "import-refused", {
@@ -139,7 +163,7 @@ async function planAndEmail(deps: FirstRunDependencies, ctx: CallerContext): Pro
         "",
         "You have too many filters for Sifter to keep a consolidation plan for them, so it won't propose one. Nothing else has changed, and your commands work as usual.",
       ].join("\n"),
-      headers: { [SIFTER_COMMAND_HEADER]: FIRST_IMPORT_ID, [SIFTER_KIND_HEADER]: "import-refused" },
+      headers: { [SIFTER_COMMAND_HEADER]: planId, [SIFTER_KIND_HEADER]: "import-refused" },
     });
     await deps.offers.markOffered(ctx.account);
     return "refused";
