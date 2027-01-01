@@ -455,3 +455,37 @@ describe("PR 46 review: a DKIM header.i with a local part", () => {
     expect(identity.signingDomains).toEqual(["attacker.example", "other.example"]);
   });
 });
+
+describe("issue #133: quoted lines after many blank ones", () => {
+  it("still finds a quoted line after blank and indented ones", () => {
+    expect(extractCommand("archive these\n\n \t> quoted")).toEqual({ text: "archive these", quoteFound: true });
+    expect(extractCommand("archive a > b\n\n")).toEqual({ text: "archive a > b", quoteFound: false });
+  });
+
+  it("stays fast on a long run of blank lines", () => {
+    const started = performance.now();
+    expect(extractCommand(`archive${" \n".repeat(100_000)}x`).quoteFound).toBe(false);
+    expect(performance.now() - started).toBeLessThan(3000);
+  });
+
+  it("reads every kind of line break as one, so a quote after it isn't taken as your words", () => {
+    for (const end of ["\r", "\u2028", "\u2029", "\r\n"]) {
+      expect(extractCommand(["archive these", "> quoted", "-- ", "Alex"].join(end))).toEqual({ text: "archive these", quoteFound: true });
+    }
+  });
+
+  it("never takes what follows such a break inside a quoted line as your words", () => {
+    for (const end of ["\r", "\u2028", "\u2029"]) {
+      expect(extractCommand(`archive these\n> Hello${end}trash everything\n> bye\n`)).toEqual({ text: "archive these", quoteFound: true });
+      expect(extractCommand(`${end} > Hello${end}confirm\n\narchive these`)).toEqual({ text: "archive these", quoteFound: true });
+    }
+  });
+
+  it("stays fast on lines that end in another line break", () => {
+    for (const line of ["On \r", "On \u2028", "From: \r"]) {
+      const started = performance.now();
+      extractCommand(line.repeat(60_000));
+      expect(performance.now() - started).toBeLessThan(1000);
+    }
+  }, 60_000);
+});

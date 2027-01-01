@@ -534,8 +534,8 @@ function toMailMessage(message: GmailMessage, withBody: boolean): MailMessage {
 const MAX_LINK_HTML = 500_000;
 const MAX_LINKS = 200;
 const MAX_TAG = 4000;
-/** One attribute of a tag: a name, then a quoted or bare value. */
-const ATTRIBUTE = /([^\s"'>\/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
+/** One attribute of a tag: a name, then a quoted or bare value. A match starts only where a name does, so a long name is read once. */
+const ATTRIBUTE = /(?<![^\s"'>\/=])([^\s"'>\/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
 
 /** A link's opening tag, and its closing tag (not </abbr> or </address>). */
 const LINK_OPEN = /<a(?=[\s>\/])/gi;
@@ -584,15 +584,23 @@ export function linksIn(html: string): MailLink[] {
   return links;
 }
 
-/** Where the tag that starts at `start` ends (its ">"), skipping quoted values; -1 when it never does. */
-function tagEnd(html: string, start: number): number {
-  let quote = "";
-  for (let i = start; i < html.length; i++) {
-    const c = html[i]!;
-    if (quote) {
-      if (c === quote) quote = "";
-    } else if (c === '"' || c === "'") quote = c;
-    else if (c === ">") return i;
+/**
+ * Where the tag that starts at `start` ends (its ">"), skipping quoted values;
+ * -1 when it never does. Scans of one text, from left to right, can share
+ * `seen`: it marks each "<" and quote that a scan passed outside a quoted
+ * value. A later scan only meets a mark of one that failed, and then fails the
+ * same way, so many unclosed tags don't each read on to the end.
+ */
+function tagEnd(html: string, start: number, seen?: Uint8Array): number {
+  const mark = /[<>"']/g;
+  mark.lastIndex = start;
+  for (let m = mark.exec(html); m && !seen?.[m.index]; m = mark.exec(html)) {
+    if (m[0] === ">") return m.index;
+    if (seen) seen[m.index] = 1;
+    if (m[0] === "<") continue;
+    const closing = html.indexOf(m[0], m.index + 1);
+    if (closing < 0) break;
+    mark.lastIndex = closing + 1;
   }
   return -1;
 }
@@ -638,22 +646,67 @@ function decode(part: GmailPart): string {
   }
 }
 
-/** Converts an HTML body to plain text, keeping line breaks at block ends. */
+/** The start of a line break's tag, of a block's opening or closing tag, and of any tag ("<" and a letter, "/", "!" or "?", as in a browser). */
+const BREAK_TAG = /<br\b/gi;
+const BLOCK_TAG = /<\/?(?:p|div|li|tr|td|th|h[1-6]|blockquote|table|section|article|header|footer|pre|ul|ol|dl|dt|dd|hr)\b/gi;
+const ANY_TAG = /<[a-z\/!?]/gi;
+
+/**
+ * Converts an HTML body to plain text, keeping line breaks at block ends. The
+ * sender writes the HTML, so each step must take time in proportion to its
+ * length, also when tags, quotes or elements are never closed.
+ */
 export function htmlToText(html: string, options: { everyTagBreaks?: boolean } = {}): string {
-  const converted = html
-    // Raw-text elements first: a "<!--" inside one starts no comment.
-    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
-    .replace(/<!--(?:-?>|[\s\S]*?(?:--!?>|$))/g, "")
-    .replace(/<br\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi, "\n")
-    .replace(/<\/?(p|div|li|tr|td|th|h[1-6]|blockquote|table|section|article|header|footer|pre|ul|ol|dl|dt|dd|hr)\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi, "\n")
-    // A tag starts only with "<" and a letter, "/", "!" or "?", as in a browser.
-    .replace(/<[a-z\/!?](?:[^>"']|"[^"]*"|'[^']*')*>/gi, options.everyTagBreaks ? "\n" : "")
-    .replace(/&#(\d+);?|&#x([0-9a-f]+);?|&([a-z]+);?/gi, decodeEntity)
+  // Raw-text elements first: a "<!--" inside one starts no comment.
+  let text = withoutRawText(html).replace(/<!--(?:-?>|[\s\S]*?(?:--!?>|$))/g, "");
+  text = replaceTags(text, BREAK_TAG, "\n");
+  text = replaceTags(text, BLOCK_TAG, "\n");
+  text = replaceTags(text, ANY_TAG, options.everyTagBreaks ? "\n" : "");
+  return decodeEntities(text)
     .replace(INVISIBLE, "")
-    .replace(/[ \t]+\n/g, "\n")
+    // A match starts only where a run of spaces does, so a long run is read once.
+    .replace(/(?<![ \t])[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-  return converted;
+}
+
+/** Drops each script and style element with its content; one that is never closed stays. */
+function withoutRawText(html: string): string {
+  const open = /<(script|style)\b/gi;
+  const unclosed = new Set<string>();
+  const kept: string[] = [];
+  let from = 0;
+  for (let start = open.exec(html); start; start = open.exec(html)) {
+    const name = start[1]!.toLowerCase();
+    // Nothing closes this name further on, so don't search the rest again.
+    if (unclosed.has(name)) continue;
+    const tagEnds = html.indexOf(">", open.lastIndex);
+    if (tagEnds < 0) break;
+    const close = name === "script" ? /<\/script\s*>/gi : /<\/style\s*>/gi;
+    close.lastIndex = tagEnds + 1;
+    if (!close.exec(html)) {
+      unclosed.add(name);
+      continue;
+    }
+    kept.push(html.slice(from, start.index));
+    from = open.lastIndex = close.lastIndex;
+  }
+  return kept.join("") + html.slice(from);
+}
+
+/** Replaces each whole tag whose start matches `opening`; one that never ends stays as written. */
+function replaceTags(html: string, opening: RegExp, replacement: string): string {
+  const open = new RegExp(opening.source, opening.flags);
+  const seen = new Uint8Array(html.length);
+  const kept: string[] = [];
+  let from = 0;
+  for (let start = open.exec(html); start; start = open.exec(html)) {
+    const end = tagEnd(html, start.index, seen);
+    if (end < 0) continue;
+    kept.push(html.slice(from, start.index), replacement);
+    from = open.lastIndex = end + 1;
+  }
+  return kept.join("") + html.slice(from);
 }
 
 /** Zero-width, soft-hyphen and similar characters a client renders as nothing. */

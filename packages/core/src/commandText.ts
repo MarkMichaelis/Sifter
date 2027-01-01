@@ -28,6 +28,10 @@ const QUOTE_MARKERS: RegExp[] = [
   /^_{10,}\s*$/m,
 ];
 
+/** A lone carriage return, or a Unicode line or paragraph separator. */
+const OTHER_BREAK = /[\r\u2028\u2029]/g;
+const isQuoted = (line: string) => line.trimStart().startsWith(">");
+
 export interface ExtractedCommand {
   /** The user's own words. */
   text: string;
@@ -41,7 +45,13 @@ export interface ExtractedCommand {
  * a quoted original was found.
  */
 export function extractCommand(body: string): ExtractedCommand {
-  let text = body.replace(/\r\n/g, "\n");
+  // "^" in the markers matches after these breaks too, so they become real ones. In a quoted line the sender
+  // wrote them, and what follows is still the quote, so there they become spaces.
+  let text = body
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(OTHER_BREAK, isQuoted(line) ? " " : "\n"))
+    .join("\n");
   let cut = findAttribution(text);
   for (const marker of QUOTE_MARKERS) {
     const match = marker.exec(text);
@@ -54,7 +64,7 @@ export function extractCommand(body: string): ExtractedCommand {
   if (signature >= 0) text = text.slice(0, signature);
   const result = text
     .split("\n")
-    .filter((line) => !line.trimStart().startsWith(">"))
+    .filter((line) => !isQuoted(line))
     .join("\n")
     .trim();
   return { text: result, quoteFound: cut >= 0 || hasQuoteLines };
