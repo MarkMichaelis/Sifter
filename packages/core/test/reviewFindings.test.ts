@@ -185,7 +185,8 @@ describe("finding 9: confirm and apply", () => {
       "isnt new mail only possible?", "Archive these. wouldnt new mail only be better?", "Aren't new messages only affected?", "Won't new mail only be safer?", "Couldn't new mail only work?",
       // Any object of "only apply", and none.
       "only apply my label to new mail", "only apply a label to new mail", "only apply the Acme Corp receipts label to new mail", "only apply labels to new mail",
-      "only apply the To Do label to new mail", "only apply the Sales and Marketing label to new mail", "only apply the Waiting for Reply label to new mail", "only apply this and that to new mail", "only apply the Old Navy label to new mail", "only apply a b c d e f g h to new mail",
+      "only apply the To Do label to new mail", "only apply the Sales and Marketing label to new mail", "only apply the Waiting for Reply label to new mail", "only apply this and that to new mail", "only apply this existing rule to new mail", "only applies the existing filter to future messages",
+      "only apply the inbox label to new mail", "only apply the Not Spam label to new mail", "only apply the Old Mail label to new mail", "only apply a b c d e f g h to new mail",
       "only apply the Acme Corp monthly billing receipts label to new mail", 'only apply the "Acme Corp" label to new mail', "only apply new mail", "only apply new mail, thanks",
       "maybe not\nsimply new mail only",
     ]) {
