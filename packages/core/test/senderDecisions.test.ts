@@ -210,6 +210,8 @@ describe("the criteria suggested for a message", () => {
   it.each([
     ["real.example", "real.example"],
     ["mail.real.example", "real.example"],
+    // A name under a public suffix is someone's own domain, whose own signature counts.
+    ["shop.myshopify.com", "shop.myshopify.com"],
   ])("widens an automated sender at %s to its domain when %s signed it", (domain, signer) => {
     const address = `noreply@${domain}`;
     expect(suggestMatch({ ...automated, address, domain, signingDomains: ["other.example", signer] })).toEqual({
@@ -228,6 +230,9 @@ describe("the criteria suggested for a message", () => {
     ["the signer's name only ends the same way", { ...automated, signingDomains: ["unreal.example", "l.example"] }],
     ["a person sent it", { ...automated, address: "ann@real.example", signingDomains: ["real.example"] }],
     ["many senders share the domain", { ...automated, address: "noreply@x.substack.com", domain: "x.substack.com", signingDomains: ["substack.com"] }],
+    ["the platform it is hosted on signed it", { ...automated, address: "noreply@shop.myshopify.com", domain: "shop.myshopify.com", signingDomains: ["myshopify.com"] }],
+    ["the domain is a public suffix that signs its own mail", { ...automated, address: "noreply@myshopify.com", domain: "myshopify.com", signingDomains: ["myshopify.com"] }],
+    ["the domain is a public suffix its parent signed for", { ...automated, address: "noreply@s3.dualstack.us-east-1.amazonaws.com", domain: "s3.dualstack.us-east-1.amazonaws.com", signingDomains: ["dualstack.us-east-1.amazonaws.com"] }],
     ["the domain is unknown", { ...base, address: "noreply@real.example", signingDomains: ["real.example"] }],
   ])("matches only the exact address when %s", (_why, identity) => {
     expect(suggestMatch(identity)).toEqual({
