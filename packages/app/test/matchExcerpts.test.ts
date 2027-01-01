@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findMatches, matchTerms } from "../src/preview.js";
+import { findMatches, matchTerms, MAX_MATCH_BODY } from "../src/preview.js";
 
 const shown = (excerpt: { text: string; hit: boolean }[]) => excerpt.map((s) => (s.hit ? `[${s.text}]` : s.text)).join("");
 
@@ -52,7 +52,45 @@ describe("findMatches with hostile or awkward text (#158 review)", () => {
   });
 });
 
+describe("findMatches, the excerpts themselves (#160)", () => {
+  it("doesn't show the same words again when the next excerpt starts where the last one ended", () => {
+    const body = `holiday ${"a1 ".repeat(19)}filler holiday ${"b2 ".repeat(40)}`;
+    const found = findMatches("", body, ["holiday"]);
+    expect(found.count).toBe(2);
+    const all = found.excerpts.map(shown).join(" ");
+    expect(all.match(/a1/g)).toHaveLength(19);
+    expect(all.match(/\[holiday\]/g)).toHaveLength(2);
+  });
+
+  it("shows every match it counts while there are excerpts left, with no spaces between them too", () => {
+    for (const gap of [0, 1, 20, 55, 60, 61, 90]) {
+      const found = findMatches("", `see ${`holiday/${"x".repeat(gap)}-`.repeat(3)}end and more words after it`, ["holiday"]);
+      expect(found.excerpts.flat().filter((p) => p.hit)).toHaveLength(found.count);
+    }
+  });
+
+  it("cuts the subject and the body without splitting a character in two", () => {
+    const found = findMatches(`${"x".repeat(299)}\u{1f600}`, "", ["holiday"]);
+    expect(found.subject.map((p) => p.text).join("").isWellFormed()).toBe(true);
+    const body = findMatches("", `holiday ${"y".repeat(MAX_MATCH_BODY - 9)}\u{1f600}`, ["holiday"]);
+    expect(body.excerpts.flat().every((p) => p.text.isWellFormed())).toBe(true);
+  });
+});
+
 describe("matchTerms", () => {
+  it("leaves out what is negated right after a bracket, and a negated group with groups in it (#160)", () => {
+    expect(matchTerms(["(-spam holiday)", "{-promo sale}"])).toEqual(["holiday", "sale"]);
+    expect(matchTerms(["invoice -(foo (bar baz) qux) receipt"])).toEqual(["invoice", "receipt"]);
+    expect(matchTerms(['-{foo "bar) baz" (qux)} receipt'])).toEqual(["receipt"]);
+    expect(matchTerms(['subject:(foo bar) -from:"a b" receipt'])).toEqual(["receipt"]);
+  });
+
+  it("keeps a quoted phrase whole: its dashes, times and links are words to find (#160)", () => {
+    expect(matchTerms(['"save -now" "starts 10:30" "see https://shop.example/a"'])).toEqual(["save", "now", "starts", "10:30", "see", "https://shop.example/a"]);
+    expect(matchTerms(["price - drop"])).toEqual(["price", "drop"]);
+    expect(matchTerms(["before-after 10:30"])).toEqual(["before-after", "10:30"]);
+  });
+
   it("reads Gmail search syntax: drops AND, AROUND, operators and everything negated, and strips + and punctuation", () => {
     expect(matchTerms(['invoice AROUND 12 receipt', '2026', '"room AROUND 25"'])).toEqual(["invoice", "receipt", "2026", "room", "25"]);
     expect(matchTerms(['invoice AND receipt -"foo bar" -(baz qux) -{x1 y1} subject:hello +exact holiday, a AROUND 5 b2'])).toEqual(["invoice", "receipt", "exact", "holiday", "b2"]);

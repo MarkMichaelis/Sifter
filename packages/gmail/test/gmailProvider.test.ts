@@ -663,6 +663,21 @@ describe("GmailProvider.send", () => {
     expect(decode(parts[2]!)).toBe("<p>Rich café</p>");
   });
 
+  it("breaks every line of both parts with CRLF and at most 76 characters, also when the last line is full (#146)", async () => {
+    const { provider, requests } = harness([at("POST", "/messages/send", () => json({ id: "s1", threadId: "t1" }))]);
+    // 57 bytes are 76 characters of base64, so both parts end in a full line.
+    const text = "a".repeat(114);
+    const html = `<p>${"b".repeat(50)}</p>`;
+    expect(Buffer.from(text).toString("base64").length % 76).toBe(0);
+    expect(Buffer.from(html).toString("base64").length % 76).toBe(0);
+    await provider.send({ to: [ACCOUNT], subject: "Hi", text, html });
+    const raw = Buffer.from((requests[0]?.body as { raw: string }).raw, "base64url").toString("utf8");
+    expect(raw.replace(/\r\n/g, "")).not.toMatch(/[\r\n]/);
+    const bodies = raw.split(/--=_sifter_[0-9a-f]+/).slice(1, 3).map((part) => part.split("\r\n\r\n")[1]!);
+    for (const line of bodies.flatMap((b) => b.split("\r\n"))) expect(line.length).toBeLessThanOrEqual(76);
+    expect(bodies.map((b) => Buffer.from(b, "base64").toString("utf8"))).toEqual([text, html]);
+  });
+
   it("does not resend after a server error, which could duplicate the reply", async () => {
     let calls = 0;
     const { provider } = harness([at("POST", "/messages/send", () => (calls++, json({ error: {} }, 503)))]);

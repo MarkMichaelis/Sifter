@@ -70,8 +70,6 @@ export async function buildPreview(mail: MailProvider, ctx: CallerContext, crite
     // Gmail can't count these, so the total is what Sifter found among the newest it checked.
     const found = await sifterMatches(mail, criteria, { max: SIFTER_PREVIEW_SCAN, includeTrash: true, headers: headerNames });
     messages = found.messages.slice(0, PREVIEW_ROWS);
-    // The body is read only to show where the rule's words are in it (#158).
-    if (criteria.hasWords) messages = (await Promise.all(messages.map(async (m) => (await getIfExists(mail, m.id, headerNames, true)) ?? m)));
     total = found.messages.length;
     if (found.scanned >= SIFTER_PREVIEW_SCAN) checkedNewest = found.scanned;
   } else {
@@ -161,6 +159,11 @@ export function snippetAround(text: string, terms: string[], wordsEachSide = 6):
   return undefined;
 }
 
+/** At most `max` characters of a text, never half of a character that takes two (an emoji, say). */
+export function cutText(text: string, max: number): string {
+  return text.length <= max ? text : text.slice(0, max).replace(/[\ud800-\udbff]$/, "");
+}
+
 /** An excerpt as plain text, its matches wrapped in **. */
 const marked = (parts: MatchSegment[]) => parts.map((p) => (p.hit ? `**${p.text}**` : p.text)).join("");
 
@@ -189,17 +192,49 @@ const MAX_MATCH_SUBJECT = 300;
 /** Gmail search words that join or place terms rather than being searched for. */
 const SEARCH_KEYWORDS = new Set(["OR", "AND", "AROUND"]);
 
+/** One piece of a Gmail search: a quoted phrase, a bracket, a dash that negates the phrase or group after it, or a word. */
+const SEARCH_TOKENS = /"[^"]*"?|[(){}]|-(?=["({])|[^\s"(){}]+/g;
+/** A word that is an operator, such as subject:x, and not a link. */
+const OPERATOR = /^-?[a-z_]+:(?!\/\/)/i;
+
 /**
- * The words of a Gmail search to look for: whatever is negated (-word, -"a phrase", -(a group), -{a group}) is left
- * out, as are OR, AND, AROUND, operators such as subject:x, numbers after AROUND and one-letter words; a leading +
- * and punctuation at the edges are stripped.
+ * The words of a Gmail search to look for: whatever is negated (-word, -"a phrase", -(a group), -{a group}, with any
+ * groups inside it) is left out, as are OR, AND, AROUND and the number after it, operators such as subject:x with their
+ * value, and one-letter words; a leading + and punctuation at the edges are stripped. Inside a quoted phrase a dash or
+ * a colon is just text.
  */
 export function matchTerms(words: string[]): string[] {
   return words
-    .flatMap((w) => w.replace(/(^|\s)-("[^"]*"?|\([^)]*\)?|\{[^}]*\}?|\S+)/g, " ").replace(/"[^"]*"|(^|[\s({])AROUND\s+\d+(?=$|[\s)}])/g, (match, boundary) => boundary === undefined ? match : boundary + " ").replace(/["(){}]/g, " ").split(/\s+/))
-    .filter((w) => !SEARCH_KEYWORDS.has(w) && !w.includes(":"))
+    .flatMap(searchedWords)
+    .filter((w) => !SEARCH_KEYWORDS.has(w))
     .map((w) => w.replace(/^\+/, "").replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
     .filter((w) => w.length > 1 && w.length <= MAX_TERM);
+}
+
+function searchedWords(search: string): string[] {
+  const kept: string[] = [];
+  // How many brackets deep in a group that is left out, and whether the next phrase or group is.
+  let skipped = 0;
+  let skipNext = false;
+  let previous = "";
+  for (const match of search.matchAll(SEARCH_TOKENS)) {
+    const token = match[0];
+    const skip = skipNext || skipped > 0;
+    skipNext = false;
+    if (token === "(" || token === "{") {
+      if (skip) skipped++;
+    } else if (token === ")" || token === "}") {
+      if (skipped) skipped--;
+    } else if (token === "-") skipNext = /["({]/.test(search[match.index + 1] ?? "");
+    else if (token.startsWith('"')) {
+      if (!skip) kept.push(...token.split(/["(){}\s]+/));
+    } else if (OPERATOR.test(token) || token.startsWith("-")) {
+      // subject:(a b) and from:"a b": the value goes with its operator.
+      skipNext = token.endsWith(":") && /["({]/.test(search[match.index + token.length] ?? "");
+    } else if (!skip && !(previous === "AROUND" && /^\d+$/.test(token))) kept.push(token);
+    previous = token;
+  }
+  return kept;
 }
 
 /**
@@ -234,17 +269,17 @@ function segments(text: string, start: number, end: number, hits: Array<{ start:
  * short, however long the sender's words are, so a preview always fits its stored record.
  */
 export function findMatches(rawSubject: string, body: string, terms: string[], subjectTerms: string[] = terms): FoundMatches {
-  const subject = rawSubject.slice(0, MAX_MATCH_SUBJECT);
-  const text = body.slice(0, MAX_MATCH_BODY).replace(/\s+/g, " ").trim();
+  const subject = cutText(rawSubject, MAX_MATCH_SUBJECT);
+  const text = cutText(body, MAX_MATCH_BODY).replace(/\s+/g, " ").trim();
   const subjectHits = hitsIn(subject, subjectTerms);
   const bodyHits = hitsIn(text, terms);
   const excerpts: MatchSegment[][] = [];
-  let covered = -1;
+  let covered = 0;
   for (const hit of bodyHits) {
     if (excerpts.length >= MAX_EXCERPTS) break;
     if (hit.start < covered) continue;
-    // About EXCERPT_SIDE characters each side, widened to whole words.
-    let start = Math.max(0, hit.start - EXCERPT_SIDE);
+    // About EXCERPT_SIDE characters each side, cut to whole words, and never what the excerpt before it shows.
+    let start = Math.max(covered, hit.start - EXCERPT_SIDE);
     if (start > 0) {
       // Start after a space before the match, or at the match itself when there is none (a long link, say).
       const space = text.indexOf(" ", start);
