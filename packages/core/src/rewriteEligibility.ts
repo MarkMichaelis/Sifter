@@ -16,9 +16,11 @@ export type RewriteEligibility =
  * rewriter's sender's, that signature covers To, To names the account, and
  * its Date is within a day of when it was received.
  *
- * Gmail's stamp names a passing signature by its selector and the start of
- * its `b=` value, so the signature itself is found by those and read for the
- * headers it covers. A signature over part of the body (`l=`) doesn't count:
+ * Gmail's stamp names a passing signature by its identity (`i=`), its
+ * selector and the start of its `b=` value, so the signature itself is found
+ * by those and read for the headers it covers. The identity must be in the
+ * signature's own domain: the sender can add a second, forged signature that
+ * copies the selector and the start of `b=` from one that passes. A signature over part of the body (`l=`) doesn't count:
  * anyone could add to the rest.
  */
 export function rewriteEligibility(headers: HeaderMap, options: { senderDomains: readonly string[]; addresses: readonly string[]; receivedAt: number }): RewriteEligibility {
@@ -55,20 +57,30 @@ function passingSignatures(headers: HeaderMap): Signature[] {
   const stamp = allHeaders(headers, "Authentication-Results")[0] ?? "";
   if (!/^\s*mx\.google\.com\s*;/i.test(stamp)) return [];
   const passed = stamp
+    // A quoted value with a space or ";" in it could pose as a result of its own.
+    .replace(/"([^"]*)"/g, (_, value: string) => (/[\s;]/.test(value) ? "?" : value))
     .split(";")
     .filter((part) => /^\s*dkim=pass\b/i.test(part))
     .flatMap((part) => {
-      const selector = /\bheader\.s=([^\s;]+)/i.exec(part)?.[1]?.toLowerCase();
-      const start = /\bheader\.b="?([A-Za-z0-9+\/=]{6,})"?/i.exec(part)?.[1];
-      return selector && start ? [{ selector, start }] : [];
+      const identity = /^[^@]*@([^@]+)$/.exec(stamped(part, "i") ?? "")?.[1]?.toLowerCase();
+      const selector = stamped(part, "s")?.toLowerCase();
+      const start = /^[A-Za-z0-9+\/=]{6,}$/.exec(stamped(part, "b") ?? "")?.[0];
+      return identity && selector && start ? [{ identity, selector, start }] : [];
     });
   return allHeaders(headers, "DKIM-Signature").flatMap((value) => {
     const tags = tagsOf(value);
     const domain = tags.get("d")?.toLowerCase();
     const covers = new Set((tags.get("h") ?? "").split(":").map((h) => h.trim().toLowerCase()));
-    const isPassed = passed.some((p) => p.selector === tags.get("s")?.toLowerCase() && tags.get("b")?.startsWith(p.start));
-    return domain && isPassed && !tags.has("l") ? [{ domain, covers }] : [];
+    if (!domain) return [];
+    const isPassed = passed.some((p) => (p.identity === domain || p.identity.endsWith(`.${domain}`)) && p.selector === tags.get("s")?.toLowerCase() && tags.get("b")?.startsWith(p.start));
+    return isPassed && !tags.has("l") ? [{ domain, covers }] : [];
   });
+}
+
+/** A `header.<tag>=` value of one result in a stamp; undefined unless it is there exactly once. */
+function stamped(part: string, tag: "i" | "s" | "b"): string | undefined {
+  const values = [...part.matchAll(new RegExp(`(?:^|\\s)header\\.${tag}=(\\S*)`, "gi"))];
+  return values.length === 1 ? values[0]![1] : undefined;
 }
 
 /** A DKIM header's `name=value` tags, without the spaces folding adds. */

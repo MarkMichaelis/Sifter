@@ -41,6 +41,7 @@ describe("reading an email's body", () => {
     ["no boundary", Buffer.from("Content-Type: multipart/mixed\r\n\r\nx"), "boundary"],
     ["bytes that aren't in its charset", Buffer.from("Content-Type: text/html; charset=utf-8\r\n\r\n\xe9", "latin1"), "charset"],
     ["a broken quoted-printable body", Buffer.from("Content-Type: text/html\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n=ZZ"), "quoted-printable"],
+    ["a header line of spaces, where some readers end the headers", Buffer.from("Content-Type: text/html\r\n \r\nX-A: b\r\n\r\nx"), "header-line"],
     ["an unknown encoding", Buffer.from("Content-Type: text/html\r\nContent-Transfer-Encoding: x-new\r\n\r\nx"), "transfer-encoding"],
   ])("refuses %s", (_, raw, expected) => {
     expect(reason(() => readMimeParts(raw))).toBe(expected);

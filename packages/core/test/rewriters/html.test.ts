@@ -34,6 +34,15 @@ describe("parseHtml", () => {
     expect(check(() => parseHtml('<a href="x>y'))).toBe("html-unclosed-tag");
     expect(check(() => parseHtml("<style>a"))).toBe("html-unclosed-element");
     expect(check(() => parseHtml("<svg><a></a></svg>"))).toBe("html-unreadable-element");
+    expect(check(() => parseHtml("<noscript><a></noscript>"))).toBe("html-unreadable-element");
+    // A browser doesn't end this script at its first closing tag.
+    expect(check(() => parseHtml("<script><!--<script></script>"))).toBe("html-unreadable-element");
+  });
+
+  it("counts as spaces only what a browser does", () => {
+    const [table] = parseHtml('<table x=\u00a0"></table></div><table>">').tokens;
+    expect([...table!.attributes]).toEqual([["x", '\u00a0"']]);
+    expect(parseHtml("<a\u00a0b>").tokens[0]!.name).toBe("a\u00a0b");
   });
 
   it("counts only the first of two attributes with one name", () => {

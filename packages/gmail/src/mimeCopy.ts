@@ -148,6 +148,8 @@ function readHeaders(source: string, start: number, end: number): { headers: Hea
     const lineEnd = newline < 0 || newline >= end ? end : newline + 1;
     const line = source.slice(at, lineEnd).replace(/\r?\n$/, "");
     if (!line) return { headers, bodyStart: lineEnd };
+    // Some readers end the headers at a line of spaces, others fold it into the field above.
+    if (!line.trim()) throw new MimeError("header-line");
     const last = headers.at(-1);
     if (/^[ \t]/.test(line) && last) {
       last.value += ` ${line.trim()}`;

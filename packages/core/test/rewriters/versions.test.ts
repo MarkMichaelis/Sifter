@@ -10,7 +10,7 @@ const folder = resolve(import.meta.dirname, "../../src/rewriters");
 function sourcesOf(file: string, found = new Set<string>()): Set<string> {
   if (found.has(file)) return found;
   found.add(file);
-  for (const [, from] of readFileSync(file, "utf8").matchAll(/\bfrom\s*"([^"]+)"|\bimport\s*\(?\s*"([^"]+)"/g)) {
+  for (const [, from] of readFileSync(file, "utf8").matchAll(/\bfrom\s*["']([^"']+)["']|\bimport\s*\(?\s*["']([^"']+)["']/g)) {
     // Another package's code could change without the version, so a rewriter and the shared code use none.
     if (!from?.startsWith("./")) throw new Error(`${relative(folder, file)} imports ${from ?? "a module dynamically"}; rewriters import only files of this folder.`);
     sourcesOf(join(dirname(file), from.replace(/\.js$/, ".ts")), found);

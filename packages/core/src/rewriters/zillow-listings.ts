@@ -13,8 +13,8 @@ const TRACKING_HOST = "click.mail.zillow.com";
 const SITE_HOST = "www.zillow.com";
 /** A path step that holds a listing ID. */
 const LISTING_STEP = /^(\d{1,15})_zpid$/;
-/** A listing ID anywhere, its "/" perhaps escaped; used only to find one the links don't explain. */
-const ANY_LISTING = /(\d+)_zpid/g;
+/** A listing ID anywhere; used only to find one the links don't explain. */
+const ANY_LISTING = /(?<!\d)(\d+)_zpid/gi;
 
 /**
  * Shows each home once: removes every listing card whose home an earlier
@@ -74,7 +74,14 @@ function findCards(document: HtmlDocument): RewriteBlock[] {
   return cards;
 }
 
-function ids(text: string): Set<string> {
+/** Every listing ID in some source, also one written in character references or percent escapes, however often escaped. */
+function ids(source: string): Set<string> {
+  const ascii = (code: number, written: string) => (code >= 0x20 && code < 0x7f ? String.fromCharCode(code) : written);
+  const text = source
+    .replace(/&#(?:x0*([0-9a-f]{1,6})|0*(\d{1,7}));?/gi, (written, hex?: string, decimal?: string) => ascii(hex ? parseInt(hex, 16) : Number(decimal), written))
+    .replace(/&(?:lowbar|UnderBar);/g, "_")
+    .replace(/&percnt;/g, "%")
+    .replace(/%(?:25)*([2-7][0-9a-f])/gi, (written, hex: string) => ascii(parseInt(hex, 16), written));
   return new Set([...text.matchAll(ANY_LISTING)].map((m) => m[1]!));
 }
 
@@ -172,8 +179,8 @@ function matchText(cards: readonly RewriteBlock[], text: string): void {
     const introduced = first > 0 && MASTHEAD_RULE.test(lines[first - 1]!.text);
     first = skipBlank(lines, first);
     if (introduced) {
-      while (lines[first]!.text) first++;
-      first = skipBlank(lines, first);
+      while (first < i && lines[first]!.text) first++;
+      first = Math.min(skipBlank(lines, first), i);
     }
     // A card shows its size ("3 bd | 2 ba | 1,200 sqft") once, and holds no other link.
     const body = lines.slice(first, i);

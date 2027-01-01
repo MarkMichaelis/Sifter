@@ -1,4 +1,4 @@
-import { LayoutError, parseHtml, VOID_ELEMENTS, type HtmlDocument } from "./html.js";
+import { LayoutError, parseHtml, VOID_ELEMENTS, type HtmlDocument, type HtmlToken } from "./html.js";
 
 /** A run of a part's decoded content: `[start, end)`, in UTF-16 units. */
 export interface Range {
@@ -108,12 +108,14 @@ function failed(error: unknown): RewriteDecision {
 function findChecked(rewriter: Rewriter, document: HtmlDocument, text: string | undefined): RewriteBlock[] {
   const blocks = rewriter.findBlocks(document, text);
   const starts = new Map(document.tokens.map((t, i) => [t.start, i]));
+  const places = unsafePlaces(document);
   let htmlEnd = 0;
   let textEnd = 0;
   for (const block of blocks) {
     if (block.html.start < htmlEnd || block.html.end <= block.html.start) throw new LayoutError("html-block-order");
     htmlEnd = block.html.end;
     if (!isWholeElements(document, starts, block.html)) throw new LayoutError("html-block-not-whole");
+    if (places.has(block.html.start)) throw new LayoutError("html-block-place");
     if (!block.text) continue;
     if (text === undefined || block.text.start < textEnd || block.text.end <= block.text.start) throw new LayoutError("text-block-order");
     textEnd = block.text.end;
@@ -121,6 +123,38 @@ function findChecked(rewriter: Rewriter, document: HtmlDocument, text: string | 
     if (!wholeLines) throw new LayoutError("text-block-not-whole");
   }
   return blocks;
+}
+
+/** Elements a table can't be directly inside: a browser closes them, or moves the table out. */
+const NO_TABLE_INSIDE = new Set(["p", "table", "thead", "tbody", "tfoot", "tr", "colgroup", "caption", "head"]);
+/** Elements that end the search for an open paragraph. */
+const SCOPES = new Set(["td", "th", "table", "caption"]);
+
+/**
+ * Where a tag starts at which a browser would first close an open paragraph
+ * or table. Removing a block from there would leave that element open around
+ * what follows, perhaps with a style that hides it.
+ */
+function unsafePlaces(document: HtmlDocument): Set<number> {
+  const places = new Set<number>();
+  const open: { name: string; inParagraph: boolean }[] = [];
+  const counts = new Map<string, number>();
+  for (const token of document.tokens) {
+    if (token.kind === "open") {
+      const parent = open.at(-1);
+      if (parent && (parent.inParagraph || NO_TABLE_INSIDE.has(parent.name))) places.add(token.start);
+      if (VOID_ELEMENTS.has(token.name)) continue;
+      open.push({ name: token.name, inParagraph: token.name === "p" || (!SCOPES.has(token.name) && !!parent?.inParagraph) });
+      counts.set(token.name, (counts.get(token.name) ?? 0) + 1);
+    } else if (token.kind === "close" && counts.get(token.name)) {
+      let closed;
+      do {
+        closed = open.pop()!.name;
+        counts.set(closed, counts.get(closed)! - 1);
+      } while (closed !== token.name);
+    }
+  }
+  return places;
 }
 
 /** Whether a range holds only whole elements, with at most spaces between them. */
@@ -188,6 +222,26 @@ function without(source: string, blocks: readonly RewriteBlock[], gone: Readonly
   return kept.join("");
 }
 
+/**
+ * Whether two runs of tokens read the same: the same tags and comments with
+ * the same text between them. Joining their source isn't enough, because a
+ * loose "<" can start a tag with what follows once a block between is gone.
+ */
+function isSameContent(aSource: string, a: readonly HtmlToken[], bSource: string, b: readonly HtmlToken[]): boolean {
+  const read = (source: string, tokens: readonly HtmlToken[]) => {
+    const runs: { kind: HtmlToken["kind"]; source: string }[] = [];
+    for (const token of tokens) {
+      const slice = source.slice(token.start, token.end);
+      const last = runs.at(-1);
+      if (token.kind === "text" && last?.kind === "text") last.source += slice;
+      else runs.push({ kind: token.kind, source: slice });
+    }
+    return runs;
+  };
+  const [x, y] = [read(aSource, a), read(bSource, b)];
+  return x.length === y.length && x.every((run, i) => run.kind === y[i]!.kind && run.source === y[i]!.source);
+}
+
 /** Reads the copy afresh and compares it with the original, token by token and line by line. */
 function checkCopy(
   rewriter: Rewriter,
@@ -203,15 +257,15 @@ function checkCopy(
   const removedRanges = blocks.flatMap((b, i) => (gone.has(i) ? [b.html] : []));
   // The original's tokens outside the removed blocks, and the copy's outside the note, must be the same content.
   let range = 0;
-  const expected: string[] = [];
+  const outside: HtmlToken[] = [];
   for (const token of document.tokens) {
     while (removedRanges[range] && token.start >= removedRanges[range]!.end) range++;
     const current = removedRanges[range];
-    if (!current || token.start < current.start) expected.push(original.html.slice(token.start, token.end));
+    if (!current || token.start < current.start) outside.push(token);
   }
   const noteAt = copy.html.lastIndexOf(noteHtml);
-  const actual = copied.tokens.flatMap((t) => (t.start >= noteAt && t.end <= noteAt + noteHtml.length ? [] : [copy.html.slice(t.start, t.end)]));
-  if (noteAt < 0 || expected.join("") !== actual.join("")) throw new LayoutError("html-content-changed");
+  const actual = copied.tokens.filter((t) => t.start < noteAt || t.end > noteAt + noteHtml.length);
+  if (noteAt < 0 || !isSameContent(original.html, outside, copy.html, actual)) throw new LayoutError("html-content-changed");
   if (rewriter.templateOf(copied) !== rewriter.templateOf(document)) throw new LayoutError("copy-template");
 
   if (original.text !== undefined) {
