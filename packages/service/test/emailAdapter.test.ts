@@ -2041,6 +2041,16 @@ describe("a correction: a reply to your own earlier command (#216)", () => {
     expect(t.mail.sent.at(-1)?.text).toContain("Reply to the original email instead");
   });
 
+  it("gives an answer no email, rather than one of your own commands, when the chain before the question is longer than that", async () => {
+    const t = setup([createRule]);
+    let last = t.command("Archive this sender");
+    for (let i = 0; i < 21; i++) last = t.command(`Correction ${i}`, { inReplyTo: await t.messageIdOf(last) });
+    t.mail.addMessage({ threadId: "t1", labelIds: ["SENT"], headers: { From: "user@example.com", "Message-ID": "<sifter-q@mail.example.com>", "X-Sifter-Command": last, "X-Sifter-Asked": last, "X-Sifter-Kind": "asked" }, text: "Which label?" });
+    await t.run(t.command("Receipts", { inReplyTo: "<sifter-q@mail.example.com>" }));
+    expect(t.requests[0]?.earlier).toHaveLength(5);
+    expect(t.requests[0]?.repliedTo).toBeUndefined();
+  });
+
   it("is followed back through corrections, questions and previews to the first command", async () => {
     const ask: Interpretation = { intent: "unclear", question: "Which label?" };
     const t = setup([ask, createRule, { ...createRule, intent: "revise" }, createRule, createRule]);
