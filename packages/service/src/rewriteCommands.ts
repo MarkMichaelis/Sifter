@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { AiOutputError, type AiClient, type RewriteDraftRequest } from "@sifter/ai";
-import { DraftError, rewriterNamed, withoutSignOff, type RewriteDraft, type Rewriter } from "@sifter/core";
-import { PlanError, type CallerContext, type ListedRewrite, type PlannedRewrite, type RewriteChange, type RewriteNotice, type Rewrites, type RewriteSample, type SampleRefusal, type TriedEmail } from "@sifter/app";
+import { AiOutputError, type AiClient, type DraftedRewrite, type RewriteDraftRequest } from "@sifter/ai";
+import { DraftError, rewriterNamed, withoutSignOff, type Rewriter } from "@sifter/core";
+import { PlanError, WOULD_TRASH_LABEL, type CallerContext, type ListedRewrite, type PlannedRewrite, type RewriteChange, type OwedRewriteNotice, type RewriteNotice, type Rewrites, type RewriteSample, type SampleRefusal, type TriedEmail } from "@sifter/app";
 import type { MailProvider, MessageHeader } from "@sifter/gmail";
 import { COMMAND_TAGS, SIFTER_COMMAND_HEADER, SIFTER_KIND_HEADER, SIFTER_REWRITE_HEADER, type Command } from "./commandIntake.js";
 import { isPermanent } from "./permanent.js";
@@ -86,14 +86,16 @@ async function draftAndPreview(ai: AiClient, rewrites: Rewrites, ctx: CallerCont
   if (blocked) return refused(blocked);
   const asked = about.asked.slice(-MAX_ASKED).map((text) => text.slice(0, MAX_ASKED_CHARS));
   let planned: PlannedRewrite | string = NO_DRAFT;
-  let previous: RewriteDraftRequest["previous"] = replaces?.definition ? { draft: draftOf(replaces.definition) } : undefined;
+  let previous: RewriteDraftRequest["previous"] = replaces?.definition ? { draft: draftedBefore(replaces) } : undefined;
   // A draft that a check refuses gets one more try, with the reason.
   for (let tries = 0; tries < 2 && typeof planned === "string"; tries++) {
     const drafted = await draft(ai, { commands: asked, sample: sample.outline, ...(previous ? { previous } : {}) });
     if (drafted === undefined) return refused(CANNOT);
     try {
       if (drafted === "schema") throw new DraftError(drafted);
-      planned = await rewrites.planPersonal(ctx, drafted, sample, { changeId: command.messageId, sampleId, asked: [...asked], ...(replaces ? { replaces: replaces.id } : {}) });
+      // Only the owner's own words may lead to Trash, whatever the AI makes of them.
+      const trash = drafted.trash && asked.some((text) => TRASH_WORDS.test(text));
+      planned = await rewrites.planPersonal(ctx, drafted.draft, sample, { trash, changeId: command.messageId, sampleId, asked: [...asked], ...(replaces ? { replaces: replaces.id } : {}) });
     } catch (error) {
       if (!(error instanceof DraftError)) throw error;
       planned = problemOf(error.check);
@@ -105,10 +107,15 @@ async function draftAndPreview(ai: AiClient, rewrites: Rewrites, ctx: CallerCont
 }
 
 /** What the AI is shown of an earlier draft: not whose mail it is for. */
-const draftOf = ({ markers, blocks, operation }: NonNullable<RewriteChange["definition"]>) => ({ markers, blocks, operation });
+function draftedBefore({ definition, trash }: RewriteChange): DraftedRewrite {
+  const { markers, blocks, operation } = definition!;
+  return { draft: { markers, blocks, operation }, trash: trash !== undefined };
+}
+
+const TRASH_WORDS = /\b(?:trash|delet(?:e|es|ed|ing)|bin|discard|throw|get rid|remove (?:the|those|these|such) (?:whole |entire )?(?:e-?)?mails?)\b/i;
 
 /** The AI's draft, a fixed word when it gave none that can be read, or undefined when the wish can't be met. */
-async function draft(ai: AiClient, request: RewriteDraftRequest): Promise<RewriteDraft | "schema" | undefined> {
+async function draft(ai: AiClient, request: RewriteDraftRequest): Promise<DraftedRewrite | "schema" | undefined> {
   try {
     return await ai.draftRewrite!(request);
   } catch (error) {
@@ -159,9 +166,10 @@ async function renderPersonal(rewrites: Rewrites, ctx: CallerContext, change: Re
   return renderOn(ctx.account, rewrites.rewriterOf(change), [
     `- It only handles emails signed by ${line(definition.domain)}${definition.listId === undefined ? "" : `, sent to the list ${line(definition.listId)}`}.${from}`,
   ], [
+    ...(change.trash === "trial" ? [TRIAL] : []),
     "",
     tried.length ? "What it would have done with the latest of these emails, oldest first:" : "Sifter found no recent email of this kind to try it on.",
-    ...tried.flatMap(renderTried),
+    ...tried.flatMap((email) => renderTried(email, change.trash === "trial")),
     ...(change.sampleId === undefined ? [] : ["", "For something else, reply with what should be different, and Sifter makes a new preview."]),
   ]);
 }
@@ -174,14 +182,15 @@ const OUTCOME: Readonly<Record<TriedEmail["outcome"], string>> = {
   failed: "left alone, because Sifter couldn't find its parts for certain",
 };
 const MAX_TITLES = 12;
+const TRIAL = `- Moving emails to Trash starts with a trial, because nobody but you has checked this rule. For at least 14 days, an email with nothing new stays in your inbox with the label ${WOULD_TRASH_LABEL}. Once there were 3 or more, Sifter asks you whether to start. Then it also lists for you, once a week, what it moved to Trash.`;
 
-function renderTried(email: TriedEmail): string[] {
+function renderTried(email: TriedEmail, trial: boolean): string[] {
   const when = new Date(email.receivedAt).toISOString().slice(0, 10);
   const some = (items: readonly string[]) => [...items.slice(0, MAX_TITLES), ...(items.length > MAX_TITLES ? [`and ${items.length - MAX_TITLES} more`] : [])];
   const quoted = (text: string) => `"${line(text, 80) || "(no title)"}"`;
   return [
     "",
-    `"${line(email.subject, 100)}" (${when}${email.isSample ? ", the one you replied to" : ""}): ${OUTCOME[email.outcome]}.`,
+    `"${line(email.subject, 100)}" (${when}${email.isSample ? ", the one you replied to" : ""}): ${trial && email.outcome === "trashed" ? "would go to Trash after the trial" : OUTCOME[email.outcome]}.`,
     ...(email.removed.length ? ["  Taken out:", ...some(email.removed.map((r) => r.words ? `${quoted(r.title)}, then: ${line(r.words, 160)}` : quoted(r.title))).map((t) => `  - ${t}`)] : []),
     ...(email.kept.length ? [`  Kept: ${some(email.kept.map(quoted)).join(", ")}`] : []),
   ];
@@ -224,6 +233,8 @@ export async function answerRewrite(ai: AiClient, rewrites: Rewrites | undefined
   if (!rewrites) return answer("not-available", NOT_SET_UP);
   const text = withoutSignOff(command.text);
   try {
+    const about = await rewrites.getChange(ctx, id);
+    if (about?.kind === "list") return { ...(await answerList(rewrites, ctx, about, text, words.undo)), rewriteId: id };
     if (words.undo.test(text)) return answer("undone", renderUndoneRewrite(await rewrites.undoChange(ctx, id)));
     if (words.yes.test(text)) {
       const change = await rewrites.apply(ctx, id, command.messageId);
@@ -258,6 +269,7 @@ const titleOf = (change: RewriteChange) => line(change.title ?? rewriterNamed(ch
 
 function renderAppliedRewrite(change: RewriteChange): string {
   const title = titleOf(change);
+  if (change.trash === "on") return `"${title}" is on. From now on, an email with nothing new in it goes to Trash, and once a week Sifter lists those. Reply "undo" to turn the whole rule off.`;
   if (change.kind === "off") return `"${title}" is off. Reply "undo" to turn it on again.`;
   return `"${title}" is on for new mail. Reply "undo" to turn it off. To get one original back, reply just "undo" to its copy.`;
 }
@@ -304,11 +316,12 @@ export function matchingRewrites(rules: readonly ListedRewrite[], query: string 
   });
 }
 
+const TRASH = { trial: "trying out moving emails to Trash", on: "also moving emails to Trash" } as const;
 const STATE = { on: "on", paused: "paused, because Sifter couldn't change several emails", changed: "off until you approve it again" } as const;
 
 /** One line for each rewrite rule in a list reply. */
 export function rewriteLine(rule: ListedRewrite): { title: string; does: string; state: string } {
-  return { title: rule.title, does: `changes new ${rule.sender} emails`, state: STATE[rule.state] };
+  return { title: rule.title, does: `changes new ${rule.sender} emails`, state: rule.state === "on" && rule.trash ? `${STATE.on}, ${TRASH[rule.trash]}` : STATE[rule.state] };
 }
 
 export interface NoticeDependencies {
@@ -320,31 +333,101 @@ export interface NoticeDependencies {
 
 /** Sends each email Sifter owes the owner about a rewrite rule, and marks it sent. */
 export async function sendRewriteNotices(deps: NoticeDependencies, ctx: CallerContext): Promise<void> {
-  for (const { rewriter, notice } of await deps.rewrites.owed(ctx)) {
+  for (const owed of await deps.rewrites.owed(ctx)) {
+    const { notice, name } = owed;
+    const answers = notice.kind === "paused" ? owed.resumeId : notice.changeId;
     const sent = await deps.mail.send({
       to: [commandAddress(ctx.account)],
-      subject: notice.kind === "paused" ? `Sifter paused "${rewriter.title}"` : `Sifter needs a new yes for "${rewriter.title}"`,
-      text: notice.kind === "paused" ? renderPaused(rewriter, notice) : await renderReapproval(deps.rewrites, ctx, rewriter, notice.changeId),
+      subject: SUBJECT[notice.kind](line(owed.title)),
+      text: await renderNotice(deps.rewrites, ctx, owed),
       headers: {
         [SIFTER_COMMAND_HEADER]: `rewrite-notice-${randomUUID()}`,
-        [SIFTER_KIND_HEADER]: notice.kind === "paused" ? "rewrite-paused" : "rewrite-reapprove",
-        ...(notice.kind === "reapprove" ? { [SIFTER_REWRITE_HEADER]: notice.changeId } : {}),
+        [SIFTER_KIND_HEADER]: KIND[notice.kind],
+        ...(answers === undefined ? {} : { [SIFTER_REWRITE_HEADER]: answers }),
       },
     });
     // The command filter archives mail to the command address; the owner should see this.
     await deps.mail.showInInbox([sent.id]);
-    await deps.rewrites.told(ctx, rewriter.name, notice);
-    await deps.notify?.(notice.kind === "paused" ? "rewrite-paused" : "rewrite-reapprove");
+    await deps.rewrites.told(ctx, name, notice);
+    // A weekly list waits for no answer.
+    if (notice.kind !== "trashed") await deps.notify?.(KIND[notice.kind]);
   }
 }
 
-function renderPaused(rewriter: Rewriter, notice: Extract<RewriteNotice, { kind: "paused" }>): string {
+const KIND = { paused: "rewrite-paused", reapprove: "rewrite-reapprove", trial: "rewrite-trial", trashed: "rewrite-trashed" } as const;
+const SUBJECT: Readonly<Record<RewriteNotice["kind"], (title: string) => string>> = {
+  paused: (title) => `Sifter paused "${title}"`,
+  reapprove: (title) => `Sifter needs a new yes for "${title}"`,
+  trial: (title) => `Should "${title}" start moving emails to Trash?`,
+  trashed: (title) => `What "${title}" moved to Trash`,
+};
+
+async function renderNotice(rewrites: Rewrites, ctx: CallerContext, owed: OwedRewriteNotice): Promise<string> {
+  const { notice } = owed;
+  if (notice.kind === "trashed") return renderTrashed(rewrites, ctx, line(owed.title), notice.changeId);
+  const rewriter = owed.rewriter!;
+  if (notice.kind === "paused") return renderPaused(rewrites, ctx, rewriter, notice, owed.resumeId);
+  return notice.kind === "trial" ? renderTrialEnd(rewrites, ctx, rewriter, notice.changeId) : renderReapproval(rewrites, ctx, rewriter, notice.changeId);
+}
+
+/** The emails a change names, as lines, each with its number. */
+async function numbered(rewrites: Rewrites, ctx: CallerContext, changeId: string): Promise<string[]> {
+  return (await rewrites.emailsIn(ctx, changeId)).map(({ subject, receivedAt, gone }, i) => `${i + 1}. ${gone ? "(no longer in your mailbox)" : `"${line(subject, 100) || "(no subject)"}" (${new Date(receivedAt).toISOString().slice(0, 10)})`}`);
+}
+
+async function renderTrialEnd(rewrites: Rewrites, ctx: CallerContext, rewriter: Rewriter, changeId: string): Promise<string> {
   return [
-    `Sifter paused "${rewriter.title}", because it couldn't change 3 emails from ${rewriter.sender} today. Those emails are in your inbox as they arrived.`,
+    `The trial of "${rewriter.title}" is over. These emails from ${rewriter.sender} had nothing new in them, so the rule would have moved them to Trash. They stay where they are:`,
     "",
-    notice.why === "layout" ? `They failed a check of their layout, so ${rewriter.sender} may have changed how its emails are built. The rewriter may need new code.` : "Gmail refused a request, so this may pass.",
+    ...(await numbered(rewrites, ctx, changeId)),
     "",
-    `To turn the rule on again, send a new command, such as: ${rewriter.title.toLowerCase()}. Sifter shows you its preview first.`,
+    'Reply "yes" to start: from then on, such an email goes to Trash, where Gmail keeps it for 30 days, and once a week Sifter lists them, so you can get any of them back.',
+    `If you don't reply, nothing changes: such emails stay in your inbox with the label ${WOULD_TRASH_LABEL}.`,
+  ].join("\n");
+}
+
+async function renderTrashed(rewrites: Rewrites, ctx: CallerContext, title: string, changeId: string): Promise<string> {
+  return [`"${title}" moved these emails to Trash, because nothing in them was new to you:`, "", ...(await numbered(rewrites, ctx, changeId)), "", HOW_LIST].join("\n");
+}
+
+const HOW_LIST = 'To get emails back, reply "undo" and their numbers, such as "undo 2" or "undo 1, 3", or "undo all". Gmail deletes what is in Trash after 30 days.';
+/** "undo 2", "undo 1, 3 and 4" or "undo all", and nothing else. */
+const UNDO_LISTED = /^undo\s+(all|#?\d{1,3}(?:(?:\s*,\s*(?:and\s+)?|\s+(?:and\s+)?)#?\d{1,3}){0,199})\s*[.!]*$/i;
+
+/** Answers a reply to a list of trashed emails: read by these fixed forms, never by the AI. */
+async function answerList(rewrites: Rewrites, ctx: CallerContext, list: RewriteChange, text: string, undo: RegExp): Promise<RewriteAnswer> {
+  // A bare "undo" is clear only when the list has one email.
+  const asked = undo.test(text) ? (list.messageIds?.length === 1 ? "all" : undefined) : UNDO_LISTED.exec(text.trim())?.[1]?.toLowerCase();
+  if (asked === undefined) return { kind: "not-available", text: `${HOW_LIST} Nothing was changed.` };
+  const { restored, gone, unknown } = await rewrites.restoreListed(ctx, list.id, asked === "all" ? "all" : (asked.match(/\d+/g) ?? []).map(Number));
+  const these = (numbers: number[]) => (numbers.length === 1 ? `Email ${numbers[0]} ` : `Emails ${numbers.join(", ")} `);
+  return {
+    kind: restored.length ? "undone" : "refused",
+    text: [
+      ...(restored.length ? [`${these(restored)}${restored.length === 1 ? "is" : "are"} out of Trash. The rule stays as it is.`] : []),
+      ...(gone.length ? [`${these(gone)}no longer ${gone.length === 1 ? "exists" : "exist"}: Gmail deletes what is in Trash after 30 days.`] : []),
+      ...(unknown.length ? [`The list has no number ${unknown.join(", ")}.`] : []),
+      ...(restored.length ? [] : ["Nothing was changed."]),
+    ].join(" "),
+  };
+}
+
+const PAUSED_WHY: Readonly<Record<Extract<RewriteNotice, { kind: "paused" }>["why"], (sender: string) => string>> = {
+  layout: (sender) => `They failed a check of their layout, so ${sender} may have changed how its emails are built. The rewriter may need new code.`,
+  gmail: () => "Gmail refused a request, so this may pass.",
+  volume: () => "It had moved many more emails to Trash in a day than its trial would have, so something may have changed in them. Sifter also lists for you what it moved.",
+};
+
+async function renderPaused(rewrites: Rewrites, ctx: CallerContext, rewriter: Rewriter, notice: Extract<RewriteNotice, { kind: "paused" }>, resumeId: string | undefined): Promise<string> {
+  const resume = resumeId === undefined ? undefined : await rewrites.getChange(ctx, resumeId);
+  return [
+    notice.why === "volume" ? `Sifter paused "${rewriter.title}". New emails from ${rewriter.sender} stay as they arrive.` : `Sifter paused "${rewriter.title}", because it couldn't change 3 emails from ${rewriter.sender} today. Those emails are in your inbox as they arrived.`,
+    "",
+    PAUSED_WHY[notice.why](rewriter.sender),
+    "",
+    ...(resume?.definition
+      ? ['To turn the rule on again as it was, reply "yes". This is what it does:', "", await renderPersonal(rewrites, ctx, resume)]
+      : [`To turn the rule on again, send a new command, such as: ${rewriter.title.toLowerCase()}. Sifter shows you its preview first.`]),
   ].join("\n");
 }
 

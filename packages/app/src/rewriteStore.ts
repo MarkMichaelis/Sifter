@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import type { RewriteDefinition } from "@sifter/core";
+import type { TrashMode } from "./rewriteRunners.js";
 
 /** What Sifter keeps about one rewrite rule outside the Sheet (spec: Rewrite rules). There is one rule per rewriter, so its name is the key. */
 export interface RewriteRuleState {
@@ -13,7 +14,7 @@ export interface RewriteRuleState {
   /** When the owner approved it: the rule acts only on mail received since, and reads earlier mail only into the seen list. */
   since?: number;
   /** Set when too many emails failed in a day: what kind of failure it was. Approving again clears it. */
-  paused?: RewriteFailure;
+  paused?: RewritePause;
   /** The emails that failed on one day (UTC), until the rule pauses. */
   failures?: { day: string; messageIds: string[] };
   /** Reading the last 30 days' emails into the seen list: those received before `cutoff`, done up to `doneUntil`; gone when finished. */
@@ -22,18 +23,46 @@ export interface RewriteRuleState {
   reapproval?: string;
   /** Emails Sifter owes the owner about this rule, until each is sent. */
   owed?: RewriteNotice[];
+  /** For a personal rule that may move emails to Trash: its trial, or what the trial found. */
+  trash?: RewriteTrash;
+  /** The emails it moved to Trash, until they were listed and no longer count toward a pause. Kept when the rule is turned off, so its last list is still sent. */
+  trashed?: { title: string; /** When the first one not listed yet went. */ from: number; emails: (RewriteTrashed & { listed?: true })[] };
+}
+
+export interface RewriteTrash {
+  mode: TrashMode;
+  /** The rule's name, for the list of what it moved. */
+  title: string;
+  since: number;
+  /** The emails the trial labelled. */
+  would: RewriteTrashed[];
+  /** The most emails the trial labelled in any 24 hours. */
+  peak?: number;
+  /** The trial's question was asked. */
+  asked?: true;
+}
+
+/** An email by its Gmail ID, and when Sifter handled it. */
+export interface RewriteTrashed {
+  id: string;
+  at: number;
 }
 
 /** Why an email couldn't be rewritten: a layout check, or Gmail refused a step. */
 export type RewriteFailure = "layout" | "gmail";
 
-export type RewriteNotice = { kind: "paused"; why: RewriteFailure } | { kind: "reapprove"; changeId: string };
+/** "volume": a rule moved far more emails to Trash in a day than its trial would have. */
+export type RewritePause = RewriteFailure | "volume";
+
+/** "trial": whether to start moving emails to Trash. "trashed": the emails that went there. */
+export type RewriteNotice = { kind: "paused"; why: RewritePause } | { kind: "reapprove" | "trial" | "trashed"; changeId: string };
 
 /** Turning a rewrite rule on or off, planned by command and applied by its ID once the owner says yes. */
 export interface RewriteChange {
   id: string;
   account: string;
-  kind: "on" | "off";
+  /** "list": changes no rule; it holds the emails a list names by their numbers, so a reply can put them back. */
+  kind: "on" | "off" | "list";
   rewriter: string;
   /** The approval hash the preview stands for. */
   approval: string;
@@ -46,6 +75,9 @@ export interface RewriteChange {
   sampleId?: string;
   from?: string;
   asked?: string[];
+  trash?: TrashMode;
+  /** The emails that a list, or a trial's question, names, in its order. */
+  messageIds?: string[];
   version: number;
   createdAt: number;
   /** When an unanswered preview ends; undefined for a request to approve a new version, which waits. */
@@ -64,6 +96,8 @@ export interface RewritePlan {
   /** The `d=` of the DKIM signature that was verified; a reply to the copy uses it as evidence. */
   signingDomain: string;
   outcome: "keep" | "replace" | "trash";
+  /** The rule only tries out moving emails to Trash, so this one gets a label. */
+  trial?: true;
   /** The removed blocks: their position and the HMAC of their item's ID. */
   removed: { index: number; item?: string }[];
   blocks: number;

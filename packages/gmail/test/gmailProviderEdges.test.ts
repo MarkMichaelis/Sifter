@@ -191,6 +191,19 @@ describe("failures that must reach the caller", () => {
     await expect(gmail.deleteFilter("f2")).resolves.toBeUndefined();
   });
 
+  it("takes a label off messages, one that another instance made included, and does nothing for one that isn't there", async () => {
+    const { gmail, sent } = provider({
+      "GET /labels": [() => json({}), () => json({ labels: [{ id: "L1", name: "_sift/would-trash" }] })],
+      "POST /messages/batchModify": () => json({}),
+    });
+    await gmail.removeLabel(["m1", "m2"], "_sift/Would-Trash");
+    expect(sent("POST /messages/batchModify").map((r) => r.body)).toEqual([{ ids: ["m1", "m2"], removeLabelIds: ["L1"] }]);
+    const none = provider({ "GET /labels": () => json({}) });
+    await none.gmail.removeLabel(["m1"], "_sift/would-trash");
+    await none.gmail.removeLabel([], "_sift/would-trash");
+    expect(none.requests).toHaveLength(2);
+  });
+
   it("creating a label reports a refusal, and one that another instance did not make after all", async () => {
     const refused = provider({ "GET /labels": () => json({}), "POST /labels": () => json({ error: { message: "Invalid label name" } }, 400) });
     await expect(refused.gmail.applyActions(["m1"], { addLabels: ["News"] })).rejects.toThrow("Invalid label name");

@@ -143,7 +143,7 @@ async function refusalReasons(response: Response, secrets: readonly string[]): P
 export type ReplyKind =
   | "previewed" | "applied" | "undone" | "listed" | "rephrase" | "refused" | "asked"
   | "not-available" | "not-pending" | "waiting" | "too-late" | "failed" | "import-plan" | "import-refused" | "import-requested"
-  | "rewrite-paused" | "rewrite-reapprove";
+  | "rewrite-paused" | "rewrite-reapprove" | "rewrite-trial";
 
 /** Sifter's own fixed words for each kind, so no text from anyone's email leaves Google. */
 const MESSAGES: Record<ReplyKind, string> = {
@@ -163,6 +163,7 @@ const MESSAGES: Record<ReplyKind, string> = {
   "import-refused": "Sifter backed up and took over your Gmail filters. Details are in Gmail.",
   "import-requested": "Sifter will make a new plan for your Gmail filters. Details are in Gmail.",
   "rewrite-paused": "Sifter paused a rule that changes emails. The reason is in Gmail.",
+  "rewrite-trial": "The trial of a rule that moves emails to Trash is over. Sifter's question is in Gmail.",
   "rewrite-reapprove": 'Sifter\'s code for one of your rules changed. Reply "yes" in Gmail to turn it on again.',
 };
 

@@ -1,9 +1,8 @@
 import type { Message, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/messages";
-import type { RewriteDraft } from "@sifter/core";
 import type { AiClient, AiClientOptions, InterpretRequest } from "./aiClient.js";
 import { AiOutputError, INTERPRETATION_JSON_SCHEMA, parseInterpretation, type Interpretation } from "./interpretation.js";
 import { buildPrompt } from "./prompt.js";
-import { buildDraftPrompt, parseRewriteDraft, REWRITE_DRAFT_JSON_SCHEMA, type RewriteDraftRequest } from "./rewriteDraft.js";
+import { buildDraftPrompt, parseRewriteDraft, REWRITE_DRAFT_JSON_SCHEMA, type DraftedRewrite, type RewriteDraftRequest } from "./rewriteDraft.js";
 
 /** The part of an Anthropic client this uses (an AnthropicVertex's `messages`). */
 export interface ClaudeMessages {
@@ -24,7 +23,7 @@ export class ClaudeAiClient implements AiClient {
     return parseInterpretation(await this.ask(buildPrompt(request, this.options.context), INTERPRETATION_JSON_SCHEMA, options));
   }
 
-  async draftRewrite(request: RewriteDraftRequest, options: { signal?: AbortSignal } = {}): Promise<RewriteDraft | undefined> {
+  async draftRewrite(request: RewriteDraftRequest, options: { signal?: AbortSignal } = {}): Promise<DraftedRewrite | undefined> {
     return parseRewriteDraft(await this.ask(buildDraftPrompt(request), REWRITE_DRAFT_JSON_SCHEMA, options));
   }
 

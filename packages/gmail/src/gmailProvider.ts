@@ -187,6 +187,20 @@ export class GmailProvider implements MailProvider {
     if (trash) await this.trash(ids);
   }
 
+  async removeLabel(ids: readonly string[], name: string): Promise<void> {
+    if (!ids.length) return;
+    let label = (await this.loadLabels()).get(name.toLowerCase());
+    if (label === undefined) {
+      // Another instance may have made it since the labels were read.
+      this.labels = undefined;
+      label = (await this.loadLabels()).get(name.toLowerCase());
+    }
+    if (label === undefined) return;
+    for (let i = 0; i < ids.length; i += BATCH_MODIFY_LIMIT) {
+      await this.call("messages.batchModify", { method: "POST", path: "/messages/batchModify", body: { ids: ids.slice(i, i + BATCH_MODIFY_LIMIT), removeLabelIds: [label] } });
+    }
+  }
+
   async getRawMessage(id: string): Promise<RawMessage> {
     const message = await this.call<GmailMessage & { raw?: string }>("messages.get", { path: `/messages/${encodeURIComponent(id)}`, query: { format: "raw" } });
     return {

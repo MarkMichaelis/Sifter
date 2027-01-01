@@ -63,6 +63,9 @@ export interface MailProvider {
    */
   applyActions(ids: readonly string[], actions: Actions): Promise<void>;
 
+  /** Takes a label off messages, by its name; one that is gone or never had it counts as done. */
+  removeLabel(ids: readonly string[], name: string): Promise<void>;
+
   /** Moves messages to Trash; never deletes permanently. A message already gone counts as trashed. */
   trash(ids: readonly string[]): Promise<void>;
 
