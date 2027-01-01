@@ -17,7 +17,7 @@ export interface InterpretRequest {
   /** The person's own words, with the quoted original removed. */
   command: string;
   repliedTo?: RepliedToSummary;
-  /** The pending rule a revise command changes. */
+  /** The rule a revise command changes: one that waits for a yes, or one already applied (#222). */
   pendingRule?: ProposedRule;
   /**
    * When the command answers a question Sifter asked, or corrects an

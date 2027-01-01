@@ -103,9 +103,11 @@ const blankQuotes = (text: string) => text.replace(/"[^"]*"/g, '""');
  * Checks a rule against the schema and the sender invariants the schema
  * can't express (spec: "Same rules for every door"). `evidence` is the
  * identity of the message the command is about, when there is one;
- * `enforcement` says who is to enforce the rule, when that is settled.
+ * `enforcement` says who is to enforce the rule, when that is settled. `kept`
+ * is what the rule being changed matches now: a whole domain in it was settled
+ * when that rule was made, so it needs no evidence again (#222).
  */
-export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?: SenderIdentity, enforcement?: Enforcement): RuleInput {
+export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?: SenderIdentity, enforcement?: Enforcement, kept?: Criteria): RuleInput {
   const parsed = RuleInput.safeParse(input);
   if (!parsed.success) throw new PlanError(`That rule isn't valid: ${parsed.error.issues.map((i) => i.message).join("; ")}`);
   const rule = parsed.data;
@@ -205,11 +207,13 @@ export function validateRuleInput(input: unknown, ctx: CallerContext, evidence?:
     throw new OwnAddressError();
   }
 
+  const keptDomains = new Set((kept?.from ?? []).filter((f) => !isAddress(f)).map((f) => f.replace(/^@/, "").toLowerCase()));
   for (const domain of from.filter((f) => !isAddress(f)).map((f) => f.replace(/^@/, "").toLowerCase())) {
     if (isSharedDomain(domain) || isPublicSuffix(domain)) {
       throw new PlanError(`${domain} is shared by many unrelated senders, so a rule can't match all of it.`);
     }
     if (ownerDomains.has(domain)) continue; // Already narrowed by content, above.
+    if (keptDomains.has(domain)) continue;
     if (!signatureCovers(domain, evidence?.signingDomains ?? [])) {
       throw new PlanError(
         `Matching everything from ${domain} needs a message DKIM-signed by ${domain} as evidence; reply to one of its messages, or match the exact address.`,

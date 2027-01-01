@@ -1,7 +1,8 @@
 import { canonicalAddress, gmailHeaderTerm, type Actions, type Criteria, type ExistingFilter } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
 import type { ChangeStore } from "./changeStore.js";
-import type { RuleStore } from "./ruleStore.js";
+import type { RuleStore, StoredRule } from "./ruleStore.js";
+import { ownFilters } from "./remove.js";
 import { ForwardingWaitError, PlanError, type CallerContext, type Change, type RuleInput } from "./types.js";
 
 /**
@@ -94,6 +95,12 @@ export async function checkForwardingAccepted(mail: MailProvider, actions: Actio
   throw new PlanError(`Gmail is still waiting for ${address} to confirm it accepts your forwarded mail. Once they have, send the command again.`);
 }
 
+/** Whether a Gmail filter of the rule's own really forwards to its address; the rules Sheet's word alone doesn't count (decision 81). */
+export async function forwardsNow(mail: MailProvider, rule: StoredRule): Promise<boolean> {
+  const to = rule.actions.forwardTo;
+  return !!to && (await mail.listFilters()).some((f) => rule.filterIds.includes(f.id) && f.forward && canonicalAddress(f.forward) === canonicalAddress(to));
+}
+
 async function findForwarding(mail: MailProvider, address: string) {
   return (await mail.listForwardingAddresses()).find((f) => f.address === address);
 }
@@ -137,15 +144,17 @@ export interface ForwardingFilter {
 
 /**
  * The mailbox's filters that still forward to a change's address once the
- * change is undone, or its delete applied (decision 86). Gmail may still list
+ * change is undone, or its delete applied (decision 86); for an applied change
+ * of a rule, to the address the rule had before (#222). Gmail may still list
  * a filter just deleted, so the ones the change removed don't count, unless
  * another rule took one over.
  */
 export async function filtersStillForwarding(deps: { mail: MailProvider; rules: RuleStore }, ctx: CallerContext, change: Change): Promise<ForwardingFilter[]> {
-  const address = change.rule.actions.forwardTo;
+  const earlier = change.kind === "change" && change.status === "applied" ? change.result?.affectedRules?.[0] : undefined;
+  const address = (earlier ?? change.rule).actions.forwardTo;
   if (!address) return [];
   const [filters, rules] = await Promise.all([deps.mail.listFilters(), deps.rules.listRules(ctx.account)]);
-  const removed = new Set((change.result?.filterIds ?? []).filter((id) => !change.result?.adoptedFilterIds.includes(id)));
+  const removed = new Set(ownFilters(earlier ?? change.result));
   return filters
     .filter((f) => f.forward && canonicalAddress(f.forward) === canonicalAddress(address))
     .map((f) => ({ id: f.id, rule: rules.find((r) => r.filterIds.includes(f.id))?.name, criteria: f.criteria }))

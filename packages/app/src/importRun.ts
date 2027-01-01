@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { MailProvider } from "@sifter/gmail";
 import { filterIdsInUse, sameActions, sameMember } from "./apply.js";
-import { ChangeConflictError } from "./changeStore.js";
+import { ChangeConflictError, type ChangeStore } from "./changeStore.js";
 import type { FilterRecord, ImportPlan, ImportPlanStore } from "./importPlanStore.js";
 import { filterRemover } from "./remove.js";
 import type { RuleStore, StoredGroup, StoredRule } from "./ruleStore.js";
@@ -10,6 +10,7 @@ import { ChangeBusyError, type CallerContext, type PlannedFilter } from "./types
 export interface ImportApplyDependencies {
   mail: MailProvider;
   rules: RuleStore;
+  changes: ChangeStore;
   plans: ImportPlanStore;
   now: () => number;
 }

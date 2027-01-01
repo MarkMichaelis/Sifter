@@ -71,12 +71,17 @@ export interface Change {
   id: string;
   account: string;
   /**
-   * "rule" creates a rule (its ID is the change's); "delete" removes the rule
-   * `ruleId`; "remove_member" takes `member` out of the group `rule.group`.
+   * "rule" creates a rule (its ID is the change's); "change" makes the rule
+   * `ruleId` into `rule` (#222); "delete" removes the rule `ruleId`;
+   * "remove_member" takes `member` out of the group `rule.group`.
    */
-  kind: "rule" | "delete" | "remove_member";
-  /** For a delete, the rule it removes. */
+  kind: "rule" | "change" | "delete" | "remove_member";
+  /** For a change or a delete, the rule it changes or removes. */
   ruleId?: string;
+  /** For a change, the rule as it was when the change was planned. */
+  before?: StoredRule;
+  /** For a change: a filter Sifter adopted, so never deletes, goes on doing what the earlier version did. */
+  earlierFilterStays?: true;
   /** For a remove_member, the sender taken out. */
   member?: GroupMember;
   status: ChangeStatus;
@@ -121,9 +126,11 @@ export interface ApplyProgress {
   leaseUntil?: number;
   /** Filters Sifter itself created for this change, so a retry never takes them for hand-made ones. */
   createdFilterIds: string[];
+  /** See ApplyResult.neverForwarded. */
+  neverForwarded?: true;
   /** Recording the rule has started, so no attempt may roll the change back, only finish it. */
   commitStarted?: boolean;
-  /** For a remove_member: the rules that named the sender, as they were when it started. */
+  /** The rules that recording replaces, as they were when it started: for a remove_member those that named the sender, for a change, its undo or a delete the one rule. */
   affectedRules?: StoredRule[];
 }
 
@@ -136,7 +143,9 @@ export interface ApplyResult {
   processed: number;
   /** The group the rule joined as a sender, when it did. */
   group?: string;
-  /** For a remove_member: the rules that named the sender, as they were, so undo can put them back. */
+  /** The change's earlier version had a forwarding address only in the rules Sheet, with no filter that forwards, so undo starts none. */
+  neverForwarded?: true;
+  /** The rules a remove_member, a change or a delete replaced, as they were, so undo can put them back. */
   affectedRules?: StoredRule[];
 }
 

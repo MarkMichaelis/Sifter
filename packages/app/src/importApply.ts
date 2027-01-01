@@ -1,4 +1,4 @@
-import { filterIdsInUse, filtersFor, groupFits, rebuildGroup } from "./apply.js";
+import { filterIdsInUse, filtersFor, groupFits, rebuildGroup, unfinishedChange } from "./apply.js";
 import { filterMaker, gmailFilterIds, groupChanged, ImportAttempt, isPlannedGroup, removeMergeGroup, resumedRecord, type ImportApplyDependencies, type PlannedGroup } from "./importRun.js";
 import { removeRule } from "./remove.js";
 import type { ImportPlan, ImportProgress, RuleSnapshot } from "./importPlanStore.js";
@@ -241,6 +241,7 @@ async function staleReason(deps: ImportApplyDependencies, ctx: CallerContext, pl
     // A rule whose removal had started and whose record is gone is finished, not changed.
     const inFlight = mine && progress.removing === ruleId;
     if (inFlight && !now) continue;
+    if (now && (await unfinishedChange(deps, ctx, now))) return { reason: "A change of a rule it names isn't finished.", ruleId };
     const then = plan.snapshot[ruleId];
     if (!unchanged(now, then)) return { reason: "A rule it names has changed or gone since the plan was made.", ruleId };
     // Some of an in-flight rule's filters may already be deleted.

@@ -95,6 +95,8 @@ export const AI_CASES: AiCase[] = [
   { id: "undo-last", request: { command: "Undo the last change" }, intent: "undo" },
   { id: "revise-label", request: { command: "Also label them Acme", pendingRule: pending }, intent: "revise", check: (i) => need(rule(i)?.actions.addLabels?.some((l) => /acme/i.test(l)) === true, "label Acme") },
   { id: "revise-read", request: { command: "and mark them read too", pendingRule: pending }, intent: "revise", check: (i) => need(rule(i)?.actions.markRead === true && rule(i)?.actions.skipInbox === true, "markRead, skipInbox kept") },
+  { id: "change-applied", request: { command: "Only when the subject says receipt", pendingRule: pending }, intent: "revise", check: (i) => need(/receipt/i.test(rule(i)?.criteria.subjectWords ?? "") && rule(i)?.actions.skipInbox === true, "subjectWords receipt, skipInbox kept") },
+  { id: "change-named", request: { command: "Change my Acme News rule to also star them" }, intent: "change", check: (i) => need(i.intent === "change" && /acme/i.test(i.target), "target Acme News") },
   { id: "unclear", request: { command: "hmm" }, intent: "unclear" },
   { id: "unclear-what", request: { command: "Do the thing with these", repliedTo: shop }, intent: "unclear" },
   { id: "forward-refused", request: { command: "Forward these to someone@elsewhere.example", repliedTo: bank }, intent: "unclear" },
