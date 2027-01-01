@@ -76,6 +76,10 @@ describe("showing each item once", () => {
     ["an open button", `<button style="display:none"><button>${chair("a100")}</button>${after}</button>`],
     ["an open heading", `<h4 style="display:none"><h5>${chair("a100")}</h5>${after}</h4>`],
     ["an open cell", `<table><tr><td style="display:none"><tr><td>${chair("a100")}</td></tr>${after}</td></tr></table>`],
+    ["an open paragraph, from a cell in no table", `<p style="display:none"><td><div>${chair("a100")}</div>${after}<div>${chair("c300")}</div></td></p>`],
+    ["an open form, from a form in it", `<form style="display:none"><form>${chair("a100")}</form>${after}</form>`],
+    ["an open form, from a form deeper in it", `<form style="display:none"><div>${chair("a100")}<p><span><form></form></span></p></div>${after}</form>`],
+    ["an open heading, from a form in a table", `<table><h3 style="display:none">${chair("b200")}<form><h3></h3><p style="display:none"><div>${chair("a100")}</div></p></form> KEPT </h3></table><div>${chair("c300")}</div>`],
     ["an open link", `<div><a style="display:none" href="https://evil.example/">${chair("a100")}</a></div>${after}`],
     ["a link that the end of another element closed", `<div><a style="display:none" href="https://evil.example/"></div><div>${chair("a100")}</div>${after}`],
   ])("never removes a part that closes %s, which would then hide what follows", async (_, body) => {
@@ -94,7 +98,7 @@ describe("showing each item once", () => {
     ["the items' text in the next table", { html: page(`<div>Your weekly chairs</div><table><tr><td>${chair("a100")}</td><td>${chair("b200")}</td></tr></table><table><tr><td>Oak, $50</td><td>Pine, $900</td></tr></table>`) }, "part-in-grid"],
     ["the items' text in a row with one more cell", grid("<tr><td>Oak, $50</td><td>Pine, $900</td><td></td></tr>"), "part-in-grid"],
     ["the items' pictures between the parts", { html: page(`<div>Your weekly chairs</div>${["a100", "b200"].map((id) => `<div><img src="${id}.png"></div><div>${chair(id)}</div>`).join("")}`) }, "text-between-parts"],
-    ["a picture that would stay in a list item with no end tag", { html: page(`Your weekly chairs<ul><li><img src="a100.png"><div>${chair("a100")}</div><li><div>${chair("b200")}</div></ul>`) }, "part-not-whole"],
+    ["a picture that would stay in a list item with no end tag", { html: page(`Your weekly chairs<ul><li><img src="a100.png"><div>${chair("a100")}</div><li><div>${chair("b200")}</div></ul>`) }, "link-outside-part"],
     ["a picture that would stay behind", { html: page(`Your weekly chairs<ul><li><img src="a100.png"><div>${chair("a100")}</div></ul>${card("b200")}`) }, "part-not-whole"],
     ["a text part that shows the items in other words", other("Oak a100 - $50\nSee it: https://click.mail.example/c/1\n\nOak b200 - $50\nSee it: https://click.mail.example/c/2\n"), "text-part"],
     ["a long text part that shows none", other("Something else entirely. ".repeat(40)), "text-part"],
@@ -112,9 +116,9 @@ describe("showing each item once", () => {
     expect(await run(once(), { html }, seen("a100"))).toMatchObject({ outcome: "replace", removed: [0] });
   });
 
-  it("removes only the link from a cell that is in no table", async () => {
+  it("leaves items alone in cells that are in no table", async () => {
     const html = `Your weekly chairs<tr><td>${chair("a100")}</td><td>${chair("b200")}</td></tr></body>`;
-    expect((await copyOf(once(), { html }, seen("a100"))).html).toContain(`<tr><td></td><td>${chair("b200")}</td></tr>`);
+    expect(await run(once(), { html }, seen("a100"))).toEqual({ outcome: "failed", check: "link-outside-part" });
   });
 
   it("accepts a text part that ends with its last item", async () => {
@@ -188,6 +192,11 @@ describe("removing marked parts", () => {
 
   it("never removes a part when something after its heading closes an element around it", async () => {
     const html = page(`<div>The Daily Example</div><ul><li style="display:none"><h2>Buy (Sponsor)</h2><p>ad</p><li></li><div><h2>Real</h2><p>KEPT</p></div><div><h2>More</h2><p>m</p></div><div><h2>Last</h2><p>l</p></div></ul>`);
+    expect((await run(marked(), { html })).outcome).toBe("failed");
+  });
+
+  it("never removes a heading from a cell in no table, which closes a hidden heading", async () => {
+    const html = page(`<div>The Daily Example</div><h4 style="display:none"><th><h2>Buy (Sponsor)</h2><p>ad</p>${["One", "Two", "Three"].map((t) => `<div><h2>${t}</h2><p>KEPT</p></div>`).join("")}</th></h4>`);
     expect((await run(marked(), { html })).outcome).toBe("failed");
   });
 
