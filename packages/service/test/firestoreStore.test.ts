@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FirestoreProcessingStateStore, PROCESSED_RETENTION_MS } from "../src/firestoreStore.js";
 import { InMemoryProcessingStateStore, type ProcessingStateStore } from "../src/notifications.js";
 import { FakeFirestore } from "./fakeFirestore.js";
@@ -13,6 +13,33 @@ function firestore(now = () => NOW) {
   const store = new FirestoreProcessingStateStore({ projectId: "p", getToken: async () => "test-token", fetch: fake.fetch, now, sleep: async () => {} });
   return { fake, store };
 }
+
+/** A store whose requests pass through `intercept` first; undefined lets the fake Firestore answer. */
+function intercepted(intercept: (operation: string) => Response | undefined | Promise<Response | undefined>) {
+  const { fake } = firestore();
+  const operations: string[] = [];
+  const clock = { now: NOW };
+  const store = new FirestoreProcessingStateStore({
+    projectId: "p",
+    getToken: async () => "test-token",
+    now: () => clock.now,
+    sleep: async (ms) => void (clock.now += ms),
+    fetch: async (input, init) => {
+      const operation = String(input).split(":").at(-1)!;
+      operations.push(operation);
+      return (await intercept(operation)) ?? fake.fetch(input, init);
+    },
+  });
+  return { fake, store, operations, clock };
+}
+
+/** Answers with `response()` the first time `operation` is called, and lets the fake answer from then on. */
+function once(operation: string, response: () => Response) {
+  let used = false;
+  return (called: string) => (called === operation && !used ? ((used = true), response()) : undefined);
+}
+
+const errorResponse = (code: number, status: string) => new Response(JSON.stringify({ error: { code, status } }), { status: code });
 
 // The same behavior is required of every store.
 describe.each([
@@ -185,5 +212,105 @@ describe("the Firestore processing store", () => {
     const { store } = firestore();
     await store.advanceCursor("User@Example.com", "7");
     expect(await store.getCursor(ACCOUNT)).toBe("7");
+  });
+
+  it("retries when a successful answer's body can't be read, and finds the commit that landed", async () => {
+    const { fake } = firestore();
+    let broken = 0;
+    const store = new FirestoreProcessingStateStore({
+      projectId: "p",
+      getToken: async () => "test-token",
+      sleep: async () => {},
+      fetch: async (input, init) => {
+        const response = await fake.fetch(input, init);
+        if (!String(input).endsWith(":commit") || broken++ > 0) return response;
+        return new Response(new ReadableStream({ start: (c) => c.error(new TypeError("terminated")) }), { status: 200 });
+      },
+    });
+    expect((await store.claimMessage(ACCOUNT, "m1", NOW, LEASE)).status).toBe("claimed");
+    expect(broken).toBe(1);
+  });
+
+  it("retries a transaction that Firestore gave up on (504), and releases its locks first", async () => {
+    const { fake, store } = intercepted(once("commit", () => errorResponse(504, "DEADLINE_EXCEEDED")));
+    await store.advanceCursor(ACCOUNT, "7");
+    expect(await store.getCursor(ACCOUNT)).toBe("7");
+    expect(fake.rolledBack).toHaveLength(1);
+  });
+
+  it("retries a plain read that failed for a moment, but not one that was refused", async () => {
+    const brief = intercepted(once("batchGet", () => errorResponse(503, "UNAVAILABLE")));
+    brief.fake.put(`${DB}/sifterAccounts/${ACCOUNT}`, { historyId: { stringValue: "42" } });
+    expect(await brief.store.getCursor(ACCOUNT)).toBe("42");
+
+    const refused = intercepted(() => errorResponse(403, "PERMISSION_DENIED"));
+    await expect(refused.store.getCursor(ACCOUNT)).rejects.toThrow(/403.*PERMISSION_DENIED/);
+    expect(refused.operations).toHaveLength(1);
+  });
+
+  it("retries when its access token can't be read for a moment", async () => {
+    const { fake } = firestore();
+    let calls = 0;
+    const store = new FirestoreProcessingStateStore({
+      projectId: "p",
+      getToken: async () => {
+        if (calls++ === 0) throw new Error("metadata server unavailable");
+        return "test-token";
+      },
+      sleep: async () => {},
+      fetch: fake.fetch,
+    });
+    expect(await store.getCursor(ACCOUNT)).toBeUndefined();
+  });
+
+  it("names the error Firestore streamed in place of a document, and retries only a passing one", async () => {
+    const streamed = (code: number, status: string) => () => new Response(JSON.stringify([{ error: { code, status, message: "why" } }]), { status: 200 });
+    const refused = intercepted((operation) => (operation === "batchGet" ? streamed(403, "PERMISSION_DENIED")() : undefined));
+    await expect(refused.store.advanceCursor(ACCOUNT, "1")).rejects.toThrow(/403.*PERMISSION_DENIED: why/);
+    expect(refused.operations.filter((o) => o === "batchGet")).toHaveLength(1);
+
+    const brief = intercepted(once("batchGet", streamed(14, "UNAVAILABLE")));
+    await brief.store.advanceCursor(ACCOUNT, "1");
+    expect(await brief.store.getCursor(ACCOUNT)).toBe("1");
+  });
+
+  describe("when Firestore doesn't answer", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it.each([
+      ["a read", (store: FirestoreProcessingStateStore) => store.getCursor(ACCOUNT)],
+      ["a transaction", (store: FirestoreProcessingStateStore) => store.advanceCursor(ACCOUNT, "1")],
+    ])("gives up on %s within its 30-second budget", async (_name, run) => {
+      const timeouts: number[] = [];
+      const real = AbortSignal.timeout.bind(AbortSignal);
+      vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => (timeouts.push(ms), real(ms)));
+      // Every request hangs until its own timeout.
+      const hung = intercepted(() => {
+        hung.clock.now += timeouts.at(-1)!;
+        throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+      });
+      await expect(run(hung.store)).rejects.toThrow(/timeout/);
+      expect(hung.clock.now - NOW).toBeLessThanOrEqual(30_000);
+      expect(Math.max(...timeouts)).toBeLessThanOrEqual(10_000);
+      expect(hung.operations.length).toBeGreaterThan(1);
+    });
+
+    it("releases the locks of a transaction whose commit used up the budget, in 2 more seconds at most", async () => {
+      const timeouts: number[] = [];
+      const real = AbortSignal.timeout.bind(AbortSignal);
+      vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => (timeouts.push(ms), real(ms)));
+      const rollbacks: number[] = [];
+      const hung = intercepted((operation) => {
+        if (operation === "rollback") rollbacks.push(timeouts.at(-1)!);
+        if (operation !== "commit" && operation !== "rollback") return undefined;
+        hung.clock.now += timeouts.at(-1)!;
+        throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+      });
+      await expect(hung.store.advanceCursor(ACCOUNT, "1")).rejects.toThrow(/commit.*timeout/);
+      const commits = hung.operations.filter((o) => o === "commit").length;
+      expect(commits).toBeGreaterThan(1);
+      expect(rollbacks).toEqual(Array(commits).fill(2_000));
+      expect(hung.clock.now - NOW).toBeLessThanOrEqual(32_000);
+    });
   });
 });

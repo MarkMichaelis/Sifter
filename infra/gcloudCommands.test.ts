@@ -63,3 +63,53 @@ describe("Invoke-Gcloud", { timeout: 30_000 }, () => {
     expect(result).toContain("PERMISSION_DENIED");
   });
 });
+
+/**
+ * Runs Initialize-FirestoreDatabase against a fake gcloud whose project has a
+ * database of `type`, or none. Returns the gcloud commands run and the error.
+ */
+function setUpFirestore(type: string | undefined): { commands: string[]; result: string } {
+  const script = `
+$ErrorActionPreference = 'Stop'
+$ProjectId = 'test-project'
+. '${helper.replace(/'/g, "''")}'
+$global:commands = @()
+function gcloud {
+    $global:commands += ($args -join ' ')
+    $global:LASTEXITCODE = 0
+    if ($args[2] -eq 'describe') {
+        ${type === undefined ? "$global:LASTEXITCODE = 1; return 'ERROR: NOT_FOUND: The database (default) does not exist'" : `return '${type}'`}
+    }
+}
+try { Initialize-FirestoreDatabase -Location us-west1; $r = 'ok' } catch { $r = "THREW: $($_.Exception.Message)" }
+$global:commands | ForEach-Object { "RAN=$_" }
+"RESULT=$r"
+`;
+  const out = execFileSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8" });
+  return {
+    commands: [...out.matchAll(/^RAN=(.*)$/gm)].map((m) => m[1]!.trim()),
+    result: out.slice(out.indexOf("RESULT=") + "RESULT=".length).trim(),
+  };
+}
+
+describe("Initialize-FirestoreDatabase", { timeout: 30_000 }, () => {
+  it("creates a Native mode database when the project has none", () => {
+    const { commands, result } = setUpFirestore(undefined);
+    expect(result).toBe("ok");
+    expect(commands.at(-1)).toContain("firestore databases create --location us-west1 --type firestore-native");
+  });
+
+  it("keeps an existing Native mode database", () => {
+    const { commands, result } = setUpFirestore("FIRESTORE_NATIVE");
+    expect(result).toBe("ok");
+    expect(commands.some((c) => c.includes("create"))).toBe(false);
+  });
+
+  it("stops at an existing database in Datastore mode, and says how to fix it", () => {
+    const { commands, result } = setUpFirestore("DATASTORE_MODE");
+    expect(result).toContain("THREW:");
+    expect(result).toContain("DATASTORE_MODE");
+    expect(result).toContain("gcloud firestore databases update --type=firestore-native");
+    expect(commands.some((c) => c.includes("create") || c.includes("update"))).toBe(false);
+  });
+});

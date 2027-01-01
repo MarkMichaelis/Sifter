@@ -6,6 +6,8 @@ export interface TokenSource {
 }
 
 const METADATA = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default";
+/** The metadata server is on the same machine, so a longer wait means it won\'t answer. */
+const METADATA_TIMEOUT_MS = 5_000;
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const TOKEN_LIFETIME_S = 3600;
 const REFRESH_EARLY_MS = 60_000;
@@ -166,7 +168,10 @@ export class RuntimeTokenSource {
   async getToken(): Promise<string> {
     const cached = await this.cached?.catch(() => undefined);
     if (cached && cached.expiresAt - REFRESH_EARLY_MS > this.now()) return cached.token;
-    const pending = this.fetch(`${METADATA}/token`, { headers: { "metadata-flavor": "Google" } }).then(async (res) => {
+    const pending = this.fetch(`${METADATA}/token`, {
+      headers: { "metadata-flavor": "Google" },
+      signal: AbortSignal.timeout(METADATA_TIMEOUT_MS),
+    }).then(async (res) => {
       if (!res.ok) throw new Error(`Reading the runtime service account's token failed (${res.status}).`);
       const body = (await res.json()) as TokenResponse;
       if (!body.access_token) throw new Error("The token response had no access token.");

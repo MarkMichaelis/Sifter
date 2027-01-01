@@ -37,10 +37,19 @@ export const SETTINGS_COLLECTION = "settings";
 export const IMPORT_PLANS_COLLECTION = "importPlans";
 
 const BASE = "https://firestore.googleapis.com/v1";
-const REQUEST_TIMEOUT_MS = 30_000;
-/** Attempts at one transaction when it loses a race (409 ABORTED) or Firestore is briefly unavailable. */
+/** The longest one request may take; a request normally takes well under a second. */
+const REQUEST_TIMEOUT_MS = 10_000;
+/** The longest a rollback may take. It may run past the operation's budget, so a last failure leaves no locks behind. */
+const ROLLBACK_TIMEOUT_MS = 2_000;
+/**
+ * The time one read or transaction may take with its retries. A message's
+ * handling makes several, and has 4 minutes in all.
+ */
+const OPERATION_BUDGET_MS = 30_000;
+/** Attempts at one read or transaction when it loses a race (409 ABORTED) or Firestore is briefly unavailable. */
 const MAX_ATTEMPTS = 5;
-const RETRY_STATUSES = new Set([409, 429, 500, 503]);
+/** 504 (DEADLINE_EXCEEDED) includes a wait for another transaction's lock that took too long. */
+const RETRY_STATUSES = new Set([409, 429, 500, 503, 504]);
 
 export interface FirestoreStoreOptions {
   projectId: string;
@@ -66,6 +75,9 @@ export class FirestoreApiError extends Error {
 }
 
 type Fields = Record<string, { stringValue?: string; integerValue?: string; timestampValue?: string }>;
+/** One element of a batchGet answer; an error can take a document's place after the 200 status was sent. */
+type BatchGetItem = { found?: { name: string; fields?: Fields }; missing?: string; error?: StatusBody };
+type StatusBody = { code?: number; status?: string; message?: string };
 type Write = { update: { name: string; fields: Fields } } | { delete: string };
 /** What a transaction decided: the writes to commit (none means roll back) and its result. */
 type Outcome<T> = { writes: Write[]; result: T };
@@ -104,36 +116,55 @@ abstract class FirestoreDocuments {
     let previous: string | undefined;
     // Set once a commit failed in a way that may still have applied it (not a 409, which never does).
     let afterUncertainCommit = false;
-    for (let attempt = 1; ; attempt++) {
+    return this.retrying(async (deadline) => {
       let transaction: string | undefined;
       let committing = false;
       try {
         // A retry names the transaction it replaces, which Firestore uses to keep it fair under contention.
         const options = previous === undefined ? {} : { options: { readWrite: { retryTransaction: previous } } };
-        ({ transaction } = await this.call<{ transaction: string }>("beginTransaction", options));
-        const docs = await this.batchGet(names, transaction);
+        ({ transaction } = await this.call<{ transaction: string }>("beginTransaction", options, deadline));
+        const docs = await this.batchGet(names, deadline, transaction);
         const { writes, result } = decide(docs, afterUncertainCommit);
         if (writes.length === 0) {
           await this.rollback(transaction);
           return result;
         }
         committing = true;
-        await this.call("commit", { writes, transaction });
+        await this.call("commit", { writes, transaction }, deadline);
         return result;
       } catch (error) {
         if (committing && !(error instanceof FirestoreApiError && error.status === 409)) afterUncertainCommit = true;
         // Release the failed attempt's read locks, or they would hold up the retry until they idle out.
         if (transaction !== undefined) await this.rollback(transaction);
-        if (!(error instanceof FirestoreApiError) || !RETRY_STATUSES.has(error.status) || attempt >= MAX_ATTEMPTS) throw error;
         previous = transaction ?? previous;
-        await this.sleep(Math.min(100 * 2 ** (attempt - 1), 2_000) * (0.5 + Math.random() / 2));
+        throw error;
+      }
+    });
+  }
+
+  /** Reads documents outside a transaction. */
+  protected read(names: string[]): Promise<(Fields | undefined)[]> {
+    return this.retrying((deadline) => this.batchGet(names, deadline));
+  }
+
+  /** Runs `attempt` again after a passing failure, until its attempts or its time (`deadline`, epoch ms) run out. */
+  private async retrying<T>(attempt: (deadline: number) => Promise<T>): Promise<T> {
+    const deadline = this.now() + OPERATION_BUDGET_MS;
+    for (let count = 1; ; count++) {
+      try {
+        return await attempt(deadline);
+      } catch (error) {
+        const passing = error instanceof FirestoreApiError && RETRY_STATUSES.has(error.status);
+        const delay = Math.min(100 * 2 ** (count - 1), 2_000) * (0.5 + Math.random() / 2);
+        if (!passing || count >= MAX_ATTEMPTS || this.now() + delay >= deadline) throw error;
+        await this.sleep(delay);
       }
     }
   }
 
   /** Best effort: a failed rollback only means the locks expire on their own. */
-  protected async rollback(transaction: string): Promise<void> {
-    await this.call("rollback", { transaction }).catch(() => undefined);
+  private async rollback(transaction: string): Promise<void> {
+    await this.call("rollback", { transaction }, this.now() + ROLLBACK_TIMEOUT_MS).catch(() => undefined);
   }
 
   /**
@@ -141,53 +172,64 @@ abstract class FirestoreDocuments {
    * back as found or missing: an incomplete answer is an error (retried), never
    * taken to mean a document is absent, which could overwrite a done mark.
    */
-  protected async batchGet(names: string[], transaction?: string): Promise<(Fields | undefined)[]> {
-    const responses = await this.call<{ found?: { name: string; fields?: Fields }; missing?: string }[]>("batchGet", {
-      documents: names,
-      ...(transaction === undefined ? {} : { transaction }),
-    });
+  private async batchGet(names: string[], deadline: number, transaction?: string): Promise<(Fields | undefined)[]> {
+    const responses = await this.call<BatchGetItem[]>(
+      "batchGet",
+      { documents: names, ...(transaction === undefined ? {} : { transaction }) },
+      deadline,
+    );
     // Responses may come in any order.
     const found = new Map<string, Fields>();
     const missing = new Set<string>();
+    let streamed: StatusBody | undefined;
     for (const r of Array.isArray(responses) ? responses : []) {
       if (r.found) found.set(r.found.name, r.found.fields ?? {});
       else if (r.missing) missing.add(r.missing);
+      else if (r.error) streamed ??= r.error;
     }
     if (names.some((n) => !found.has(n) && !missing.has(n))) {
-      throw new FirestoreApiError(503, "batchGet", "the answer didn't cover every document");
+      // A streamed error says why, and whether a retry can help; without an HTTP code it is retried.
+      const status = streamed?.code !== undefined && streamed.code >= 400 ? streamed.code : 503;
+      const why = errorDetail(streamed);
+      throw new FirestoreApiError(status, "batchGet", `the answer didn't cover every document${why ? ` (${why})` : ""}`);
     }
     return names.map((n) => found.get(n));
   }
 
-  protected async call<T>(operation: string, body: unknown): Promise<T> {
-    const token = await this.options.getToken();
-    let response: Response;
+  /** Makes one request, which ends by `deadline` (epoch ms) at the latest. */
+  private async call<T>(operation: string, body: unknown, deadline: number): Promise<T> {
     try {
-      response = await this.fetch(`${BASE}/${this.database}/documents:${operation}`, {
+      const token = await this.options.getToken();
+      const timeout = Math.min(REQUEST_TIMEOUT_MS, Math.floor(deadline - this.now()));
+      if (timeout <= 0) throw new Error("no time was left for the request");
+      const response = await this.fetch(`${BASE}/${this.database}/documents:${operation}`, {
         method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeout),
       });
+      if (!response.ok) {
+        // A streamed method (batchGet) reports its error as the first element of an array.
+        type ErrorBody = { error?: StatusBody };
+        const detail = await response.json().then(
+          (b: ErrorBody | ErrorBody[]) => errorDetail((Array.isArray(b) ? b[0] : b)?.error),
+          () => "",
+        );
+        throw new FirestoreApiError(response.status, operation, detail);
+      }
+      return (await response.json()) as T;
     } catch (error) {
-      // A network failure or timeout may or may not have reached Firestore: retried like 503, which every method is safe for.
+      if (error instanceof FirestoreApiError) throw error;
+      // No token, a network failure, a timeout or an answer cut short: the request may or may not have
+      // reached Firestore. Retried like 503, which every method is safe for.
       throw new FirestoreApiError(503, operation, error instanceof Error ? error.message : String(error));
     }
-    if (!response.ok) {
-      // Firestore's error names the status and a message; it holds no document content.
-      // A streamed method (batchGet) reports it as the first element of an array.
-      type ErrorBody = { error?: { status?: string; message?: string } };
-      const detail = await response.json().then(
-        (b: ErrorBody | ErrorBody[]) => {
-          const e = (Array.isArray(b) ? b[0] : b)?.error;
-          return [e?.status, e?.message?.slice(0, 200)].filter(Boolean).join(": ");
-        },
-        () => "",
-      );
-      throw new FirestoreApiError(response.status, operation, detail);
-    }
-    return (await response.json()) as T;
   }
+}
+
+/** Firestore's error names the status and a message; it holds no document content. */
+function errorDetail(error: StatusBody | undefined): string {
+  return [error?.status, error?.message?.slice(0, 200)].filter(Boolean).join(": ");
 }
 
 /**
@@ -204,7 +246,7 @@ export class FirestoreProcessingStateStore extends FirestoreDocuments implements
 
   async getCursor(account: string): Promise<string | undefined> {
     const name = this.accountDoc(account);
-    const [doc] = await this.batchGet([name]);
+    const [doc] = await this.read([name]);
     return doc?.historyId?.stringValue;
   }
 
@@ -305,7 +347,7 @@ abstract class FirestoreJsonStore<T extends Versioned> extends FirestoreDocument
   protected abstract readonly collection: string;
 
   async get(account: string, id: string): Promise<T | undefined> {
-    const [doc] = await this.batchGet([this.recordDoc(account, id)]);
+    const [doc] = await this.read([this.recordDoc(account, id)]);
     return readJson<T>(doc);
   }
 
@@ -346,7 +388,7 @@ export class FirestoreChangeStore extends FirestoreJsonStore<Change> implements 
   protected readonly collection = CHANGES_COLLECTION;
 
   async listWaiting(account: string): Promise<string[]> {
-    const [doc] = await this.batchGet([this.waitingDoc(account)]);
+    const [doc] = await this.read([this.waitingDoc(account)]);
     return waitingIds(doc);
   }
 
@@ -388,7 +430,7 @@ export class FirestoreImportPlanStore extends FirestoreJsonStore<ImportPlan> imp
   }
 
   async getPending(account: string, now: number): Promise<ImportPlan | undefined> {
-    const [pointer] = await this.batchGet([this.pointerDoc(account)]);
+    const [pointer] = await this.read([this.pointerDoc(account)]);
     const id = pointer?.pendingId?.stringValue;
     if (id === undefined) return undefined;
     const plan = await this.get(account, id);
@@ -407,7 +449,7 @@ export class FirestoreImportPlanStore extends FirestoreJsonStore<ImportPlan> imp
  */
 export class FirestoreAccountSettingsStore extends FirestoreDocuments {
   async getSpreadsheetId(account: string): Promise<string | undefined> {
-    const [doc] = await this.batchGet([this.rulesDoc(account)]);
+    const [doc] = await this.read([this.rulesDoc(account)]);
     return doc?.spreadsheetId?.stringValue;
   }
 
@@ -423,7 +465,7 @@ export class FirestoreAccountSettingsStore extends FirestoreDocuments {
 
   /** Whether Sifter's first import was offered in the account (decision 63). */
   async wasOffered(account: string): Promise<boolean> {
-    const [doc] = await this.batchGet([this.firstImportDoc(account)]);
+    const [doc] = await this.read([this.firstImportDoc(account)]);
     return doc?.offeredAt !== undefined;
   }
 
@@ -433,7 +475,7 @@ export class FirestoreAccountSettingsStore extends FirestoreDocuments {
 
   /** The backup files the first import made, kept so a planning run cut short makes no second backup. */
   async backupOf(account: string): Promise<string[] | undefined> {
-    const [doc] = await this.batchGet([this.firstImportDoc(account)]);
+    const [doc] = await this.read([this.firstImportDoc(account)]);
     const json = doc?.backupFileIds?.stringValue;
     return json === undefined ? undefined : (JSON.parse(json) as string[]);
   }
