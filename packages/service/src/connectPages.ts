@@ -37,7 +37,7 @@ export function escapeHtml(text: string): string {
 export const home = page(
   "Sifter",
   `<p>Sifter manages your Gmail filters from plain-English emails. Reply to a newsletter with "skip the inbox for these", addressed to your own address with <b>+sift</b> added, and Sifter shows you what the rule would match, then makes the filter when you say yes.</p>
-<p>Sifter works only on a mailbox whose owner connected it, and only for people its operator invited.</p>
+<p>Sifter works only on a mailbox whose owner, or whose Google Workspace administrator, connected it.</p>
 <p><a href="/connect">Connect your mailbox</a></p>`,
 );
 
@@ -54,7 +54,7 @@ export const connect = page(
 
 export const disconnect = page(
   "Disconnect your mailbox",
-  `<p>Sign in once more, so that Sifter knows the mailbox is yours. It then deletes your stored sign-in, stops reading your mail and ends its access to your Google account.</p>
+  `<p>Sign in once more, so that Sifter knows the mailbox is yours. It then deletes your stored sign-in, stops reading your mail, also if your Google Workspace administrator connected it, and ends its access to your Google account.</p>
 <p>Filters that Sifter made stay in Gmail, as does its Sheet in your Drive. You can delete both yourself.</p>
 <form method="post" action="/disconnect"><button>Sign in and disconnect</button></form>`,
 );
@@ -67,7 +67,7 @@ export const privacy = page(
 <p>Only to run your own commands and rules. Your mail is never sold, never used for advertising and never used to train AI models. Nobody reads it, unless you ask for help with a problem and agree to it, or the law requires it.</p>
 <p>Sifter's use of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
 <h2>Who else handles it</h2>
-<ul><li>Google Cloud runs Sifter. To understand a command, Sifter sends the command and some headers of the email you replied to (such as its sender and subject, never its text) to an AI model on Google Cloud's Vertex AI.</li>
+<ul><li>Google Cloud runs Sifter. To understand a command, Sifter sends what you wrote and some headers of the email you replied to (such as its sender and subject) to an AI model on Google Cloud's Vertex AI. It takes the quoted email out of your reply first.</li>
 <li>Pushover delivers phone notifications, only for a mailbox that has them set up.</li>
 <li>A rule you approve may forward mail to an address you named.</li></ul>
 <h2>What it keeps</h2>
@@ -76,7 +76,7 @@ export const privacy = page(
 <li>Previews waiting for your answer, which are deleted about 30 days after they expire, and applied changes, so that you can undo them.</li>
 <li>Technical logs, which name your address and message IDs but hold no mail content.</li></ul>
 <h2>How to stop</h2>
-<p><a href="/disconnect">Disconnect your mailbox</a> at any time, or remove Sifter on ${PERMISSIONS}. Your stored sign-in is then deleted. To have the remaining records deleted too, ask the person who runs this Sifter for you.</p>`,
+<p><a href="/disconnect">Disconnect your mailbox</a> at any time, or remove Sifter on ${PERMISSIONS}. Sifter deletes your stored sign-in when you disconnect, or when Google next refuses it. To have the remaining records deleted too, ask the person who runs this Sifter for you.</p>`,
 );
 
 export function connected(address: string, watching: boolean): string {
@@ -87,11 +87,11 @@ export function connected(address: string, watching: boolean): string {
   );
 }
 
-export function disconnected(address: string, had: boolean, revoked: boolean): string {
+export function disconnected(address: string, revoked: boolean): string {
   const access = revoked ? "Its access to your Google account has ended." : `Sifter couldn't end its access at Google. Remove Sifter on ${PERMISSIONS}.`;
   return page(
-    had ? "Your mailbox is disconnected" : "This mailbox wasn't connected",
-    `<p>${had ? `Sifter deleted its sign-in for <b>${escapeHtml(address)}</b> and no longer reads its mail.` : `Nobody had signed in for <b>${escapeHtml(address)}</b>. If Sifter still works on it, your Google Workspace administrator allowed that, and can end it.`} ${access}</p>`,
+    "Your mailbox is disconnected",
+    `<p>Sifter no longer works on <b>${escapeHtml(address)}</b>, and keeps no sign-in for it. ${access}</p>`,
   );
 }
 
@@ -99,8 +99,8 @@ export function disconnected(address: string, had: boolean, revoked: boolean): s
 export const PROBLEMS = {
   expired: page("That sign-in expired", `<p>It took longer than 10 minutes, or it was started in another browser. <a href="/connect">Start again</a>.</p>`),
   declined: page("Nothing was changed", `<p>You didn't allow access at Google. <a href="/connect">Start again</a> if that was a mistake.</p>`),
-  notAllowed: page("Sifter isn't open to this account", `<p>Only people its operator invited can connect a mailbox. Ask them to add your address. Sifter kept nothing.</p>`),
-  incomplete: page("Sifter needs every permission", `<p>At least one box on Google's page wasn't ticked, so Sifter kept nothing. <a href="/connect">Start again</a> and leave all of them ticked.</p>`),
+  notAllowed: page("Sifter isn't open to this account", `<p>Only people its operator invited can connect a mailbox. Ask them to add your address. Sifter kept nothing. If it is still listed on ${PERMISSIONS}, you can remove it there.</p>`),
+  incomplete: page("Sifter needs every permission", `<p>At least one box on Google's page wasn't ticked, so Sifter kept nothing. <a href="/connect">Start again</a> and leave all of them ticked. If you'd rather not, remove Sifter on ${PERMISSIONS}.</p>`),
   failed: page("That didn't work", `<p>Google's answer couldn't be used. Try again in a few minutes.</p>`),
   notFound: page("Page not found", `<p>There is nothing at this address.</p>`),
   wrongOrigin: page("That didn't work", `<p>Open the page again and use its button.</p>`),

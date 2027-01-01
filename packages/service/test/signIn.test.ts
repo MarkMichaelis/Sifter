@@ -119,15 +119,42 @@ describe("the worker with connected mailboxes", () => {
     expect(t.watched).toEqual([]);
   });
 
-  it("stops for a mailbox whose owner is no longer invited", async () => {
+  it("stops for an account of the settings file whose owner disconnected it without ever signing in", async () => {
+    const t = setup();
+    expect(await t.store.disconnect(LISTED)).toBe(false);
+    expect(await t.handlers.manages(LISTED)).toBe(false);
+  });
+
+  it("stops for a mailbox whose owner is no longer invited, and deletes its sign-in in the daily job", async () => {
     const t = setup();
     await t.store.connect("bob@gone.example", "cipher", []);
+    await t.store.connect(ANN, "cipher", []);
     expect(await t.handlers.manages("bob@gone.example")).toBe(false);
+    await t.handlers.onDailyJob();
+    expect(await t.store.get("bob@gone.example")).toEqual({ address: "bob@gone.example", status: "disconnected" });
+    expect((await t.store.get(ANN))?.status).toBe("connected");
+  });
+
+  it("reads only the notified account's record for a notification", async () => {
+    const t = setup();
+    await t.handlers.manages(ANN);
+    await t.handlers.manages(ANN);
+    expect(t.firestore.requests).toEqual(["runQuery", "batchGet"]);
+  });
+
+  it("leaves out a mailbox that turns out to be disconnected, without failing the daily job", async () => {
+    const t = setup();
+    await t.store.connect(ANN, "cipher", []);
+    await t.handlers.manages(ANN);
+    await t.handlers.onGmailNotification({ emailAddress: ANN, historyId: "1" });
+    t.mails.get(ANN)!.watch = async () => { throw new MailboxDisconnectedError(); };
+    await t.handlers.onDailyJob();
+    expect(t.watched.map((w) => w.account)).toEqual([ANN, LISTED]);
   });
 
   it("never guesses: without an answer from Firestore, the notification fails and is sent again", async () => {
-    const mailboxes = new Mailboxes({ list: async () => { throw new Error("down"); }, setWatchUntil: async () => {} }, signIn);
-    await expect(mailboxes.refresh()).rejects.toThrow("down");
+    const mailboxes = new Mailboxes({ ...storeOver(new FakeFirestore(database)), list: async () => { throw new Error("down"); } } as never, signIn);
+    await expect(mailboxes.refresh(LISTED)).rejects.toThrow("down");
     expect(() => mailboxes.access(LISTED)).toThrow(/haven't been read/);
   });
 });
@@ -156,7 +183,7 @@ describe("the stored sign-in", () => {
 
 describe("how the worker reaches each mailbox", () => {
   /** The real dependencies over fakes of Google's endpoints. */
-  async function production(refresh: () => Response = () => Response.json({ access_token: "signed-in", expires_in: 3600 })) {
+  async function production(refresh: () => Response | Promise<Response> = () => Response.json({ access_token: "signed-in", expires_in: 3600 })) {
     const firestore = new FakeFirestore(database);
     const requests: { url: string; auth: string | null; body: string }[] = [];
     const deps = productionDependencies(config, {
@@ -183,7 +210,7 @@ describe("how the worker reaches each mailbox", () => {
   it("uses the owner's sign-in for a connected mailbox, and delegation for one that never signed in", async () => {
     const t = await production();
     await t.store.connect(ANN, "cipher", []);
-    await t.deps.mailboxes!.refresh();
+    await t.deps.mailboxes!.refreshAll();
     await t.deps.mailFor(ANN).listForwardingAddresses();
     await t.deps.mailFor(LISTED).listForwardingAddresses();
     expect(t.gmailAuth()).toEqual(["Bearer signed-in", "Bearer delegated"]);
@@ -195,11 +222,11 @@ describe("how the worker reaches each mailbox", () => {
   it("never falls back to delegation for a mailbox that signed in or disconnected", async () => {
     const t = await production();
     await t.store.connect(LISTED, "cipher", []);
-    await t.deps.mailboxes!.refresh();
+    await t.deps.mailboxes!.refreshAll();
     // Google lets only delegation add a forwarding address, so the owner is asked to add it.
     expect(await t.deps.mailFor(LISTED).canAddForwardingAddress()).toBe(false);
     await t.store.disconnect(LISTED);
-    await t.deps.mailboxes!.refresh();
+    await t.deps.mailboxes!.refreshAll();
     await expect(t.deps.mailFor(LISTED).listForwardingAddresses()).rejects.toThrow(MailboxDisconnectedError);
     expect(t.requests.some((r) => r.url.endsWith(":signJwt"))).toBe(false);
   });
@@ -207,7 +234,7 @@ describe("how the worker reaches each mailbox", () => {
   it("disconnects a mailbox whose sign-in Google ended, and logs it without the token", async () => {
     const t = await production(() => Response.json({ error: "invalid_grant" }, { status: 400 }));
     await t.store.connect(ANN, "cipher", []);
-    await t.deps.mailboxes!.refresh();
+    await t.deps.mailboxes!.refreshAll();
     const logged: string[] = [];
     const write = vi.spyOn(process.stdout, "write").mockImplementation((line) => (logged.push(String(line)), true));
     await expect(t.deps.mailFor(ANN).listForwardingAddresses()).rejects.toThrow(MailboxDisconnectedError);
@@ -215,5 +242,15 @@ describe("how the worker reaches each mailbox", () => {
     expect(await t.store.get(ANN)).toEqual({ address: ANN, status: "disconnected" });
     expect(logged.join("")).toContain("no longer accepts");
     expect(logged.join("")).not.toMatch(/refresh-secret|cipher/);
+  });
+
+  it("keeps a new sign-in when Google's refusal was of the earlier one", async () => {
+    let reconnect = async () => {};
+    const t = await production(async () => (await reconnect(), Response.json({ error: "invalid_grant" }, { status: 400 })));
+    reconnect = () => t.store.connect(ANN, "new", []);
+    await t.store.connect(ANN, "old", []);
+    await t.deps.mailboxes!.refreshAll();
+    await expect(t.deps.mailFor(ANN).listForwardingAddresses()).rejects.toThrow();
+    expect(await t.store.get(ANN)).toMatchObject({ status: "connected", refreshToken: "new" });
   });
 });

@@ -66,12 +66,10 @@ export function createConnectServer(config: SignInConfig, deps: ConnectDependenc
 
   async function disconnect({ email, accessToken }: SignedIn): Promise<Answer> {
     // First of all, so that Sifter stops whatever Google answers to the rest.
-    const had = await deps.mailboxes.disconnect(email);
-    if (had) {
-      log("INFO", "A mailbox was disconnected by its owner.", { account: email });
-      await attempt("stop a mailbox's notifications", google.stopWatch(accessToken));
-    }
-    return { status: 200, html: pages.disconnected(email, had, await attempt("end Sifter's access to a mailbox", google.revoke(accessToken))) };
+    const hadSignIn = await deps.mailboxes.disconnect(email);
+    log("INFO", "A mailbox was disconnected by its owner.", { account: email });
+    if (hadSignIn) await attempt("stop a mailbox's notifications", google.stopWatch(accessToken));
+    return { status: 200, html: pages.disconnected(email, await attempt("end Sifter's access to a mailbox", google.revoke(accessToken))) };
   }
 
   async function callback(url: URL, req: IncomingMessage): Promise<Answer> {

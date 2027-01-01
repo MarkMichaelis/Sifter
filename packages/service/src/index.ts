@@ -11,7 +11,7 @@ import { createHandlers, productionDependencies } from "./wiring.js";
  *   K_REVISION       reported as the version
  */
 const unreadable = (error: unknown): never => {
-  log("ERROR", "Sifter couldn't read its settings file.", { error: error instanceof Error ? error.message : String(error) });
+  log("ERROR", "Sifter couldn't read its settings.", { error: error instanceof Error ? error.message : String(error) });
   process.exit(1);
 };
 const config = await loadConfig().catch(unreadable);
@@ -23,8 +23,11 @@ const accounts = config?.accounts.map((a) => a.address) ?? [];
 const port = Number(process.env.PORT ?? 8080);
 const version = process.env.K_REVISION ?? "local";
 
-const handlers: ServiceHandlers & { manages?(account: string): Promise<boolean> } = config
-  ? createHandlers(config, productionDependencies(config, { signIn }))
+const dependencies = config && productionDependencies(config, { signIn });
+// Read once before taking mail: if the sign-in database can't be reached, this revision must not start, so the earlier one goes on.
+await dependencies?.mailboxes?.refreshAll().catch(unreadable);
+const handlers: ServiceHandlers & { manages?(account: string): Promise<boolean> } = config && dependencies
+  ? createHandlers(config, dependencies)
   : {
       // No account is configured, so no notification reaches this and the daily job has nothing to do.
       async onGmailNotification() {},

@@ -7,19 +7,39 @@ import { mayConnect, type SignInConfig } from "./signInConfig.js";
 export type Access = "signed-in" | "disconnected" | "delegated";
 
 /**
- * Which mailboxes their owners connected (decision 117), as of the last
- * `refresh`, which runs before each notification and daily job.
+ * Which mailboxes their owners connected (decision 117): all of them as of
+ * the last `refreshAll` (at the start and in each daily job), and one
+ * account's as of its last `refresh` (before each of its notifications).
  */
 export class Mailboxes {
-  private known: ReadonlyMap<string, Mailbox> | undefined;
+  /** Each mailbox's record, by address; one without a record never signed in or disconnected. */
+  private known: Map<string, Mailbox> | undefined;
 
   constructor(
-    private readonly store: Pick<MailboxStore, "list" | "setWatchUntil">,
+    private readonly store: Pick<MailboxStore, "list" | "get" | "disconnect" | "setWatchUntil">,
     private readonly config: SignInConfig,
   ) {}
 
-  async refresh(): Promise<void> {
+  async refreshAll(): Promise<void> {
     this.known = new Map((await this.store.list()).map((m) => [m.address, m]));
+  }
+
+  async refresh(account: string): Promise<void> {
+    if (!this.known) return this.refreshAll();
+    const key = account.toLowerCase();
+    const mailbox = await this.store.get(key);
+    if (mailbox) this.known.set(key, mailbox);
+    else this.known.delete(key);
+  }
+
+  /** Deletes the sign-ins of people who are no longer invited, so that inviting them again asks for their consent again. */
+  async forgetUninvited(): Promise<string[]> {
+    const forgotten: string[] = [];
+    for (const mailbox of this.known?.values() ?? []) {
+      if (mailbox.status !== "connected" || mayConnect(this.config, mailbox.address)) continue;
+      if (await this.store.disconnect(mailbox.address, mailbox.refreshToken)) forgotten.push(mailbox.address);
+    }
+    return forgotten;
   }
 
   access(account: string): Access {

@@ -79,9 +79,10 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
 
   /** The accounts Sifter manages now; signing in and disconnecting change it between notifications. */
   let accounts: AccountSettings[] = config.accounts;
-  async function refreshAccounts(): Promise<void> {
+  /** Reads anew which mailboxes are connected: one account's, or all. */
+  async function refreshAccounts(account?: string): Promise<void> {
     if (!deps.mailboxes) return;
-    await deps.mailboxes.refresh();
+    await (account === undefined ? deps.mailboxes.refreshAll() : deps.mailboxes.refresh(account));
     accounts = deps.mailboxes.managed(config.accounts);
   }
   const onWatched = async (account: string, until: number) => deps.mailboxes?.watched(account, until);
@@ -265,6 +266,7 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     async onDailyJob() {
       // An account that can't be made ready still has its watch renewed; its mail fails in the second pass, so the job is retried.
       await refreshAccounts();
+      for (const account of (await deps.mailboxes?.forgetUninvited()) ?? []) log("WARNING", "Deleted the sign-in of a mailbox whose owner is no longer invited.", { account });
       const jobs = accounts.map((a) => jobAccount(a.address));
       const deadline = now() + DAILY_JOB_BUDGET_MS;
       let failure: unknown;
@@ -340,7 +342,7 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     },
   };
   const manages = async (account: string) => {
-    await refreshAccounts();
+    await refreshAccounts(account);
     return ownerFor({ accounts }, account) !== undefined;
   };
   return { ...handlers, manages, onDailyJob: () => running.run(AbortSignal.timeout(DAILY_JOB_BUDGET_MS), () => handlers.onDailyJob()) };

@@ -24,7 +24,8 @@ export interface MailboxStore {
   /** Records a sign-in, in place of any earlier one. */
   connect(address: string, refreshToken: string, scopes: readonly string[]): Promise<void>;
   /**
-   * Forgets the sign-in; given a (stored) token, only while it is still that one, so a new sign-in is never undone.
+   * Forgets the sign-in and marks the mailbox disconnected, also one that never signed in, so that delegation stops too.
+   * Given a (stored) token, it does so only while that is still the sign-in, so a new one is never undone.
    * Says whether a sign-in was forgotten.
    */
   disconnect(address: string, onlyToken?: string): Promise<boolean>;
@@ -61,11 +62,14 @@ export class FirestoreMailboxStore extends FirestoreDocuments implements Mailbox
   async disconnect(address: string, onlyToken?: string): Promise<boolean> {
     const name = this.name(address);
     const fields: Fields = { status: { stringValue: "disconnected" }, disconnectedAt: { timestampValue: new Date(this.now()).toISOString() } };
-    return this.transaction([name], ([doc], afterUncertainCommit) => {
-      // A first commit whose answer was lost did the work.
-      if (doc?.status?.stringValue !== "connected") return { writes: [], result: afterUncertainCommit && doc !== undefined };
-      if (onlyToken !== undefined && doc.refreshToken?.stringValue !== onlyToken) return { writes: [], result: false };
-      return { writes: [{ update: { name, fields } }], result: true };
+    let forgets = false;
+    return this.transaction([name], ([doc]) => {
+      const status = doc?.status?.stringValue;
+      if (status === "disconnected") return { writes: [], result: forgets };
+      // Kept over a retry, since a commit whose answer was lost may have done the work.
+      forgets = status === "connected";
+      if (onlyToken !== undefined && doc?.refreshToken?.stringValue !== onlyToken) return { writes: [], result: false };
+      return { writes: [{ update: { name, fields } }], result: forgets };
     });
   }
 
