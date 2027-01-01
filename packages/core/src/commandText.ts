@@ -32,6 +32,18 @@ const QUOTE_MARKERS: RegExp[] = [
 const OTHER_BREAK = /[\r\u2028\u2029]/g;
 const isQuoted = (line: string) => line.trimStart().startsWith(">");
 
+/**
+ * Turns those breaks inside a line into "\n", because "^" in the markers
+ * matches after them too. The sender may have written them: in a quoted line,
+ * what follows is still the quote, so there they become spaces, and they never
+ * make a blank line, which would end the user's own text above an attribution.
+ */
+function withPlainBreaks(line: string): string {
+  if (isQuoted(line)) return line.replace(OTHER_BREAK, " ");
+  const pieces = line.split(OTHER_BREAK);
+  return pieces.length === 1 ? line : pieces.filter((piece) => piece.trim()).join("\n");
+}
+
 export interface ExtractedCommand {
   /** The user's own words. */
   text: string;
@@ -45,13 +57,7 @@ export interface ExtractedCommand {
  * a quoted original was found.
  */
 export function extractCommand(body: string): ExtractedCommand {
-  // "^" in the markers matches after these breaks too, so they become real ones. In a quoted line the sender
-  // wrote them, and what follows is still the quote, so there they become spaces.
-  let text = body
-    .replace(/\r\n/g, "\n")
-    .split("\n")
-    .map((line) => line.replace(OTHER_BREAK, isQuoted(line) ? " " : "\n"))
-    .join("\n");
+  let text = body.replace(/\r\n/g, "\n").split("\n").map(withPlainBreaks).join("\n");
   let cut = findAttribution(text);
   for (const marker of QUOTE_MARKERS) {
     const match = marker.exec(text);
