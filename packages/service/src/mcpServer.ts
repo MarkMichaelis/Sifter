@@ -118,8 +118,7 @@ export function createMcpService(config: SignInConfig & { mcpBaseUrl: string }, 
     const session = secret();
     await store.putSession(hashOf(session), { email: who.email, expiresAt: now() + SESSION_LIFETIME_MS });
     const cookie = `${MCP_SESSION_COOKIE}=${session}; Path=/; Max-Age=${SESSION_LIFETIME_MS / 1000}; Secure; HttpOnly; SameSite=Lax`;
-    const answer = redirect(back.pathname + back.search, { "set-cookie": cookie });
-    return answer;
+    return redirect(back.pathname + back.search, { "set-cookie": cookie });
   }
 
   const switchUrl = (url: URL) => {
@@ -210,7 +209,7 @@ export function createMcpService(config: SignInConfig & { mcpBaseUrl: string }, 
     if ("status" in asked) return asked;
     if (form.get("answer") !== "allow") return toApp(asked, { error: "access_denied", error_description: "The person didn't allow it." });
     const code = secret();
-    await store.putCode(hashOf(code), { account, clientId: asked.client.id, redirectUri: asked.redirectUri, challenge: asked.challenge, scopes: asked.scopes, expiresAt: now() + CODE_LIFETIME_MS });
+    await store.putCode(hashOf(code), { account, clientId: asked.client.id, redirectUri: asked.redirectUri, challenge: asked.challenge, scopes: asked.scopes, allowedAt: now(), expiresAt: now() + CODE_LIFETIME_MS });
     log("INFO", "An owner allowed an app to use Sifter.", { account, client: asked.client.id, scopes: asked.scopes.join(" ") });
     return toApp(asked, { code });
   }
@@ -227,7 +226,7 @@ export function createMcpService(config: SignInConfig & { mcpBaseUrl: string }, 
         const code = await store.takeCode(hashOf(form.get("code") ?? ""));
         const proven = code && same(createHash("sha256").update(form.get("code_verifier") ?? "").digest("base64url"), code.challenge);
         if (!code || !proven || code.clientId !== form.get("client_id") || code.redirectUri !== form.get("redirect_uri")) return refuse("invalid_grant", "The code isn't valid. Start again.");
-        const { grant, tokens } = newGrant({ account: code.account, clientId: code.clientId, scopes: code.scopes }, now());
+        const { grant, tokens } = newGrant({ account: code.account, clientId: code.clientId, scopes: code.scopes, createdAt: code.allowedAt }, now());
         await store.changeGrant(grant.id, () => ({ grant, result: undefined }));
         return tokenAnswer(grant, tokens);
       }

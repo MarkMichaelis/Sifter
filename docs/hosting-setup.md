@@ -192,9 +192,9 @@ A project set up before this existed needs the script once more without `-AfterD
 2. Add `mcpBaseUrl` to `sifter-sign-in.json`, add it as a new version, and run the script with `-AfterDeploy`, as in step 7. This makes the public service `sifter-mcp`. Later merges update it.
 3. In Claude, open **Settings → Connectors → Add custom connector**, and enter `<mcpBaseUrl>/mcp`. In Claude Code, run `claude mcp add --transport http sifter <mcpBaseUrl>/mcp`, then `/mcp` to sign in.
 
-While the consent screen is in **Testing**, only its test users can sign in. That is enough here, and the 7-day limit of step 7 doesn't apply, because Sifter keeps no Google sign-in for this.
+While the consent screen is in **Testing**, only its test users can sign in. That is enough for a mailbox of the settings file. A mailbox connected in step 7 still loses its own sign-in after 7 days, and the apps' access ends with it.
 
-To end an app's access, open `<mcpBaseUrl>/access`, or remove the connector in the app. An app that isn't used for 90 days loses it by itself.
+To end an app's access, open `<mcpBaseUrl>/access`, or remove the connector in the app. An app that isn't used for 90 days loses it by itself. To turn all of this off, add a version of the settings without `mcpBaseUrl` and run the script with `-AfterDeploy`: it removes the service.
 
 ## 9. Check it's running
 

@@ -333,8 +333,16 @@ elseif (Invoke-Gcloud secrets versions list $signInSecret --filter 'state=ENABLE
             --min-instances 0 --max-instances 2 --memory 512Mi --timeout 300 `
             --startup-probe 'httpGet.path=/health,httpGet.port=8080,periodSeconds=1,timeoutSeconds=1,failureThreshold=240' | Out-Null
         Write-Host "  MCP address: $($signInSettings.mcpBaseUrl)/mcp"
+        if ($signInSettings.mcpBaseUrl -ne $mcpUrl) {
+            Write-Host "  That isn't the service's own address, $mcpUrl. It works only when your own domain leads to the service." -ForegroundColor Yellow
+        }
     }
     else {
+        # Without its address it can't start, so one made earlier would only fail every later release. It stores nothing itself.
+        if (Test-Gcloud run services describe $mcpService --region $Region) {
+            Invoke-Gcloud run services delete $mcpService --region $Region | Out-Null
+            Write-Host 'Removed the MCP service made earlier.'
+        }
         Write-Host "The MCP service is off: the sign-in settings have no mcpBaseUrl (docs/hosting-setup.md, step 8)."
     }
 }
