@@ -673,7 +673,8 @@ describe("rule validation without false refusals", () => {
       expect(rule({ listId: ["news.acme.example"], hasWords: `user@example${dot}com` }), JSON.stringify(dot)).toThrow(/your own address/);
     }
     // A full stop beside your address, of any kind and mixed with others, leaves it your address; a longer domain isn't yours.
-    for (const hasWords of ["user@example.com.", "write to .example.com. now", "user@example\u3002com\u06d4", "\u06d4user@example\u3002com", "user@example\u3002com\u2e3c", "example\u3002com\u06d4"]) {
+    for (const hasWords of ["user@example.com.", "write to .example.com. now", "user@example\u3002com\u06d4", "\u06d4user@example\u3002com", "user@example\u3002com\u2e3c", "example\u3002com\u06d4",
+      "user@example\u3002com\u06d4x", "x\u06d4user@example\u3002com", "user@example\u3002com\u2e3cau", "shop\u06d4example\u3002com", "example\u3002com\u06d4au", "user@example\u06d4com\u3002x"]) {
       expect(rule({ listId: ["news.acme.example"], hasWords }), JSON.stringify(hasWords)).toThrow(/your own address/);
     }
     for (const hasWords of ["shop.example.com", "example.com.au", "user@example.com.au", "shop..example.com"]) {

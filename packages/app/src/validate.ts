@@ -91,8 +91,11 @@ const LATIN_LOOKALIKES: Record<string, string> = {
 const LOOKALIKE = new RegExp(`[${Object.keys(LATIN_LOOKALIKES).join("")}]`, "gu");
 /** An emoji, with its variation selector, a skin tone, half a flag, or a keycap. */
 const EMOJI = /[0-9#*]\ufe0f?\u20e3|\p{Extended_Pictographic}[\ufe0e\ufe0f]?|\p{Emoji_Modifier}|\p{Regional_Indicator}/gu;
-/** Other scripts' full stops (ideographic, halfwidth, Arabic, Lisu) and a stenographic one, which may be read as a dot in an address. */
-const FULL_STOPS = /[\u3002\uff61\uff0e\u06d4\u2e3c\ua4f8]/g;
+/**
+ * Full stops that may be read as a dot in an address: ideographic and halfwidth ones, then the Arabic, stenographic and
+ * Lisu ones, then all. Each set is read alone too, since a dot of another kind beside your address could hide it.
+ */
+const FULL_STOPS = [/[\u3002\uff61\uff0e]/g, /[\u06d4\u2e3c\ua4f8]/g, /[\u3002\uff61\uff0e\u06d4\u2e3c\ua4f8]/g];
 /** Look-alike colons NFKC leaves alone (the modifier letter colon, the ratio, the phonetic length mark). */
 const COLONS = /[\ua789\u2236\u02d0]/g;
 /** Apostrophes and their look-alikes, modifier letters (but the colon above) and the Arabic stretching mark, which may be dropped inside a word. */
@@ -382,9 +385,11 @@ function foldings(text: string): string[] {
     const unmarked = skeleton(source);
     for (const reading of [source, lettersFolded, folded.replace(IGNORABLE, ""), folded.replace(IGNORABLE, " "), unmarked.replace(IGNORABLE, ""), unmarked.replace(IGNORABLE, " ")]) {
       readings.add(reading);
-      const plain = reading.replace(FULL_STOPS, ".").replace(COLONS, ":");
-      readings.add(plain);
-      readings.add(plain.replace(IN_WORD, ""));
+      for (const stops of FULL_STOPS) {
+        const plain = reading.replace(stops, ".").replace(COLONS, ":");
+        readings.add(plain);
+        readings.add(plain.replace(IN_WORD, ""));
+      }
     }
   }
   return [...readings];
