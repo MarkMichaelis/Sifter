@@ -893,33 +893,36 @@ function missedCondition(criteria: Criteria, key: keyof Criteria): string {
 const quoted = (words: string) => (words.includes('"') ? clean(words, 80) : `"${clean(words, 80)}"`);
 
 /** What Sifter found when it checked the rule against the email the owner replied to (#204); nothing when it matches as first read. */
-function repliedToLines(change: Change): string[] {
+function repliedToLines(change: Change, where: PreviewOn): string[] {
   if (change.movedFromSubject !== undefined) {
-    return [`The email you replied to doesn't have ${quoted(change.movedFromSubject)} in its subject, so this rule looks for those words in the whole email instead.`];
+    return [`The email ${where === "email" ? "you replied to" : "it is about"} doesn't have ${quoted(change.movedFromSubject)} in its subject, so this rule looks for those words in the whole email instead.`];
   }
   if (!change.missesRepliedTo) return [];
   const why = change.missesRepliedTo.map((key) => missedCondition(change.rule.criteria, key)).join("; ");
-  return [`Warning: this rule doesn't match the email you replied to${why ? `: ${why}` : ""}. To fix it, reply with what to change.`];
+  return [`Warning: this rule doesn't match the email ${where === "email" ? "you replied to" : "it is about"}${why ? `: ${why}` : ""}.${where === "email" ? " To fix it, reply with what to change." : ""}`];
 }
 
 /** Where the rule may not be what the owner's command said (#205), and, when nothing else says why, that it matches no email. */
-function commandLines(change: Change): string[] {
+function commandLines(change: Change, where: PreviewOn): string[] {
   const { droppedTo, unusedWords } = change;
   const lines: string[] = [];
   if (unusedWords) {
     const them = unusedWords.length > 1 ? "them" : "it";
-    lines.push(`Warning: your command has ${unusedWords.slice(0, 5).map((w) => `"${clean(w, 80)}"`).join(" and ")} in quotes, but this rule doesn't use ${them}. To add ${them}, reply with where ${them === "it" ? "it" : "they"} should be.`);
+    lines.push(`Warning: your command has ${unusedWords.slice(0, 5).map((w) => `"${clean(w, 80)}"`).join(" and ")} in quotes, but this rule doesn't use ${them}.${where === "email" ? ` To add ${them}, reply with where ${them === "it" ? "it" : "they"} should be.` : ""}`);
   }
   if (droppedTo) lines.push(`Sifter left out a condition that the mail is addressed to ${someOf(droppedTo)}, the rule's own sender, since your command doesn't ask for it.`);
   if (!change.preview.total && !change.missesRepliedTo) {
     const newest = change.preview.checkedNewest ? ` among the newest ${change.preview.checkedNewest} it checked` : "";
-    lines.push(`Warning: Sifter found no email that matches this rule${newest}. That's fine if you expect such mail later; otherwise, reply with what to change.`);
+    lines.push(`Warning: Sifter found no email that matches this rule${newest}. That's fine if you expect such mail later${where === "email" ? "; otherwise, reply with what to change" : ""}.`);
   }
   return lines;
 }
 
+/** Where a preview is shown: an email the owner can answer, or Sifter's confirmation page. */
+export type PreviewOn = "email" | "page";
+
 /** The preview's explanation, one paragraph per line, without the link or the table. */
-function previewIntro(change: Change): string[] {
+function previewIntro(change: Change, where: PreviewOn = "email"): string[] {
   const { preview } = change;
   const count = `${preview.total} message${preview.total === 1 ? "" : "s"}`;
   const samples = preview.samples.length ? `, for example: ${preview.samples.map((s) => `'${clean(s, 80)}'`).join(", ")}` : "";
@@ -928,18 +931,16 @@ function previewIntro(change: Change): string[] {
     `This takes ${clean(change.member!.value, 200)} out of the group "${clean(change.rule.group!, 80)}" (${describeActions(change.rule.actions)}), and out of the rules that named it; a rule that named only it is deleted.`,
     `It matches ${count} now${samples}. Messages already sorted stay where they are.`,
     ...deletedLine(change),
-    "",
-    'Reply "yes" to take it out.',
+    ...(where === "email" ? ["", 'Reply "yes" to take it out.'] : []),
   ] : change.kind === "delete" ? [
     `This deletes the rule "${clean(change.rule.name)}": \`${clean(preview.query, 1300)}\` → ${describeActions(change.rule.actions)}${change.rule.group ? ` (in the group "${clean(change.rule.group, 80)}")` : ""}.`,
     `It matches ${count} now${samples}. Messages it already sorted stay where they are.`,
     ...deletedLine(change),
-    "",
-    'Reply "yes" to delete it.',
+    ...(where === "email" ? ["", 'Reply "yes" to delete it.'] : []),
   ] : [
     ...changeLines(change),
-    ...repliedToLines(change),
-    ...commandLines(change),
+    ...repliedToLines(change, where),
+    ...commandLines(change, where),
     preview.checkedNewest ? `${subject} at least ${count} among the newest ${preview.checkedNewest} Sifter checked${samples}.` : `${subject} ${count}${samples}.`,
     ...deletedLine(change),
     // For a change, the "After" line has given a plain Gmail filter already.
@@ -972,10 +973,14 @@ function previewIntro(change: Change): string[] {
         ? "It also applies to matching mail already in your inbox, without notifications for that mail."
         : "It also applies to matching mail already in your inbox."
       : "It applies to new mail only.",
-    "",
-    change.before
-      ? 'Reply "yes" to change the rule, or reply with what else to change. Until your yes, the rule stays as it is.'
-      : "Reply \"yes\" to apply, or reply with what to change.",
+    ...(where === "page"
+      ? []
+      : [
+          "",
+          change.before
+            ? 'Reply "yes" to change the rule, or reply with what else to change. Until your yes, the rule stays as it is.'
+            : "Reply \"yes\" to apply, or reply with what to change.",
+        ]),
   ];
 }
 
@@ -1140,7 +1145,7 @@ const cardLine = (name: string, value: string) => `<div><strong>${escapeHtml(nam
  * same search as a phone link (#148), the mailbox, what the change does and the matching messages as a table (decision 74). Every
  * value is escaped, since rule names, subjects and senders come from the AI or from mail.
  */
-export function renderPreviewHtml(change: Change, note?: string): string {
+export function renderPreviewHtml(change: Change, note?: string, where: PreviewOn = "email"): string {
   const { preview } = change;
   const p = paragraph;
   const link = gmailSearchLink(change.account, previewCriteria(change), matchedBy(change));
@@ -1154,7 +1159,7 @@ export function renderPreviewHtml(change: Change, note?: string): string {
         (link.withoutHeader ? p("Sifter checks the header itself, so the link leaves it out and shows the mail the rest of the rule matches, which can be more.") : "") +
         `<p><a href="${escapeHtml(link.phoneUrl)}">On your phone, open them here</a></p>`,
     p(`Mailbox: ${change.account}`),
-    ...previewIntro(change).filter((line) => line !== "").map(p),
+    ...previewIntro(change, where).filter((line) => line !== "").map(p),
   ];
   const table = previewTable(change);
   if (table) {
@@ -1606,6 +1611,23 @@ async function forwardingLeft(deps: EmailAdapterDeps, ctx: CallerContext, change
   }
 }
 
+/** What undoing an applied change will do, for the page where the owner confirms it. */
+export function describeUndo(change: Change): string[] {
+  const query = clean(change.preview.query, 1300);
+  const sorted = "Messages already sorted stay where they are.";
+  if (change.kind === "remove_member") return [`This puts ${clean(change.member!.value, 200)} back in the group "${clean(change.rule.group!, 80)}", and the rules that named it back as they were.`];
+  if (change.kind === "delete") return [`This brings back the deleted rule "${clean(change.rule.name)}": \`${query}\` → ${describeActions(change.rule.actions)}.`, "It acts on new mail from then on."];
+  if (change.kind === "change" && change.before) {
+    return [
+      `This puts your rule "${clean(change.rule.name)}" back as it was.`,
+      `Now: \`${query}\` → ${describeActions(change.rule.actions)}.`,
+      `Then: \`${clean(toGmailSearchQuery(change.before.criteria), 1300)}\` → ${describeRuleActions(change.before)}.`,
+      sorted,
+    ];
+  }
+  return [`This removes the rule "${clean(change.rule.name)}" and the Gmail filters Sifter made for it: \`${query}\` → ${describeActions(change.rule.actions)}.`, sorted];
+}
+
 /** The reply to an undo; `left` holds the filters that still forward where the rule did, when that is known. */
 export function renderUndone(change: Change, left?: readonly ForwardingFilter[]): string {
   const result = change.result;
@@ -1728,10 +1750,33 @@ export function renderImportUndone(plan: ImportPlan): string {
   return lines.join("\n");
 }
 
+/** The rules with these IDs, as a plan names them: "a", "b" and "c". */
+const namesOf = (plan: ImportPlan) => (ids: readonly string[]) => {
+  const all = ids.map((id) => quotedName(plan.ruleNames[id] ?? id));
+  return all.length <= 1 ? all.join("") : `${all.slice(0, -1).join(", ")} and ${all.at(-1)}`;
+};
+
+/** What applying these items of an import plan does, a numbered line each. */
+export function importItemLines(plan: ImportPlan, numbers: readonly number[]): string[] {
+  const names = namesOf(plan);
+  return plan.plan.items
+    .filter((item) => numbers.includes(item.number))
+    .map((item) => {
+      const text =
+        item.kind === "unused"
+          ? `Remove ${names(item.remove)}: no mail found for it in the last year.`
+          : item.kind === "duplicate"
+            ? `Remove ${names(item.remove)}: the same as ${names(item.related)}, which stays.`
+            : item.kind === "covered"
+              ? `Remove ${names(item.remove)}: ${names(item.related)} already does all it does, for all its mail.`
+              : `Merge ${names(item.remove)} into a new group "${clean(item.group!.name, 100)}" (${describeActions(item.group!.actions)}) with ${item.group!.members.length} senders: ${listWithin(item.group!.members.map((m) => clean(m.value, 320)), 1000)}.`;
+      return `${item.number}. ${text}`;
+    });
+}
+
 /** The consolidation plan email (spec: Importing and consolidating existing filters, step 4). Rule names are someone's wording, so they are quoted and flattened. */
 export function renderConsolidationPlan(plan: ImportPlan): string {
-  const name = (id: string) => quotedName(plan.ruleNames[id] ?? id);
-  const names = (ids: readonly string[]) => (ids.length <= 1 ? ids.map(name).join("") : `${ids.slice(0, -1).map(name).join(", ")} and ${name(ids.at(-1)!)}`);
+  const names = namesOf(plan);
   const proposed = plan.plan.items.filter((i) => i.approvable);
   const conflicts = plan.plan.items.filter((i) => !i.approvable);
   const lines = [
@@ -1741,17 +1786,7 @@ export function renderConsolidationPlan(plan: ImportPlan): string {
   ];
   if (proposed.length) {
     lines.push("", "Proposed changes:");
-    for (const item of proposed) {
-      const text =
-        item.kind === "unused"
-          ? `Remove ${names(item.remove)}: no mail found for it in the last year.`
-          : item.kind === "duplicate"
-            ? `Remove ${names(item.remove)}: the same as ${names(item.related)}, which stays.`
-            : item.kind === "covered"
-              ? `Remove ${names(item.remove)}: ${names(item.related)} already does all it does, for all its mail.`
-              : `Merge ${names(item.remove)} into a new group "${clean(item.group!.name, 100)}" (${describeActions(item.group!.actions)}) with ${item.group!.members.length} senders: ${listWithin(item.group!.members.map((m) => clean(m.value, 320)), 1000)}.`;
-      lines.push(`${item.number}. ${text}`);
-    }
+    lines.push(...importItemLines(plan, proposed.map((i) => i.number)));
   }
   const more = plan.plan.mergesLeftOut;
   if (more) lines.push("", `${more} more ${more === 1 ? "merge" : "merges"} would make this plan too large to keep. Once this plan is applied, reply "new plan" to get ${more === 1 ? "it" : "them"}.`);

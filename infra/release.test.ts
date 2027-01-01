@@ -16,6 +16,8 @@ interface World {
   ready: string;
   /** The sign-in service, when the setup script made it. */
   connect?: World;
+  /** The MCP service, likewise. */
+  mcp?: World;
   fail?: "list" | "describe" | "probe" | "silent" | "promote" | "unserved" | "restore";
 }
 
@@ -25,8 +27,8 @@ const fs = require("node:fs");
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_CALLS, args.join(" ") + "\\n");
 const all = JSON.parse(fs.readFileSync(process.env.FAKE_WORLD, "utf8"));
-const service = args.some((a) => a.includes("sifter-connect")) ? "sifter-connect" : "sifter";
-const w = service === "sifter" ? all : (all.connect ?? { revisions: {}, traffic: {}, ready: "" });
+const service = ["sifter-connect", "sifter-mcp"].find((name) => args.some((a) => a.includes(name))) ?? "sifter";
+const w = service === "sifter" ? all : (all[service.slice(7)] ?? { revisions: {}, traffic: {}, ready: "" });
 const save = () => fs.writeFileSync(process.env.FAKE_WORLD, JSON.stringify(all));
 const flag = (name) => args.find((a) => a.startsWith(name + "="))?.slice(name.length + 1);
 const die = (message) => { console.error("ERROR: " + message); process.exit(1); };
@@ -211,6 +213,15 @@ describe("release.sh", () => {
       expect(code).toBe(0);
       expect(connect).toEqual({ "sifter-connect-2": 100 });
       expect(calls.filter((c) => c.startsWith("run deploy"))).toHaveLength(1);
+    });
+
+    it("is followed by the MCP service, which keeps its settings too", () => {
+      const mcp = { revisions: { "sifter-mcp-1": image(commits[0]!) }, traffic: { LATEST: 100 }, ready: "sifter-mcp-1" };
+      const { code, calls } = release(commits[1]!, { ...live(), connect: signIn(), mcp });
+      expect(code).toBe(0);
+      const deploys = calls.filter((c) => c.startsWith("run deploy"));
+      expect(deploys.map((c) => c.split(" ")[2])).toEqual(["sifter", "sifter-connect", "sifter-mcp"]);
+      expect(deploys[2]).not.toMatch(/service-account|allow-unauthenticated|invoker/);
     });
 
     it("isn't made by a release", () => {

@@ -68,6 +68,21 @@ jobs:
             sleep 1
           done
           docker logs connect; exit 1
+      - name: Smoke-test the MCP service
+        run: |
+          # The same image with the entry point and both settings files of sifter-mcp, made by the steps above.
+          docker run -d -p 8082:8080 -v /tmp/sifter:/etc/sifter:ro -v /tmp/sign-in:/etc/sifter-sign-in:ro --name mcp --entrypoint node sifter-service packages/service/dist/mcp.js
+          trap 'docker logs mcp' ERR
+          for i in $(seq 1 20); do
+            if curl -fsS localhost:8082/health; then
+              curl -fsS localhost:8082/.well-known/oauth-protected-resource/mcp | grep -q sifter-mcp
+              test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8082/mcp)" = 401
+              test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8082/jobs/daily)" = 404
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs mcp; exit 1
 
   # The one result to look at: it always reports, and it passes only when every
   # other job passed. List each new job in `needs`.

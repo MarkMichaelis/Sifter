@@ -165,7 +165,7 @@ describe("the stored sign-in", () => {
     await store.connect(ANN, "new", []);
     expect(await store.disconnect(ANN, "old")).toBe(false);
     await store.setWatchUntil(ANN, NOW);
-    expect(await store.get(ANN)).toEqual({ address: ANN, status: "connected", refreshToken: "new", watchUntil: NOW });
+    expect(await store.get(ANN)).toMatchObject({ address: ANN, status: "connected", refreshToken: "new", watchUntil: NOW });
     expect(await store.disconnect(ANN, "new")).toBe(true);
     await store.setWatchUntil(ANN, NOW);
     expect(await store.get(ANN)).toEqual({ address: ANN, status: "disconnected" });

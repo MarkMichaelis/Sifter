@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 const setup = fileURLToPath(new URL("./Setup-GoogleCloud.ps1", import.meta.url));
 
 /** Runs the setup script against a fake gcloud in a project that has nothing yet, and returns the commands it ran. */
-function run({ afterDeploy = false, signInVersion = "", signInSecret = true } = {}): { commands: string[]; output: string } {
+function run({ afterDeploy = false, signInVersion = "", signInSecret = true, mcp = false } = {}): { commands: string[]; output: string } {
   const file = join(mkdtempSync(join(tmpdir(), "sifter-setup-")), "run.ps1");
   writeFileSync(
     file,
@@ -22,6 +22,7 @@ function gcloud {
     if ($line -match 'status.url') { return 'https://sifter.example' }
     if ($line -match 'containers\\[0\\].image') { return 'registry/service:abc' }
     if ($line -match '^secrets .*sifter-sign-in' -and $${afterDeploy} -and -not $${signInSecret}) { $global:LASTEXITCODE = 1; return 'NOT_FOUND' }
+    if ($line -match '^secrets versions access latest --secret sifter-sign-in') { return '{"clientSecret":"the-client-secret"${mcp ? ',"mcpBaseUrl":"https://mcp.example"' : ""}}' }
     if ($line -match '^secrets versions list sifter-sign-in') { return '${signInVersion}' }
     if ($line -match '^secrets versions list') { return '1' }
     if ($line -match 'oauth2ClientId') { return '42' }
@@ -79,5 +80,15 @@ describe("Setup-GoogleCloud.ps1", { timeout: 30_000 }, () => {
     }
     // Only the public service is public.
     expect(commands.filter((c) => /invoker-iam-check|allUsers|allow-unauthenticated/.test(c))).toHaveLength(1);
+  });
+
+  it("makes the MCP service too once the settings name its address, and never shows the client's secret", () => {
+    const { commands, output } = run({ afterDeploy: true, signInVersion: "1", mcp: true });
+    const deploy = commands.find((c) => c.startsWith("run deploy sifter-mcp "))!;
+    for (const part of ["--service-account sifter-runtime@my-sifter.iam", "--command node --args packages/service/dist/mcp.js", "--no-invoker-iam-check", "/etc/sifter/config.json=sifter-config:latest,/etc/sifter-sign-in/config.json=sifter-sign-in:latest"]) {
+      expect(deploy).toContain(part);
+    }
+    expect(output).toContain("https://mcp.example/mcp");
+    expect(output).not.toContain("the-client-secret");
   });
 });

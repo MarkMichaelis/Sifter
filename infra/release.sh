@@ -1,6 +1,6 @@
 #!/bin/bash
-# Releases one image to Sifter's Cloud Run services: the worker, and then the public sign-in
-# service, when the setup script made one. For each, it deploys the image, checks it, and gives
+# Releases one image to Sifter's Cloud Run services: the worker, and then the public ones (for
+# signing in, and for MCP), when the setup script made them. For each, it deploys the image, checks it, and gives
 # traffic back to the earlier revision when a step fails. deploy.yml runs it after CI passed on
 # the commit.
 #   COMMIT      the commit the image was built from
@@ -34,7 +34,7 @@ serves_newer_commit() {
 # at each cold start, so it asks every second.
 deploy() {
   if [ "$SERVICE" != sifter ]; then
-    # The setup script set everything else of the sign-in service, and a deploy keeps it.
+    # The setup script set everything else of a public service, and a deploy keeps it.
     gcloud run deploy "$SERVICE" --region="$REGION" --image="$IMAGE" \
       --update-labels="managed-by=github-actions,commit-sha=$COMMIT" --quiet
     return
@@ -91,7 +91,7 @@ release() {
       return
     fi
   elif [ "$SERVICE" != sifter ]; then
-    echo "There is no $SERVICE service, so sign-in with Google is off."
+    echo "There is no $SERVICE service, so what it offers is off."
     return
   fi
   echo "$SERVICE serves before the release: ${before:-nothing}"
@@ -104,6 +104,7 @@ release() {
   fi
 }
 
-# The worker first: when it fails, the sign-in service keeps its version too.
+# The worker first: when one fails, those after it keep their version too.
 release sifter
 release sifter-connect
+release sifter-mcp

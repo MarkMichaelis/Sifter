@@ -57,6 +57,11 @@ export class Mailboxes {
     return [...configured.filter((a) => this.access(a.address) !== "disconnected"), ...added.map((address) => ({ address, aliases: [] }))];
   }
 
+  /** When the mailbox's owner last signed in to connect it; undefined for one reached by delegation. */
+  connectedAt(account: string): number | undefined {
+    return this.known?.get(account.toLowerCase())?.connectedAt;
+  }
+
   /** Whether a signed-in mailbox still waits for its first watch on the command label. */
   needsSetUp(account: string): boolean {
     return this.access(account) === "signed-in" && this.known?.get(account.toLowerCase())?.watchUntil === undefined;

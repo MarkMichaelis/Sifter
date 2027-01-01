@@ -12,6 +12,8 @@ import { FirestoreAccountSettingsStore, FirestoreChangeStore, FirestoreImportPla
 import { offerFirstImport, type ImportOffers } from "./firstRun.js";
 import { FirestoreRewriteStore } from "./firestoreRewriteStore.js";
 import { DelegationOnlyTokenSource, Mailboxes, MailboxTokenSource } from "./mailboxes.js";
+import type { McpServiceDependencies } from "./mcpServer.js";
+import { FirestoreMcpStore } from "./mcpStore.js";
 import { FirestoreMailboxStore } from "./mailboxStore.js";
 import { createMessageHandler, passing } from "./messageHandler.js";
 import { sendRewriteNotices } from "./rewriteCommands.js";
@@ -34,6 +36,8 @@ export const RULE_SHEET_TITLE = "Sifter rules";
 export const STATUS_WAIT_MS = 15_000;
 /** How long reading a sender's earlier emails for a rewrite rule may hold up a notification's answer; the rest is read later. */
 export const BACKFILL_WAIT_MS = 15_000;
+/** How long one MCP request may work, within Cloud Run's 300 seconds. */
+export const MCP_BUDGET_MS = 240_000;
 /** How long one call to the AI may take, so a hung call can't outlast the message's time budget. */
 export const AI_TIMEOUT_MS = 60_000;
 
@@ -72,7 +76,7 @@ export interface WiringDependencies {
  * each new message through the command handler and then Sifter's own rules,
  * once, and the daily job renews every account's watch and catches up.
  */
-export function createHandlers(config: SifterConfig, deps: WiringDependencies): ServiceHandlers & { manages(account: string): Promise<boolean> } {
+export function createHandlers(config: SifterConfig, deps: WiringDependencies): ServiceHandlers & { manages(account: string): Promise<boolean>; asOwner: McpServiceDependencies["asOwner"] } {
   const now = deps.now ?? Date.now;
   const mail = new Map<string, MailProvider>();
   const apps = new Map<string, ReturnType<typeof createApp>>();
@@ -345,7 +349,17 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     await refreshAccounts(account);
     return ownerFor({ accounts }, account) !== undefined;
   };
-  return { ...handlers, manages, onDailyJob: () => running.run(AbortSignal.timeout(DAILY_JOB_BUDGET_MS), () => handlers.onDailyJob()) };
+  /** One MCP request's work on a mailbox. It doesn't wait for the account's other work; only its `exclusive` parts do. */
+  const asOwner: McpServiceDependencies["asOwner"] = async (account, work) => {
+    const key = account.toLowerCase();
+    const rewrites = rewritesFor(key);
+    const ctx: CallerContext = { ...ctxFor(key), channel: "mcp" };
+    return running.run(AbortSignal.timeout(MCP_BUDGET_MS), async () => {
+      await deps.prepareAccount?.(key);
+      return work({ app: appFor(key), ai: deps.ai, ctx, exclusive: (part) => processor.exclusive(key, part), ...(rewrites ? { listRewrites: () => rewrites.list(ctx) } : {}) });
+    });
+  };
+  return { ...handlers, manages, asOwner, onDailyJob: () => running.run(AbortSignal.timeout(DAILY_JOB_BUDGET_MS), () => handlers.onDailyJob()) };
 }
 
 /**
@@ -396,12 +410,7 @@ export function productionDependencies(config: SifterConfig, options: { fetch?: 
   const fetchFn = options.fetch ?? fetch;
   const runtime = new RuntimeTokenSource({ fetch: fetchFn });
   const { tokens, sharingTokens, mailboxes } = mailboxAccess(options.signIn, runtime, fetchFn);
-  const firestore = {
-    projectId: config.projectId,
-    ...(config.firestoreDatabase === undefined ? {} : { databaseId: config.firestoreDatabase }),
-    getToken: () => runtime.getToken(),
-    fetch: fetchFn,
-  };
+  const firestore = mainDatabase(config, runtime, fetchFn);
   const settings = new FirestoreAccountSettingsStore(firestore);
   const sheets = createRuleSheets(config, settings, (account) =>
     createRuleSpreadsheet({ tokens, fetch: fetchFn, signal: runningSignal, account, title: RULE_SHEET_TITLE }),
@@ -427,6 +436,18 @@ export function productionDependencies(config: SifterConfig, options: { fetch?: 
     prepareAccount: sheets.prepare,
     notifierFor: (keys) => createPushoverNotifier({ ...keys, fetch: fetchFn }),
   };
+}
+
+const mainDatabase = (config: SifterConfig, runtime: RuntimeTokenSource, fetchFn: typeof fetch) => ({
+  projectId: config.projectId,
+  ...(config.firestoreDatabase === undefined ? {} : { databaseId: config.firestoreDatabase }),
+  getToken: () => runtime.getToken(),
+  fetch: fetchFn,
+});
+
+/** What the MCP service remembers, beside the changes it applies. */
+export function mcpStoreFor(config: SifterConfig, fetchFn: typeof fetch = fetch): FirestoreMcpStore {
+  return new FirestoreMcpStore(mainDatabase(config, new RuntimeTokenSource({ fetch: fetchFn }), fetchFn));
 }
 
 /** Where mailboxes' tokens come from: delegation alone, or the owner's sign-in for each mailbox that has one. */
