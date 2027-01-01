@@ -22,6 +22,7 @@ import {
   ChangeNotPendingError,
   FORWARDING_WAIT_MS,
   ForwardingWaitError,
+  cutText,
   memberCriteria,
   normalMember,
   OwnAddressError,
@@ -32,6 +33,8 @@ import {
   type Change,
   type ForwardingFilter,
   type ImportPlan,
+  type MatchSegment,
+  type PreviewRow,
   type StoredGroup,
   type StoredRule,
 } from "@sifter/app";
@@ -694,10 +697,18 @@ async function questionText(mail: MailProvider, messageId: string): Promise<stri
   }
 }
 
-/** One line of untrusted or AI-written text: control and line-break characters become spaces, and it is cut to `max`. */
+/** Control, line-break and invisible characters, those that turn the text's direction included; not the few format characters that show. */
+const UNSEEN = /(?:(?![\u0600-\u0605\u06dd\u070f\u0890\u0891\u08e2\u{110bd}\u{110cd}])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}])+/gu;
+
+/** The text on one line: a soft hyphen goes, and any other character that shows nothing becomes a space. */
+const flatten = (text: string) => text.replace(/\u00ad/g, "").replace(UNSEEN, " ").replace(/\s+/g, " ");
+
+/** The text cut to `max` characters, the last one a "…" when anything was cut. */
+const shorten = (text: string, max: number) => (text.length > max ? `${cutText(text, max - 1)}…` : text);
+
+/** One line of untrusted or AI-written text, cut to `max`. */
 export function clean(text: string, max = 120): string {
-  const flat = text.replace(/[\p{Cc}\p{Zl}\p{Zp}\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]+/gu, " ").replace(/\s+/g, " ").trim();
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+  return shorten(flatten(text).trim(), max);
 }
 
 /** The replied-to message's headers, summarised for the AI as untrusted data. */
@@ -884,8 +895,8 @@ function previewTable(change: Change): { caption: string; columns: string[]; row
   if (!preview.rows.length) return undefined;
   const withSnippet = preview.rows.some((r) => r.snippet);
   const columns = ["Date", "Sender", "To", "Subject", "List", "Where", ...preview.columns, ...(withSnippet ? ["Match"] : [])];
-  const rows = preview.rows.map((row) =>
-    [
+  const rows = preview.rows.map((row) => [
+    ...[
       row.date.slice(0, 10),
       row.from ? `${row.sender} (From ${row.from})` : row.sender,
       row.to,
@@ -893,10 +904,16 @@ function previewTable(change: Change): { caption: string; columns: string[]; row
       row.listId ?? "",
       `${row.location === "trash" ? "deleted (in Trash)" : row.location}, ${row.unread ? "unread" : "read"}`,
       ...preview.columns.map((c) => row.values[c] ?? ""),
-      ...(withSnippet ? [row.snippet ?? ""] : []),
     ].map((c) => clean(c)),
-  );
+    ...(withSnippet ? [matchCell(row)] : []),
+  ]);
   return { caption: preview.total > preview.rows.length ? `The ${preview.rows.length} most recent of ${preview.total}:` : "Matching messages:", columns, rows };
+}
+
+/** Where the rule's words are in a message, in plain text: the first excerpt, each match wrapped in **. */
+function matchCell({ found, snippet }: PreviewRow): string {
+  if (!found?.count) return clean(snippet ?? "", MAX_EXCERPT_SHOWN);
+  return shownParts(found.excerpts[0] ?? found.subject, MAX_EXCERPT_SHOWN).map((p) => (p.hit ? `**${p.text}**` : p.text)).join("").trim();
 }
 
 /** The criteria the preview's link searches for: the member's own for a removal, otherwise the rule's. */
@@ -931,29 +948,69 @@ function describeSearch(criteria: Criteria): string | undefined {
   const described = new Set(["from", "listId", "to", "cc", "deliveredTo", "subjectWords", "hasWords", "header", "excludeChats"]);
   const more = Object.entries(criteria).some(([key, value]) => !described.has(key) && value !== undefined && value !== false);
   if (!parts.length) return undefined;
-  return more ? `${parts.join(" ")}, with more conditions` : parts.join(" ");
+  return more ? `${parts.join(" ")} and more conditions` : parts.join(" ");
+}
+
+/** The most characters of an excerpt an email shows, and of the text before a match that is too far along to show from the start. */
+const MAX_EXCERPT_SHOWN = 300;
+const BEFORE_MATCH = 40;
+
+/**
+ * An excerpt or subject, flattened like clean() piece by piece and cut to about `max` characters. When its first match
+ * ends past that, it starts shortly before the match instead, so a match that is counted is also seen (#160).
+ */
+function shownParts(parts: readonly MatchSegment[], max: number): MatchSegment[] {
+  const flat = parts.map((p) => ({ ...p, text: flatten(p.text) }));
+  const first = flat.findIndex((p) => p.hit);
+  const before = flat.slice(0, Math.max(0, first)).map((p) => p.text).join("");
+  const late = first >= 0 && before.length + flat[first]!.text.length >= max;
+  const from = late ? [{ text: `…${before.slice(-BEFORE_MATCH).replace(/^[\udc00-\udfff]/, "")}`, hit: false }, ...flat.slice(first)] : flat;
+  const out: MatchSegment[] = [];
+  let left = max;
+  for (const part of from) {
+    if (left <= 0) break;
+    const text = shorten(part.text, left);
+    left -= text.length;
+    out.push({ text, hit: part.hit });
+  }
+  return out;
 }
 
 /**
  * An excerpt or subject as HTML, each match bold, underlined and on a yellow background: Gmail keeps an inline
  * background-color, and the bold underline still shows where a dark theme changes the colours (#158). The text is
- * the sender's, so each piece is flattened like clean() and escaped; the whole is cut at max characters.
+ * the sender's, so each piece is escaped.
  */
-function highlighted(parts: readonly { text: string; hit: boolean }[], max: number): string {
-  let left = max;
-  let out = "";
-  for (const part of parts) {
-    if (left <= 0) break;
-    let text = part.text.replace(/[\p{Cc}\p{Zl}\p{Zp}\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]+/gu, " ").replace(/\s+/g, " ");
-    if (text.length > left) text = `${text.slice(0, left - 1)}…`;
-    left -= text.length;
-    out += part.hit ? `<b style="background-color:#ffeb3b;color:#000;text-decoration:underline">${escapeHtml(text)}</b>` : escapeHtml(text);
-  }
-  return out;
+function highlighted(parts: readonly MatchSegment[], max: number): string {
+  return shownParts(parts, max)
+    .map((p) => (p.hit ? `<b style="background-color:#ffeb3b;color:#000;text-decoration:underline">${escapeHtml(p.text)}</b>` : escapeHtml(p.text)))
+    .join("");
 }
 
 /** Escapes text for HTML, attributes included. */
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+
+const paragraph = (text: string) => `<p>${escapeHtml(text)}</p>`;
+
+/** An email's HTML part, from its pieces in HTML. */
+const page = (parts: readonly string[]) => `<div style="font-family:Arial,sans-serif;font-size:14px">${parts.join("\n")}</div>`;
+
+/**
+ * One message, rule or group as a card, which fits a phone's width: the Gmail app on a phone neither scrolls a wide table
+ * nor shrinks it, so a table's right-hand columns were cut off (#156). Long addresses break anywhere. The title and
+ * lines are HTML; the line under the title is text.
+ */
+function card(kind: "message" | "rule" | "group", title: string, under: string, lines: readonly string[]): string {
+  return (
+    `<div data-sifter="${kind}" style="border:1px solid #ccc;border-radius:6px;padding:8px 10px;margin:0 0 8px;font-size:15px;overflow-wrap:anywhere">` +
+    `<div style="font-weight:bold">${title}</div>` +
+    (under ? `<div style="color:#666">${escapeHtml(under)}</div>` : "") +
+    `${lines.join("")}</div>`
+  );
+}
+
+/** A card's line: "Name: value". */
+const cardLine = (name: string, value: string) => `<div><strong>${escapeHtml(name)}:</strong> ${escapeHtml(value)}</div>`;
 
 /**
  * The preview email's HTML part: a link to the matching mail in Gmail, its text saying what it opens, then the
@@ -962,10 +1019,10 @@ const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => ({ "&": "&a
  */
 export function renderPreviewHtml(change: Change, note?: string): string {
   const { preview } = change;
-  const p = (text: string) => `<p>${escapeHtml(text)}</p>`;
+  const p = paragraph;
   const link = gmailSearchLink(change.account, previewCriteria(change));
   const many = preview.checkedNewest || !preview.total || (!link.missing && link.withoutHeader) ? "messages" : `${preview.total} message${preview.total === 1 ? "" : "s"}`;
-  const linkText = `Open the ${many} ${describeSearch(previewCriteria(change)) ?? (change.kind === "remove_member" ? "from this sender" : "this rule matches")} in Gmail`;
+  const linkText = `Open the ${many} ${describeSearch(previewCriteria(change)) ?? (!link.missing && link.withoutHeader ? "the rest of this rule matches" : "this rule matches")} in Gmail`;
   const parts = [
     ...(note ? [p(note)] : []),
     link.missing
@@ -978,33 +1035,23 @@ export function renderPreviewHtml(change: Change, note?: string): string {
   ];
   const table = previewTable(change);
   if (table) {
-    // One card per message, which fits a phone's width: the Gmail app on a phone neither scrolls a wide table
-    // nor shrinks it, so a table's right-hand columns were cut off (#156). Long addresses break anywhere.
     const at = (name: string) => table.columns.indexOf(name);
     const [date, when, subject] = [at("Date"), at("Where"), at("Subject")];
     const match = at("Match");
-    const card = (row: string[], r: number) => {
+    const messageCard = (row: string[], r: number) => {
       // Where the rule's words are, highlighted; it replaces the one-line Match (#158).
       const found = change.preview.rows[r]?.found;
       const title = found?.subject.some((x) => x.hit) ? highlighted(found.subject, 120) : escapeHtml(row[subject] || "(no subject)");
       const where = found
         ? `<div><strong>Found ${found.count} time${found.count === 1 ? "" : "s"}${found.excerpts.length ? ":" : ", in the subject."}</strong></div>` +
-          found.excerpts.map((excerpt) => `<div style="margin:2px 0 0 10px">${highlighted(excerpt, 300)}</div>`).join("")
+          found.excerpts.map((excerpt) => `<div style="margin:2px 0 0 10px">${highlighted(excerpt, MAX_EXCERPT_SHOWN)}</div>`).join("")
         : "";
-      return (
-        `<div data-sifter="message" style="border:1px solid #ccc;border-radius:6px;padding:8px 10px;margin:0 0 8px;font-size:15px;overflow-wrap:anywhere">` +
-        `<div style="font-weight:bold">${title}</div>` +
-        `<div style="color:#666">${escapeHtml(`${row[date]} · ${row[when]}`)}</div>` +
-        table.columns
-          .map((name, i) => (i === date || i === when || i === subject || (found && i === match) || !row[i] ? "" : `<div><strong>${escapeHtml(name)}:</strong> ${escapeHtml(row[i]!)}</div>`))
-          .join("") +
-        where +
-        `</div>`
-      );
+      const values = table.columns.map((name, i) => (i === date || i === when || i === subject || (found && i === match) || !row[i] ? "" : cardLine(name, row[i]!)));
+      return card("message", title, `${row[date]} · ${row[when]}`, [...values, where]);
     };
-    parts.push(p(table.caption), `<div>${table.rows.map(card).join("")}</div>`);
+    parts.push(p(table.caption), `<div>${table.rows.map(messageCard).join("")}</div>`);
   }
-  return `<div style="font-family:Arial,sans-serif;font-size:14px">${parts.join("\n")}</div>`;
+  return page(parts);
 }
 
 /**
@@ -1212,20 +1259,27 @@ export const LIST_LIMIT = 100;
 /** Answers a list command: one group's senders, or the rules (narrowed by words) and the groups. Changes nothing. */
 async function list(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, groupName?: string, query?: string, pendingId?: string): Promise<CommandOutcome> {
   // Asked while a preview is pending: the reply is about that change too, so it is cleaned up with it.
-  const answer = (text: string) => reply(deps, command, "listed", text, pendingId);
-  let text: string;
+  let listed: Rendered;
   try {
-    text = await listText(deps, ctx, groupName, query);
+    listed = await listRendered(deps, ctx, groupName, query);
   } catch (error) {
     return failedToPlan(deps, command, error, pendingId, "Sifter couldn't read your rules");
   }
-  return answer(text);
+  return reply(deps, command, "listed", listed.text, pendingId, undefined, { html: listed.html });
 }
 
-async function listText(deps: EmailAdapterDeps, ctx: CallerContext, groupName?: string, query?: string): Promise<string> {
+/** An email's content as its plain-text part and its HTML part, which say the same. */
+export interface Rendered {
+  text: string;
+  html: string;
+}
+
+const sentence = (text: string): Rendered => ({ text, html: page([paragraph(text)]) });
+
+async function listRendered(deps: EmailAdapterDeps, ctx: CallerContext, groupName?: string, query?: string): Promise<Rendered> {
   if (groupName) {
     const group = await deps.app.getGroup(ctx, groupName);
-    if (!group) return `There is no group named "${clean(groupName, 80)}". Send "list my rules" to see your rules and groups.`;
+    if (!group) return sentence(`There is no group named "${clean(groupName, 80)}". Send "list my rules" to see your rules and groups.`);
     const entries = (await deps.app.listRules(ctx)).filter((r) => r.group?.toLowerCase() === group.name.toLowerCase() && r.filterIds.length > 0);
     return renderGroup(ctx.account, group, entries);
   }
@@ -1234,27 +1288,41 @@ async function listText(deps: EmailAdapterDeps, ctx: CallerContext, groupName?: 
   return renderRules(ctx.account, rules, groups, query);
 }
 
-/** Each rule and group is followed by a Gmail link to the mail it matches, where there is one (spec: How you use it). */
-export function renderRules(account: string, rules: StoredRule[], groups: StoredGroup[], query?: string): string {
+/**
+ * The most bytes of HTML a list reply's items take. Gmail cuts an email off at about 102,000 bytes of HTML and hides the rest
+ * behind a link, so a list with long searches shows fewer than LIST_LIMIT items and says how many it left out.
+ */
+const MAX_LIST_HTML = 90_000;
+/** The part of it that a list's groups, or a group's senders, may take, so the rules always have room. */
+const MAX_LIST_HTML_ASIDE = 30_000;
+
+/** The rules and groups: one card each in the HTML part, each with a Gmail link to the mail it matches, where there is one (spec: How you use it). */
+export function renderRules(account: string, rules: StoredRule[], groups: StoredGroup[], query?: string): Rendered {
   const q = query ? clean(query, 80) : undefined;
-  if (!rules.length && !groups.length) return q ? `No rules match "${q}".` : "You have no rules yet.";
-  const lines = [rules.length ? `${rules.length} rule${rules.length === 1 ? "" : "s"}${q ? ` matching "${q}"` : ""}:` : "You have no rules of your own yet."];
-  lines.push(...capped(rules, (rule) => `- ${describeRule(rule)}${listLink(account, rule.criteria)}`, 'Send "list" with a few words, such as a sender, to narrow it.'));
-  if (groups.length) {
-    lines.push("", "Groups (send \"list\" and a group's name to see its senders):");
-    lines.push(...capped(groups, (g) => `- ${groupSummary(g)}${listLink(account, memberCriteria(g.members))}`));
-  }
-  return lines.join("\n");
+  if (!rules.length && !groups.length) return sentence(q ? `No rules match "${q}".` : "You have no rules yet.");
+  const heading = rules.length ? `${rules.length} rule${rules.length === 1 ? "" : "s"}${q ? ` matching "${q}"` : ""}:` : "You have no rules of your own yet.";
+  const groupHeading = 'Groups (send "list" and a group\'s name to see its senders):';
+  const groupItems = capped(groups, (g) => groupItem(account, g, "- "), MAX_LIST_HTML_ASIDE);
+  const ruleItems = capped(rules, (rule) => ruleItem(account, rule), MAX_LIST_HTML - htmlLength(groupItems), 'Send "list" with a few words, such as a sender, to narrow it.');
+  return {
+    text: [heading, ...ruleItems.map((i) => i.text), ...(groups.length ? ["", groupHeading, ...groupItems.map((i) => i.text)] : [])].join("\n"),
+    html: page([paragraph(heading), ...ruleItems.map((i) => i.html), ...(groups.length ? [paragraph(groupHeading), ...groupItems.map((i) => i.html)] : [])]),
+  };
 }
 
-export function renderGroup(account: string, group: StoredGroup, entries: StoredRule[]): string {
-  const lines = [`${groupSummary(group)}${listLink(account, memberCriteria(group.members))}`];
-  lines.push(...capped(group.members, (m) => `- ${clean(m.kind === "listId" ? `list:${m.value}` : m.value, 200)}`));
-  if (entries.length) {
-    lines.push("", "Rules in the group with conditions of their own:");
-    lines.push(...capped(entries, (rule) => `- "${clean(rule.name)}": \`${clean(toGmailSearchQuery(rule.criteria), 300)}\`${listLink(account, rule.criteria)}`));
-  }
-  return lines.join("\n");
+/** One group: what it does, its senders, and the rules in it with conditions of their own, as cards in the HTML part. */
+export function renderGroup(account: string, group: StoredGroup, entries: StoredRule[]): Rendered {
+  const summary = groupItem(account, group, "");
+  const senders = capped(group.members, (m) => {
+    const sender = clean(m.kind === "listId" ? `list:${m.value}` : m.value, 200);
+    return { text: `- ${sender}`, html: `<div style="margin:2px 0 0 10px;overflow-wrap:anywhere">${escapeHtml(sender)}</div>` };
+  }, MAX_LIST_HTML_ASIDE);
+  const entriesHeading = "Rules in the group with conditions of their own:";
+  const rules = capped(entries, (rule) => ruleItem(account, rule, false), MAX_LIST_HTML - htmlLength([summary, ...senders]));
+  return {
+    text: [summary, ...senders].map((i) => i.text).concat(entries.length ? ["", entriesHeading, ...rules.map((i) => i.text)] : []).join("\n"),
+    html: page([summary.html, ...(senders.length ? [paragraph("Senders:"), ...senders.map((i) => i.html)] : []), ...(entries.length ? [paragraph(entriesHeading), ...rules.map((i) => i.html)] : [])]),
+  };
 }
 
 /**
@@ -1274,34 +1342,68 @@ export function linkLines(account: string, criteria: Criteria, what: string): st
   ];
 }
 
-/** A list line's link: on the next line, indented, or why there is none. */
-function listLink(account: string, criteria: Criteria): string {
+/** An item's Gmail links: in the text part on the next lines, indented, and in the HTML part as a card's line; or why there are none. */
+function itemLink(account: string, criteria: Criteria): Rendered {
   const link = gmailSearchLink(account, criteria);
-  if (link.missing === "too-long") return "\n  Gmail: no link, the search is too long.";
-  if (link.missing === "header-only") return "\n  Gmail: no link, Gmail can't search a header.";
-  if (link.missing) return "";
-  return `\n  Gmail${link.withoutHeader ? " (without the header)" : ""}: ${link.url}\n  Phone: ${link.phoneUrl}`;
+  if (link.missing === "account") return { text: "", html: "" };
+  if (link.missing) {
+    const why = `no link, ${link.missing === "too-long" ? "the search is too long" : "Gmail can't search a header"}.`;
+    return { text: `\n  Gmail: ${why}`, html: cardLine("Gmail", why) };
+  }
+  const note = link.withoutHeader ? " (without the header)" : "";
+  return {
+    text: `\n  Gmail${note}: ${link.url}\n  Phone: ${link.phoneUrl}`,
+    html: `<div><a href="${escapeHtml(link.url)}">Open in Gmail</a>${note} · <a href="${escapeHtml(link.phoneUrl)}">On your phone</a></div>`,
+  };
 }
 
-/** At most LIST_LIMIT lines, then how many more there are. */
-function capped<T>(items: T[], line: (item: T) => string, hint = ""): string[] {
-  const lines = items.slice(0, LIST_LIMIT).map(line);
-  if (items.length > LIST_LIMIT) lines.push(`…and ${items.length - LIST_LIMIT} more.${hint ? ` ${hint}` : ""}`);
-  return lines;
+const htmlLength = (items: readonly Rendered[]) => items.reduce((sum, i) => sum + Buffer.byteLength(i.html), 0);
+
+/** At most LIST_LIMIT items, and no more than `room` bytes of HTML, then how many more there are. */
+function capped<T>(items: readonly T[], render: (item: T) => Rendered, room: number, hint = ""): Rendered[] {
+  const shown: Rendered[] = [];
+  let left = room;
+  for (const item of items.slice(0, LIST_LIMIT)) {
+    const next = render(item);
+    left -= htmlLength([next]);
+    if (left < 0) break;
+    shown.push(next);
+  }
+  if (items.length > shown.length) {
+    const more = `…and ${items.length - shown.length} more.${hint ? ` ${hint}` : ""}`;
+    shown.push({ text: more, html: paragraph(more) });
+  }
+  return shown;
 }
 
-function groupSummary(group: StoredGroup): string {
+/** A group on one line, or as a card: its name (quoted in the text part), what it does and its size. */
+function groupItem(account: string, group: StoredGroup, bullet: string): Rendered {
   const n = group.members.length;
   const f = group.filterIds.length;
-  return `"${clean(group.name, 80)}": ${describeActions(group.actions)}. ${n} sender${n === 1 ? "" : "s"}, ${f} Gmail filter${f === 1 ? "" : "s"}.`;
+  const name = clean(group.name, 80);
+  const does = describeActions(group.actions);
+  const size = `${n} sender${n === 1 ? "" : "s"}, ${f} Gmail filter${f === 1 ? "" : "s"}.`;
+  const link = itemLink(account, memberCriteria(group.members));
+  return { text: `${bullet}"${name}": ${does}. ${size}${link.text}`, html: card("group", escapeHtml(name), does, [`<div>${escapeHtml(size)}</div>`, link.html]) };
 }
 
-/** One rule on one line: its name (quoted, as it is someone's wording), its match and what it does, or the group it joined. */
-function describeRule(rule: StoredRule): string {
+/**
+ * One rule on one line, or as a card: its name (quoted in the text part, as it is someone's wording), its match and what
+ * it does, or the group it joined. In a group's own reply, `withActions` is false: its rules all do what the group does.
+ */
+function ruleItem(account: string, rule: StoredRule, withActions = true): Rendered {
+  const name = clean(rule.name);
   const query = clean(toGmailSearchQuery(rule.criteria), 300);
+  const link = itemLink(account, rule.criteria);
+  const does = withActions ? describeRuleActions(rule) : "";
+  return { text: `- "${name}": \`${query}\`${does ? ` → ${does}` : ""}${link.text}`, html: card("rule", escapeHtml(name), does, [cardLine("Filter", query), link.html]) };
+}
+
+/** What a rule does, or the group it joined, and who checks it. */
+function describeRuleActions(rule: StoredRule): string {
   const group = rule.group ? `the group "${clean(rule.group, 80)}"` : "";
   const does = rule.group && rule.filterIds.length === 0 ? `in ${group}` : `${describeActions(rule.actions)}${group ? ` (in ${group})` : ""}`;
-  return `"${clean(rule.name)}": \`${query}\` → ${does}${rule.enforcement === "sifter" ? (rule.actions.forwardTo && rule.filterIds.length ? " (Gmail forwards, Sifter does the rest)" : " (checked by Sifter)") : ""}`;
+  return `${does}${rule.enforcement === "sifter" ? (rule.actions.forwardTo && rule.filterIds.length ? " (Gmail forwards, Sifter does the rest)" : " (checked by Sifter)") : ""}`;
 }
 
 const withoutForward = ({ forwardTo: _forward, ...rest }: Actions): Actions => rest;

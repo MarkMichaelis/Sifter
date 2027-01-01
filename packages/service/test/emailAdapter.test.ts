@@ -1013,7 +1013,7 @@ describe("respondToCommand", () => {
     expect(capped).toMatch(/This matches at least 7 messages among the newest 200 Sifter checked/);
     const applied = renderApplied(await t.app.apply(ctx, "s1", 1));
     expect(applied).toMatch(/Sifter checks it itself; no Gmail filter/);
-    expect(renderRules(ctx.account, await t.app.listRules(ctx), [])).toMatch(/checked by Sifter/);
+    expect(renderRules(ctx.account, await t.app.listRules(ctx), []).text).toMatch(/checked by Sifter/);
   });
 
   it("notifies once per reply, after the reply is in the inbox, and not for a confirmation that goes straight to Trash", async () => {
@@ -1126,7 +1126,7 @@ describe("respondToCommand", () => {
     expect([...odd.matchAll(/<a href="([^"]*)"/g)].map((m) => m[1]!.replace(/\?.*/, ""))).toEqual(["https://mail.google.com/mail/", "https://mail.google.com/mail/mu/mp/"]);
     // Conditions the words leave out are said, so the text never claims a wider search than the link runs.
     const narrower = renderPreviewHtml({ ...change, rule: { ...change.rule, criteria: { from: ["a@x.example"], hasAttachment: true } } });
-    expect(narrower).toContain("Open the 2 messages from a@x.example, with more conditions in Gmail</a>");
+    expect(narrower).toContain("Open the 2 messages from a@x.example and more conditions in Gmail</a>");
     // A search too long to link gives the reason as text and no link at all, in both parts alike.
     const long = { ...change, rule: { ...change.rule, criteria: { from: Array.from({ length: 120 }, (_, i) => `sender${i}@x.example`) } } };
     const longHtml = renderPreviewHtml(long);
@@ -1137,6 +1137,100 @@ describe("respondToCommand", () => {
     expect(t.mail.sent.at(-1)!.text).toContain("Open these messages in Gmail:");
   });
 
+  it("sends a list as HTML cards too, one per rule and group, all escaped, with the same content as the text (#221)", async () => {
+    const t = setup([{ intent: "list" }, { intent: "list", group: "<b>News</b>" }, { intent: "list", group: "None" }]);
+    const rule = (id: string, extra: object) => ({ id, name: id, criteria: { from: [`${id}@shop.example`] }, actions: { skipInbox: true }, enforcement: "gmail" as const, filterIds: ["f1"], adoptedFilterIds: [], changeId: id, ...extra });
+    await t.rules.putRule(ctx.account, rule("r1", { name: `<i>Tom's</i> & "Co"`, criteria: { from: ["a@shop.example"], subjectWords: "R&D's" }, actions: { addLabels: ["<u>L</u>"] } }));
+    await t.rules.putRule(ctx.account, rule("r2", { name: "In the group", group: "<b>News</b>", criteria: { from: ["b@shop.example"], subjectWords: "sale" } }));
+    await t.rules.putGroup(ctx.account, { name: "<b>News</b>", actions: { skipInbox: true }, members: [{ kind: "address", value: "news@shop.example" }, { kind: "listId", value: "list.shop.example" }], filterIds: ["f2"], adoptedFilterIds: [], staleFilterIds: [] });
+    const cardsOf = (html: string, kind: string) => html.match(new RegExp(`<div data-sifter="${kind}"[^>]*>[\\s\\S]*?</div></div>`, "g")) ?? [];
+
+    expect((await t.run(t.command("list my rules", FRESH))).kind).toBe("listed");
+    const list = t.mail.sent.at(-1)!;
+    const rules = cardsOf(list.html!, "rule");
+    expect(rules).toHaveLength(2);
+    expect(rules[0]).toContain("overflow-wrap:anywhere");
+    expect(rules[0]).toContain('<div style="font-weight:bold">&lt;i&gt;Tom&#39;s&lt;/i&gt; &amp; &quot;Co&quot;</div>');
+    expect(rules[0]).toContain("label &lt;u&gt;L&lt;/u&gt;");
+    expect(rules[0]).toContain("<strong>Filter:</strong> from:(a@shop.example) subject:(R&amp;D&#39;s)");
+    expect([...rules[0]!.matchAll(/<a href="([^"]*)"/g)].map((m) => m[1]!.replace(/\?.*/, ""))).toEqual(["https://mail.google.com/mail/", "https://mail.google.com/mail/mu/mp/"]);
+    const [group] = cardsOf(list.html!, "group");
+    expect(group).toContain("&lt;b&gt;News&lt;/b&gt;");
+    expect(group).toContain("2 senders, 1 Gmail filter.");
+    expect(list.html).toContain("<p>2 rules:</p>");
+    expect(list.html).not.toMatch(/<table|<i>|<u>|<b>/);
+    expect(list.text).toContain(`- "<i>Tom's</i> & "Co"": \`from:(a@shop.example) subject:(R&D's)\` → label <u>L</u>\n  Gmail: https://`);
+
+    await t.run(t.command("list the News group", FRESH));
+    const one = t.mail.sent.at(-1)!;
+    expect(cardsOf(one.html!, "group")).toHaveLength(1);
+    expect(one.html).toMatch(/<p>Senders:<\/p>\n<div[^>]*overflow-wrap:anywhere[^>]*>news@shop\.example<\/div>\n<div[^>]*>list:list\.shop\.example<\/div>/);
+    expect(one.html).toContain("<p>Rules in the group with conditions of their own:</p>");
+    expect(cardsOf(one.html!, "rule")).toHaveLength(1);
+    expect(one.html).not.toMatch(/<b>|<table/);
+    expect(one.text).toContain("- news@shop.example\n- list:list.shop.example\n");
+
+    await t.run(t.command("list the None group", FRESH));
+    expect(t.mail.sent.at(-1)!.html).toContain("<p>There is no group named &quot;None&quot;. Send &quot;list my rules&quot; to see your rules and groups.</p>");
+  });
+
+  it("keeps a list under the size at which Gmail cuts an email off, in both parts alike, and says what it left out (#221)", () => {
+    const from = Array.from({ length: 25 }, (_, i) => `a-rather-long-sender-${i}@shop.example`);
+    const rules = Array.from({ length: 120 }, (_, i) => ({ id: `r${i}`, name: `Rule ${i}`, criteria: { from }, actions: { skipInbox: true }, enforcement: "gmail" as const, filterIds: ["f"], adoptedFilterIds: [], changeId: `r${i}` }));
+    const groups = Array.from({ length: 120 }, (_, i) => ({ name: `Group ${i}`, actions: { skipInbox: true }, members: from.map((value) => ({ kind: "address" as const, value })), filterIds: [], adoptedFilterIds: [], staleFilterIds: [] }));
+    for (const { text, html } of [renderRules(ctx.account, rules, groups), renderGroup(ctx.account, groups[0]!, rules)]) {
+      expect(Buffer.byteLength(html)).toBeLessThan(100_000);
+      const shown = html.match(/data-sifter="rule"/g)!.length;
+      expect(shown).toBeGreaterThan(5);
+      expect(text.match(/^- "Rule /gm)).toHaveLength(shown);
+      expect(text).toContain(`…and ${120 - shown} more.`);
+      expect(html).toContain(`<p>…and ${120 - shown} more.`);
+    }
+    const short = rules.map((r) => ({ ...r, criteria: { from: ["a@shop.example"] } }));
+    expect(renderRules(ctx.account, short, []).html.match(/data-sifter="rule"/g)).toHaveLength(100);
+  });
+
+  it("says in the link's text only what the link searches for, in every kind of preview (#146)", async () => {
+    const t = setup([]);
+    const change = await t.app.planRule(ctx, createRule.intent === "create" ? createRule.rule : never(), { changeId: "lt1", processInbox: false });
+    const linkText = (c: Change) => />(Open [^<]*)<\/a>/.exec(renderPreviewHtml(c))?.[1];
+    const withCriteria = (criteria: Change["rule"]["criteria"]): Change => ({ ...change, rule: { ...change.rule, criteria } });
+    const header = { name: "X-Mailer", value: "shop" };
+    // A header rule: the link leaves the header out, so its text has no count, and doesn't say "this rule matches".
+    expect(linkText(withCriteria({ from: ["it's@x.example"], header }))).toBe("Open the messages from it&#39;s@x.example in Gmail");
+    expect(linkText(withCriteria({ hasAttachment: true, header }))).toBe("Open the messages the rest of this rule matches in Gmail");
+    expect(linkText(withCriteria({ hasAttachment: true }))).toBe("Open the 1 message this rule matches in Gmail");
+    // No count when nothing matches, or when Sifter checked only the newest.
+    expect(linkText({ ...change, preview: { ...change.preview, total: 0 } })).toBe("Open the messages from the list billing.acme.example in Gmail");
+    expect(linkText({ ...change, preview: { ...change.preview, checkedNewest: 200 } })).toBe("Open the messages from the list billing.acme.example in Gmail");
+    const member = { kind: "address" as const, value: "news@shop.example" };
+    expect(linkText({ ...change, kind: "remove_member", member, rule: { ...change.rule, group: "News" } })).toBe("Open the 1 message from news@shop.example in Gmail");
+    expect(linkText({ ...change, kind: "delete", ruleId: "r1" })).toBe("Open the 1 message from the list billing.acme.example in Gmail");
+    // An account that can't have a link gets no link and no line about one.
+    const odd = renderPreviewHtml({ ...change, account: "user@example.com/x" });
+    expect(odd).not.toMatch(/<a\b|No Gmail link/);
+  });
+
+  it("shows a match far along in the subject, closes every mark and never shows half a character (#160)", async () => {
+    const t = setup([]);
+    const long = "invoice".padEnd(55, "e");
+    t.mail.addMessage({
+      headers: { From: "Shop <news@shop.example>", To: "user@example.com", Subject: `${"long words ".repeat(18)}invoice 7` },
+      text: `${"x".repeat(50)} ${long}${"s".repeat(25)} ${"y".repeat(50)}`,
+    });
+    const rule = { name: "Shop", criteria: { from: ["news@shop.example"], subjectWords: "invoice" }, actions: { skipInbox: true } };
+    const change = await t.app.planRule(ctx, rule, { changeId: "far1", processInbox: false });
+    expect(renderPreviewHtml(change)).toMatch(/<div style="font-weight:bold">…[^<]{10,45}<b [^>]*>invoice<\/b> 7<\/div>/);
+    const body = await t.app.planRule(ctx, { ...rule, criteria: { from: ["news@shop.example"], hasWords: long } }, { changeId: "far2", processInbox: false });
+    const row = renderPreview(body).split("\n").at(-1)!;
+    expect(row).toContain(`**${long}${"s".repeat(25)}**`);
+    const odd = { ...change, rule: { ...change.rule, name: `a\u2066b\u2069c\u061cd re\u00adceipt ${"n".repeat(103)}\u{1f600}${"n".repeat(9)}` } };
+    const name = renderPreview(odd).split("\n").find((l) => l.startsWith("Rule name"))!;
+    expect(name).toContain("a b c d receipt");
+    expect(name.isWellFormed()).toBe(true);
+    expect(name.endsWith("n…")).toBe(true);
+  });
+
   it("links to the matching mail in Gmail from the preview, the confirmation and the list", async () => {
     const t = setup([]);
     const link = "https://mail.google.com/mail/?authuser=user%40example.com#search/%28list%3Abilling.acme.example%29%20in%3Aanywhere%20-in%3Aspam%20%7B-in%3Atrash%20-label%3A_sift-commands%7D";
@@ -1144,7 +1238,7 @@ describe("respondToCommand", () => {
     expect(renderPreview(change)).toContain(`Open these messages in Gmail: ${link}`);
     expect(renderApplied(await t.app.apply(ctx, "l1", 1))).toContain(`Open the mail it matches in Gmail: ${link}`);
     const group = { name: "News", actions: { skipInbox: true }, members: [{ kind: "address" as const, value: "news@shop.example" }], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] };
-    const list = renderRules(ctx.account, await t.app.listRules(ctx), [group]);
+    const list = renderRules(ctx.account, await t.app.listRules(ctx), [group]).text;
     expect(list).toContain(`\n  Gmail: ${link}`);
     expect(list).toContain("\n  Gmail: https://mail.google.com/mail/?authuser=user%40example.com#search/%28from%3A%28news%40shop.example%29%29%20in%3Aanywhere%20-in%3Aspam%20%7B-in%3Atrash%20-label%3A_sift-commands%7D");
     expect(list).toContain("\n  Phone: https://mail.google.com/mail/mu/mp/?authuser=user%40example.com#tl/search/%28from%3A%28news%40shop.example%29%29%20in%3Aanywhere%20-in%3Aspam%20%7B-in%3Atrash%20-label%3A_sift-commands%7D");
@@ -1196,7 +1290,7 @@ describe("respondToCommand", () => {
     expect(preview).not.toContain("mail.google.com");
     // A large group in the list says why it has no link.
     const group = { name: "Big", actions: { skipInbox: true }, members: from.map((value) => ({ kind: "address" as const, value })), filterIds: [], adoptedFilterIds: [], staleFilterIds: [] };
-    expect(renderRules(ctx.account, [], [group])).toContain("Gmail: no link, the search is too long.");
+    expect(renderRules(ctx.account, [], [group]).text).toContain("Gmail: no link, the search is too long.");
   });
 
   it("gives a header-only rule no link and the real reason, and an odd account no link at all", async () => {
@@ -1206,7 +1300,7 @@ describe("respondToCommand", () => {
     expect(headerOnly).toMatch(/No Gmail link for these messages: Gmail can't search a header/);
     expect(headerOnly).not.toMatch(/too long/);
     const stored = { id: "h", name: "Header only", criteria: { header: { name: "X-Mailer", value: "shop" } }, actions: { skipInbox: true }, enforcement: "sifter", filterIds: [] };
-    expect(renderRules(ctx.account, [stored as never], [])).toContain("Gmail: no link, Gmail can't search a header.");
+    expect(renderRules(ctx.account, [stored as never], []).text).toContain("Gmail: no link, Gmail can't search a header.");
     const odd = renderPreview({ ...change, account: "user@example.com/x" });
     expect(odd).not.toMatch(/mail\.google\.com|No Gmail link/);
   });
@@ -1222,7 +1316,7 @@ describe("respondToCommand", () => {
     expect(renderPreview(await t.app.planDelete(ctx, rule!.id, { changeId: "d1" }))).toContain("Open these messages in Gmail: https://mail.google.com/mail/?authuser=user%40example.com#search/%28list%3Abilling.acme.example%29%20in%3Aanywhere%20-in%3Aspam%20%7B-in%3Atrash%20-label%3A_sift-commands%7D");
     const group = (await t.app.getGroup(ctx, "News"))!;
     const entry = { ...rule!, group: "News", criteria: { from: ["news@shop.example"], subjectWords: "sale" } };
-    const text = renderGroup(ctx.account, group, [entry]);
+    const { text } = renderGroup(ctx.account, group, [entry]);
     expect(text.split("\n")[1]).toBe(`  Gmail: ${memberLink}`);
     expect(text).toContain("#search/%28from%3A%28news%40shop.example%29%20subject%3A%28sale%29%29");
   });
@@ -1656,7 +1750,7 @@ describe("a rule that forwards and notifies (decision 84)", () => {
     expect(text).toContain("not forwarded and sends no notification");
     expect(text).not.toContain("no Gmail filter");
     expect(renderApplied(change)).toContain("A Gmail filter forwards; Sifter does the rest itself.");
-    expect(renderRules(change.account, [{ ...change.rule, id: "c1", enforcement: "sifter", filterIds: ["f1"], adoptedFilterIds: [], changeId: "c1" }], [])).toContain("Gmail forwards, Sifter does the rest");
+    expect(renderRules(change.account, [{ ...change.rule, id: "c1", enforcement: "sifter", filterIds: ["f1"], adoptedFilterIds: [], changeId: "c1" }], []).text).toContain("Gmail forwards, Sifter does the rest");
   });
 });
 
