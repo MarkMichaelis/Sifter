@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { groupMembersLength, splitGroup, type Actions, type Criteria, type Enforcement, type GroupMember } from "@sifter/core";
 import type { MailProvider } from "@sifter/gmail";
-import { settleForwarding } from "./forwarding.js";
+import { forwardsNow, settleForwarding } from "./forwarding.js";
 import { ChangeConflictError, type ChangeStore } from "./changeStore.js";
 import { getIfExists, sifterMatches } from "./preview.js";
 import type { LogEntry, RuleStore, StoredGroup, StoredRule } from "./ruleStore.js";
-import { filterRemover, removalEntry, removeRule } from "./remove.js";
+import { filterRemover, leavingMembers, ownFilters, removalEntry, removeRule, retireRule } from "./remove.js";
 import { normalMember, removeMember, rulesNaming } from "./members.js";
-import { ChangeBusyError, ChangeNotPendingError, PlanError, type ApplyResult, type CallerContext, type Change, type PlannedFilter } from "./types.js";
+import { ChangeBusyError, ChangeNotPendingError, PlanError, type ApplyResult, type CallerContext, type Change, type PlannedFilter, type RuleInput } from "./types.js";
 
 /** At most this many inbox messages are processed when a rule is applied. */
 export const PROCESS_LIMIT = 500;
@@ -45,7 +45,10 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
   if (stored.status === "applying" && (stored.progress?.leaseUntil ?? 0) > deps.now()) throw new ChangeBusyError(changeId);
 
   // Gmail must accept the forwarding address before any filter is made; settled first, so a refusal or a wait leaves the change pending.
-  if (stored.kind === "rule" && stored.status === "pending") await settleForwarding(deps, stored, options.finishing ?? false);
+  // The rule being changed must still be the one the preview showed, or nothing is started for it.
+  // (One an interrupted attempt left applying is checked once it is taken, so its filters are rolled back.)
+  if (stored.kind === "change" && stored.status === "pending") await ruleToChange(deps, ctx, stored);
+  if ((stored.kind === "rule" || stored.kind === "change") && stored.status === "pending") await settleForwarding(deps, stored, options.finishing ?? false);
 
   // Take the change: only if no other attempt took it since it was read.
   const attemptId = randomUUID();
@@ -73,6 +76,7 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
       createdFilterIds: [...ownIds],
       ...(stored.progress?.commitStarted ? { commitStarted: true } : {}),
       ...(stored.progress?.commitStarted && stored.progress.affectedRules ? { affectedRules: stored.progress.affectedRules } : {}),
+      ...(stored.progress?.commitStarted && stored.progress.neverForwarded ? { neverForwarded: true as const } : {}),
     },
   };
   try {
@@ -114,12 +118,16 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
       // Forward only from the first step: a filter deleted can't come back unseen.
       const target = await deps.rules.getRule(ctx.account, change.ruleId!);
       if (!target && !committing) throw new PlanError(`The rule "${change.rule.name}" no longer exists, so there is nothing to delete.`);
-      if (!committing) await save({ ...change, progress: { ...change.progress!, commitStarted: true } });
+      if (target && !committing && !sameRule(target, change.rule)) throw changedSince(change.rule.name);
+      if (target && !committing) await checkFinished(deps, ctx, target);
+      // The rule as it was goes on the change, so undoing the delete brings it back as the same version.
+      if (!committing) await save({ ...change, progress: { ...change.progress!, commitStarted: true, affectedRules: [target!] } });
       committing = true;
+      const affectedRules = change.progress!.affectedRules;
       const removed = await removeRule(deps, ctx, change.ruleId!, change.rule, undefined, createFilter);
       await deps.rules.logChange(ctx.account, removalEntry(change, change.ruleId!, deps.now(), removed.filterIds));
       const { progress: _done, ...rest } = change;
-      const applied: Change = { ...rest, status: "applied", result: { filterIds: removed.filterIds, adoptedFilterIds: [], processed: 0, ...(removed.group ? { group: removed.group } : {}) } };
+      const applied: Change = { ...rest, status: "applied", result: { filterIds: removed.filterIds, adoptedFilterIds: [], processed: 0, ...(removed.group ? { group: removed.group } : {}), ...(affectedRules ? { affectedRules } : {}) } };
       await deps.changes.replace(applied, change.version, mine);
       return applied;
     }
@@ -133,6 +141,7 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
         }
         // Which rules named the sender is fixed now, so a retry changes the same ones and undo can put them back.
         const affectedRules = rulesNaming(await deps.rules.listRules(ctx.account), groupName, member);
+        for (const rule of affectedRules) await checkFinished(deps, ctx, rule);
         await save({ ...change, progress: { ...change.progress!, commitStarted: true, affectedRules } });
         committing = true;
       }
@@ -144,7 +153,14 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
       await deps.changes.replace(applied, change.version, mine);
       return applied;
     }
-    const enforced = await enforce(deps, ctx, change, createFilter);
+    if (change.kind === "change" && committing && !(await stillMine(deps, ctx, change))) {
+      // Recording stopped before its first step, and the rule has been changed or removed since: nothing of this change is recorded, so it is rolled back.
+      await save(notRecorded(change));
+      committing = false;
+    }
+    // A retry goes on with the rule as it was when recording started.
+    const earlier = change.kind === "change" ? (committing ? change.progress!.affectedRules![0]! : await ruleToChange(deps, ctx, change)) : undefined;
+    const enforced = await enforce(deps, ctx, change, createFilter, earlier ? { ruleId: earlier.id, replaces: earlier, action: "changed" } : {});
     let processed = 0;
     if (change.processInbox) {
       const ids =
@@ -160,18 +176,31 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
       processed = acts ? ids.length : 0;
     }
     // Marked on the change first, so an attempt taking over after a crash never rolls it back.
-    if (!committing) await save({ ...change, progress: { ...change.progress!, commitStarted: true } });
+    if (earlier && !committing) await ruleToChange(deps, ctx, change);
+    const neverForwarded = earlier && (committing ? change.progress!.neverForwarded : earlier.actions.forwardTo && !(await forwardsNow(deps.mail, earlier)) ? (true as const) : undefined);
+    if (!committing) await save({ ...change, progress: { ...change.progress!, commitStarted: true, ...(earlier ? { affectedRules: [earlier], ...(neverForwarded ? { neverForwarded } : {}) } : {}) } });
     committing = true;
+    // From here until the change is done the record names it, which keeps any other change off the rule (checkFinished).
+    if (earlier && (await deps.rules.getRule(ctx.account, earlier.id))?.changeId !== change.id) await deps.rules.putRule(ctx.account, { ...earlier, changeId: change.id });
     await enforced.commit();
+    let result: ApplyResult = { ...enforced.result, processed };
+    if (earlier) {
+      // The new version acts by now; the old one must be gone before the change counts as done, so never both (#222).
+      await enforced.afterCommit();
+      result = { ...inGroup(result, await retireRule(deps, ctx, earlier, createFilter)), affectedRules: [earlier], ...(neverForwarded ? { neverForwarded } : {}) };
+    }
     const { progress: _done, ...rest } = change;
-    const applied: Change = { ...rest, status: "applied", result: { ...enforced.result, processed } };
+    const applied: Change = { ...rest, status: "applied", result };
     await deps.changes.replace(applied, change.version, mine);
     // Clean-up that can't undo the apply: marking the original thread read, deleting replaced filters.
-    await markThreadRead(deps.mail, change.evidenceMessageId).catch(() => undefined);
-    await enforced.afterCommit();
+    // (A change of a rule isn't about a thread that waits to be read.)
+    if (!earlier) {
+      await markThreadRead(deps.mail, change.evidenceMessageId).catch(() => undefined);
+      await enforced.afterCommit();
+    }
     // Filters an earlier, rolled-back attempt made that this version doesn't use (it was revised since) would otherwise stay live.
     // Tried once: a failure leaves it in Gmail, as a hand-made filter would be.
-    const kept = new Set(enforced.result.filterIds);
+    const kept = new Set(result.filterIds);
     const leftovers = [...ownIds].filter((id) => !kept.has(id));
     if (leftovers.length) {
       const inUse = await filterIdsInUse(deps, ctx).catch(() => undefined);
@@ -179,6 +208,18 @@ export async function applyChange(deps: ApplyDependencies, ctx: CallerContext, c
     }
     return applied;
   } catch (error) {
+    // A retry that can never finish, such as one whose group does something else by now, mustn't keep the rule to itself.
+    if (committing && change.kind === "change" && error instanceof PlanError) {
+      try {
+        await save({ ...change, progress: { ...change.progress!, leaseUntil: deps.now() + APPLY_LEASE_MS } });
+        if (await releaseRule(deps, ctx, change)) {
+          await save(notRecorded(change));
+          committing = false;
+        }
+      } catch {
+        // Left as it is, for a retry.
+      }
+    }
     if (committing) {
       // The record may already be written: keep the filters, and let a retry finish now rather than after the lease.
       await save({ ...change, progress: { ...change.progress!, leaseUntil: 0 } }).catch(() => undefined);
@@ -215,13 +256,101 @@ export interface Enforced {
   afterCommit(): Promise<void>;
 }
 
-/** Creates the filters for a change's rule, recorded under `ruleId` (the change's own ID, or a deleted rule's being restored). */
+const ruleOf = ({ criteria, actions, group }: Pick<StoredRule, "criteria" | "actions" | "group">) => ({ criteria, actions, group: group?.toLowerCase() });
+
+/** JSON with the keys in order and without those that are unset or false, so the same content compares equal. */
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) =>
+    v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined && x !== false).sort(([a], [b]) => (a < b ? -1 : 1))) : v);
+}
+
+/** Whether two rules match and do the same, in the same group; their names don't matter. */
+export const sameRule = (a: Pick<StoredRule, "criteria" | "actions" | "group">, b: Pick<StoredRule, "criteria" | "actions" | "group">): boolean =>
+  canonicalJson(ruleOf(a)) === canonicalJson(ruleOf(b));
+
+const changedSince = (name: string) => new PlanError(`The rule "${name}" has changed since the preview, so nothing was done. Send the command again for a new preview.`);
+
+/** The rule a change is about, as recorded now; refused when it isn't the one the change was planned on. */
+async function ruleToChange(deps: Pick<ApplyDependencies, "rules" | "changes">, ctx: CallerContext, change: Change): Promise<StoredRule> {
+  const record = await deps.rules.getRule(ctx.account, change.ruleId!);
+  if (!record) throw new PlanError(`The rule "${change.before!.name}" no longer exists, so it can't be changed. Send a new command to create it.`);
+  if (record.changeId !== change.before!.changeId || !sameRule(record, change.before!)) throw changedSince(record.name);
+  await checkFinished(deps, ctx, record);
+  return record;
+}
+
+/** Whether a change whose recording started may go on: the rule's record already names it, or is still the version it replaces. */
+async function stillMine(deps: Pick<ApplyDependencies, "rules">, ctx: CallerContext, change: Change): Promise<boolean> {
+  const record = await deps.rules.getRule(ctx.account, change.ruleId!);
+  const earlier = change.progress!.affectedRules![0]!;
+  return !!record && (record.changeId === change.id || (record.changeId === earlier.changeId && sameRule(record, earlier)));
+}
+
+/** A change as before its recording started, so it can be rolled back. */
+function notRecorded(change: Change): Change {
+  const { commitStarted: _started, affectedRules: _rules, neverForwarded: _never, ...progress } = change.progress!;
+  return { ...change, progress };
+}
+
+/**
+ * Gives a rule back from a change that recorded nothing of its new version
+ * yet: the record names its earlier change again. False, with nothing done,
+ * when the rule's record or its group may hold the new version already.
+ */
+async function releaseRule(deps: Pick<ApplyDependencies, "rules">, ctx: CallerContext, change: Change): Promise<boolean> {
+  const earlier = change.progress!.affectedRules![0]!;
+  const record = await deps.rules.getRule(ctx.account, earlier.id);
+  if (!record || !(await stillMine(deps, ctx, change)) || !sameRule(record, earlier)) return false;
+  const members = change.rule.group ? groupMembers(change.rule.criteria) : undefined;
+  const group = members && (await deps.rules.getGroup(ctx.account, change.rule.group!));
+  if (group && members.every((m) => group.members.some((g) => sameMember(g, m)))) return false;
+  if (record.changeId !== earlier.changeId) await deps.rules.putRule(ctx.account, earlier);
+  return true;
+}
+
+/** The change that stopped halfway on a rule, if one did; the rule's record names it meanwhile. */
+export async function unfinishedChange(deps: Pick<ApplyDependencies, "changes">, ctx: CallerContext, record: StoredRule): Promise<Change | undefined> {
+  const last = await deps.changes.get(ctx.account, record.changeId);
+  return last?.kind === "change" && (last.status === "applying" || last.status === "undoing") ? last : undefined;
+}
+
+/**
+ * Refuses work on a rule that a change stopped halfway on: until it is
+ * finished or undone, filters of both versions may be in Gmail, and only
+ * that change knows them all. The record names the change meanwhile.
+ */
+export async function checkFinished(deps: Pick<ApplyDependencies, "changes">, ctx: CallerContext, record: StoredRule): Promise<void> {
+  const last = await unfinishedChange(deps, ctx, record);
+  if (!last) return;
+  throw new PlanError(`An earlier change of the rule "${record.name}" isn't finished, so nothing was done. First reply ${last.status === "applying" ? '"yes" to Sifter\'s message about that change to finish it, or "undo" to reverse it' : '"undo" to Sifter\'s message about that change to finish reversing it'}. Then send this again. If that doesn't work either, delete the rule's row in the rules spreadsheet and its filters in Gmail's settings, and send a new command to create it.`);
+}
+
+const inSameGroup = (a: { group?: string }, b: { group?: string }) => !!a.group && a.group.toLowerCase() === b.group?.toLowerCase();
+
+/** What applying did, with the group's filters as its last rebuild left them, when that is the group the rule is in. */
+function inGroup(result: ApplyResult, rebuilt: StoredGroup | undefined): ApplyResult {
+  if (!rebuilt || result.group?.toLowerCase() !== rebuilt.name.toLowerCase()) return result;
+  return { ...result, filterIds: rebuilt.filterIds, adoptedFilterIds: rebuilt.adoptedFilterIds };
+}
+
+export interface EnforceOptions {
+  /** The rule's ID, when it isn't the change's own: a deleted rule's being restored, or a changed rule's. */
+  ruleId?: string;
+  /** The version of the rule this one takes the place of: a filter Sifter made for it stays Sifter's own. */
+  replaces?: StoredRule;
+  /** The change the rule's record names as its last, when it isn't this one: undoing a delete brings back the version there was. */
+  recordedChangeId?: string;
+  /** The log's word for it; "created" unless given. */
+  action?: LogEntry["action"];
+}
+
+/** Creates the filters for a change's rule, and gives what records it. */
 export async function enforce(
   deps: ApplyDependencies,
   ctx: CallerContext,
   change: Change,
   createFilter: (filter: PlannedFilter) => Promise<{ id: string; existed: boolean }>,
-  ruleId: string = change.id,
+  { ruleId = change.id, replaces, recordedChangeId = change.id, action = "created" }: EnforceOptions = {},
 ): Promise<Enforced> {
   const { rule } = change;
   const record = (filterIds: string[], adoptedFilterIds: string[]): StoredRule => ({
@@ -233,12 +362,12 @@ export async function enforce(
     ...(rule.group ? { group: rule.group } : {}),
     filterIds,
     adoptedFilterIds,
-    changeId: change.id,
+    changeId: recordedChangeId,
   });
   const logEntry = (filterIds: string[]): LogEntry => ({
     time: deps.now(),
     changeId: change.id,
-    action: "created",
+    action,
     ruleId,
     name: rule.name,
     ...(rule.group ? { group: rule.group } : {}),
@@ -255,7 +384,9 @@ export async function enforce(
   if (rule.group && members) {
     // A plain sender or list joins the group's sender list, and the group's filters are rebuilt.
     const group: StoredGroup = existingGroup ?? { name: rule.group, actions: rule.actions, members: [], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] };
-    const merged = mergeMembers(group.members, members);
+    // The senders of the version this one replaces leave in the same rebuild, so no filter for both is ever made.
+    const leaving = replaces && inSameGroup(replaces, rule) ? leavingMembers(replaces, [...(await deps.rules.listRules(ctx.account)).filter((r) => r.id !== ruleId), rule]) : [];
+    const merged = mergeMembers(group.members.filter((m) => !leaving.some((l) => sameMember(l, m))), members);
     // Checked before any filter is made, so the group's record can always be saved afterwards.
     checkGroupFits(deps.rules, group.name, merged);
     const rebuilt = await rebuildGroup(group, merged, createFilter);
@@ -273,10 +404,12 @@ export async function enforce(
   // A rule of its own (a group entry with extra conditions too): its own filters.
   const filterIds: string[] = [];
   const adopted: string[] = [];
+  // Its record too: an attempt that stopped may have recorded this version already, with a filter handed over to it.
+  const own = new Set(replaces ? [...ownFilters(replaces), ...ownFilters(await deps.rules.getRule(ctx.account, ruleId))] : []);
   for (const filter of change.filters) {
     const { id, existed } = await createFilter(filter);
     filterIds.push(id);
-    if (existed) adopted.push(id);
+    if (existed && !own.has(id)) adopted.push(id);
   }
   return {
     result: { filterIds, adoptedFilterIds: adopted },
@@ -310,6 +443,26 @@ export function filtersFor(criteria: Criteria, actions: Actions): PlannedFilter[
 export function ruleFilters(criteria: Criteria, actions: Actions, enforcement: Enforcement): PlannedFilter[] {
   if (enforcement === "gmail") return filtersFor(criteria, actions);
   return actions.forwardTo ? [{ criteria, actions: { forwardTo: actions.forwardTo } as Actions }] : [];
+}
+
+/**
+ * The filters that bring a recorded rule back as it was: for one Sifter
+ * enforces, its forwarding filter only if it had one, so forwarding written
+ * into the rules Sheet by hand never starts.
+ */
+export function restoredFilters(record: StoredRule): PlannedFilter[] {
+  return record.enforcement === "sifter" && !record.filterIds.length ? [] : ruleFilters(record.criteria, record.actions, record.enforcement);
+}
+
+/** As restoredFilters, without forwarding that no filter did before. */
+export function filtersWithoutForward(record: StoredRule): PlannedFilter[] {
+  const { forwardTo: _forward, ...actions } = record.actions;
+  return Object.values(actions).some((v) => v === true || (Array.isArray(v) && v.length)) ? restoredFilters({ ...record, actions }) : [];
+}
+
+/** A recorded rule as a caller would propose it. */
+export function asInput({ name, criteria, actions, group }: StoredRule): RuleInput {
+  return { name, criteria, actions, ...(group ? { group } : {}) };
 }
 
 /** The group members a rule's criteria amount to, when it is only senders or only list IDs; otherwise undefined. */
@@ -358,11 +511,13 @@ export async function rebuildGroup(
 ): Promise<StoredGroup> {
   const filterIds: string[] = [];
   const adopted: string[] = [];
+  // A stale filter that is still there is Sifter's too, when the group goes back to the senders it had.
+  const ours = new Set([...group.filterIds, ...group.staleFilterIds]);
   for (const criteria of splitGroup({ name: group.name, actions: group.actions, members })) {
     for (const filter of filtersFor(criteria, group.actions)) {
       const { id, existed } = await createFilter(filter);
       filterIds.push(id);
-      if (existed && (group.adoptedFilterIds.includes(id) || !group.filterIds.includes(id))) adopted.push(id);
+      if (existed && (group.adoptedFilterIds.includes(id) || !ours.has(id))) adopted.push(id);
     }
   }
   const stale = [...group.filterIds, ...group.staleFilterIds].filter((id) => !filterIds.includes(id) && !group.adoptedFilterIds.includes(id));

@@ -1,7 +1,7 @@
 import { asksBeyondSender, exactSender, insistsOnThisSender, mentionsThisSender, namesThisSender, type Actions, type AnalysisFinding, analyzeRules, buildConsolidationPlan, criteriaLength, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, findPaymentDetail, NotifyDetail, headersFromList, identifySender, matchesHeaders, plainSubjectWords, SIFTER_CRITERIA, type Criteria, verifiedSenderDomain, type Enforcement, type GroupMember, type SenderIdentity } from "@sifter/core";
 import { emailOf, notificationFor, notificationStatus, type RuleCodes, type RuleNotifier } from "./notify.js";
 import type { MailProvider } from "@sifter/gmail";
-import { applyChange, checkGroupFits, groupMembers, mergeMembers, ruleFilters, sameMember } from "./apply.js";
+import { applyChange, asInput, checkFinished, checkGroupFits, groupMembers, mergeMembers, restoredFilters, ruleFilters, sameActions, sameMember, sameRule } from "./apply.js";
 import { memberCriteria, normalMember } from "./members.js";
 import { undoChange } from "./undo.js";
 import type { ChangeStore } from "./changeStore.js";
@@ -9,7 +9,7 @@ import type { RuleStore, StatusLog, StoredGroup, StoredRule, UnmanagedFilter } f
 import type { ImportPlan, ImportPlanStore } from "./importPlanStore.js";
 import { buildPreview, getIfExists } from "./preview.js";
 import { ChangeNotPendingError, ImportUnfinishedError, PlanError, RuleInput, type CallerContext, type Change } from "./types.js";
-import { checkForwarding, filtersStillForwarding, narrowed, type ForwardingFilter } from "./forwarding.js";
+import { checkForwarding, filtersStillForwarding, forwardsNow, narrowed, type ForwardingFilter } from "./forwarding.js";
 import { echoedRecipients, unusedQuotes } from "./commandCheck.js";
 import { asBodyWords, missedConditions } from "./repliedTo.js";
 import { validateRuleInput } from "./validate.js";
@@ -146,9 +146,9 @@ export function createApp(deps: AppDependencies) {
     return identifySender(headersFromList(message.headers), { addresses: ctx.ownerAddresses });
   }
 
-  async function plan(ctx: CallerContext, input: unknown, messageId: string | undefined, ownWords: readonly string[], senderWords?: readonly string[]) {
+  async function plan(ctx: CallerContext, input: unknown, messageId: string | undefined, ownWords: readonly string[], senderWords?: readonly string[], changing?: StoredRule) {
     const evidence = await evidenceFor(ctx, messageId);
-    let rule = validateRuleInput(forThisSender(input, senderWords, evidence), ctx, evidence);
+    let rule = validateRuleInput(forThisSender(input, senderWords, evidence), ctx, evidence, undefined, changing?.criteria);
     const forwarding = await checkForwarding(deps.mail, ctx, rule, ownWords, evidence?.via?.address);
     // A rule joining an existing group takes the group's actions, so the preview shows what will happen.
     const group = rule.group ? await deps.rules.getGroup(ctx.account, rule.group) : undefined;
@@ -161,12 +161,14 @@ export function createApp(deps: AppDependencies) {
     if (rule.actions.notify && !deps.notifier) {
       throw new PlanError('Pushover isn\'t set up for this mailbox, so Sifter can\'t send notifications. Add "pushover": { "userKey", "appToken" } to its settings, then send the command again.');
     }
-    let enforcement = enforcementFor(rule.criteria, rule.actions);
+    let enforcement = (changing && keptEnforcement(ctx, rule, evidence, changing)) ?? enforcementFor(rule.criteria, rule.actions);
     let missesRepliedTo = messageId ? await missedConditions(deps.mail, messageId, rule.criteria, previewedBy(rule, enforcement)) : undefined;
-    if (messageId && missesRepliedTo?.includes("header") && (await sifterFinds(ctx, rule, evidence, messageId, enforcement))) {
+    if (messageId && missesRepliedTo?.includes("header") && (await sifterFinds(ctx, rule, evidence, messageId, enforcement, changing?.criteria))) {
       enforcement = "sifter";
       missesRepliedTo = undefined;
     }
+    // A change often leaves out the very email the rule was made from, so that is no warning.
+    if (changing) missesRepliedTo = undefined;
     const preview = await buildPreview(deps.mail, ctx, rule.criteria, previewedBy(rule, enforcement));
     const reliesOnHeader = rule.criteria.header && enforcement === "gmail" && !narrowed(rule.criteria, ctx, evidence?.via?.address);
     return {
@@ -187,16 +189,65 @@ export function createApp(deps: AppDependencies) {
    * Sifter enforces it (decision 113). Never for a rule that forwards:
    * Gmail's filter does that, so the preview warns instead.
    */
-  async function sifterFinds(ctx: CallerContext, rule: RuleInput, evidence: SenderIdentity | undefined, messageId: string, enforcement: Enforcement): Promise<boolean> {
+  async function sifterFinds(ctx: CallerContext, rule: RuleInput, evidence: SenderIdentity | undefined, messageId: string, enforcement: Enforcement, kept?: Criteria): Promise<boolean> {
     if (enforcement === "sifter" || rule.actions.forwardTo) return false;
+    if (!sifterMay(ctx, rule, evidence, kept)) return false;
+    return (await missedConditions(deps.mail, messageId, rule.criteria, "sifter")) === undefined;
+  }
+
+  /** Whether Sifter's own check can enforce a rule: every condition is one it can check, and the rule is safe under it. */
+  function sifterMay(ctx: CallerContext, rule: RuleInput, evidence: SenderIdentity | undefined, kept?: Criteria): boolean {
     try {
-      validateRuleInput(rule, ctx, evidence, "sifter");
+      validateRuleInput(rule, ctx, evidence, "sifter", kept);
+      return true;
     } catch (error) {
       if (error instanceof PlanError) return false;
       throw error;
     }
-    return (await missedConditions(deps.mail, messageId, rule.criteria, "sifter")) === undefined;
   }
+
+  /**
+   * Who enforces a changed rule: Sifter still does for one it enforces whose
+   * header stays the same, as applied rules aren't converted (decision 113).
+   */
+  function keptEnforcement(ctx: CallerContext, rule: RuleInput, evidence: SenderIdentity | undefined, changing: StoredRule): Enforcement | undefined {
+    const [now, then] = [rule.criteria.header, changing.criteria.header];
+    const same = now && then && now.name.toLowerCase() === then.name.toLowerCase() && now.value === then.value;
+    return same && changing.enforcement === "sifter" && !rule.actions.forwardTo && sifterMay(ctx, rule, evidence, changing.criteria) ? "sifter" : undefined;
+  }
+
+  /**
+   * Plans the new version of a rule (#222). "This sender" narrows it only when
+   * the owner insists on it, since the rule's own match was settled before.
+   */
+  async function planReplacement(ctx: CallerContext, before: StoredRule, input: unknown, messageId: string | undefined, ownWords: readonly string[], senderWords: readonly string[]) {
+    const group = before.group?.toLowerCase();
+    const planned = await plan(ctx, input, messageId, ownWords, insistsOnThisSender(senderWords) ? senderWords : undefined, before);
+    const asked = RuleInput.safeParse(input);
+    if (group && asked.success && planned.rule.group?.toLowerCase() === group && !sameActions(asked.data.actions, planned.rule.actions)) {
+      throw new PlanError(`The rule "${before.name}" is in the group "${before.group}", and every sender in a group gets the group's actions, so this rule can't do something else there. To give it actions of its own, say to take the rule out of the group as well.`);
+    }
+    if (sameRule(planned.rule, before) && planned.rule.name === before.name) {
+      throw new PlanError(`The rule "${before.name}" does that already, so there is nothing to change.`);
+    }
+    return { ...planned, ...((await earlierFilterStays(ctx, before, planned)) ? { earlierFilterStays: true as const } : {}) };
+  }
+
+  /** Whether an adopted filter, which Sifter never deletes, goes on doing what the new version no longer does. */
+  async function earlierFilterStays(ctx: CallerContext, before: StoredRule, planned: Awaited<ReturnType<typeof plan>>): Promise<boolean> {
+    if (before.group && !before.filterIds.length) {
+      const stays = planned.rule.group?.toLowerCase() === before.group.toLowerCase() ? (groupMembers(planned.rule.criteria) ?? []) : [];
+      const leaves = (groupMembers(before.criteria) ?? []).some((m) => !stays.some((s) => sameMember(s, m)));
+      return leaves && !!(await deps.rules.getGroup(ctx.account, before.group))?.adoptedFilterIds.length;
+    }
+    const goesOn = new Set(planned.filters.map((f) => JSON.stringify(f)));
+    const made = restoredFilters(before);
+    // A rule's filters are in the order they are planned; a record that doesn't fit that counts as staying.
+    return before.filterIds.some((id, i) => before.adoptedFilterIds.includes(id) && (made.length !== before.filterIds.length || !goesOn.has(JSON.stringify(made[i]))));
+  }
+
+  /** The address a rule forwards to now, which the owner settled before (decision 81). */
+  const keptAddress = async (rule: StoredRule): Promise<string[]> => ((await forwardsNow(deps.mail, rule)) ? [rule.actions.forwardTo!] : []);
 
   /**
    * The plan with its subject words looked for in the whole email instead,
@@ -279,21 +330,61 @@ export function createApp(deps: AppDependencies) {
       });
     },
 
+    /**
+     * Plans a new version of an applied rule, which keeps its ID (#222): as
+     * planRule, it stores a pending change and touches nothing in Gmail.
+     */
+    async planRuleChange(ctx: CallerContext, ruleId: string, input: unknown, options: Pick<PlanOptions, "changeId" | "messageId" | "processInbox" | "ownWords" | "senderWords">): Promise<Change> {
+      const existing = await deps.changes.get(ctx.account, options.changeId);
+      if (existing) return existing;
+      const before = await deps.rules.getRule(ctx.account, ruleId);
+      if (!before) throw new PlanError("That rule doesn't exist any more, so it can't be changed. Send a new command to create it.");
+      await checkFinished(deps, ctx, before);
+      // The email the rule was made from is still evidence for its sender, when the command isn't about another one.
+      const evidenceMessageId = options.messageId ?? (await deps.changes.get(ctx.account, before.changeId))?.evidenceMessageId;
+      const planned = await planReplacement(ctx, before, input, evidenceMessageId, [...(options.ownWords ?? []), ...(await keptAddress(before))], options.senderWords ?? []);
+      const created = now();
+      return deps.changes.createIfAbsent({
+        ...(evidenceMessageId ? { evidenceMessageId } : {}),
+        id: options.changeId,
+        account: ctx.account,
+        kind: "change",
+        ruleId,
+        before,
+        status: "pending",
+        version: 1,
+        ...planned,
+        processInbox: options.processInbox,
+        channel: ctx.channel,
+        createdAt: created,
+        expiresAt: created + CHANGE_TTL_MS,
+      });
+    },
+
+    /** A rule as it is recorded now, by its ID. */
+    getRule(ctx: CallerContext, ruleId: string): Promise<StoredRule | undefined> {
+      return deps.rules.getRule(ctx.account, ruleId);
+    },
+
     /** Re-plans a pending change with a revised rule, keeping its ID and options. */
     async revise(ctx: CallerContext, changeId: string, input: unknown, options: { messageId?: string; ownWords?: readonly string[]; senderWords?: readonly string[] } = {}): Promise<Change> {
       const change = await this.getPending(ctx, changeId);
-      if (change.kind !== "rule") throw new PlanError("Only a new rule can be changed this way. Send a new command instead.");
+      if (change.kind !== "rule" && change.kind !== "change") throw new PlanError("Only a new rule can be changed this way. Send a new command instead.");
       const evidenceMessageId = options.messageId ?? change.evidenceMessageId;
       const words = options.senderWords ?? [];
       // A domain asked for before stays through a mere mention of the sender (#208).
       const staysWide = change.beyondSender && !insistsOnThisSender(words);
-      const planned = await plan(ctx, input, evidenceMessageId, [
+      const ownWords = [
         ...(options.ownWords ?? []),
         // The address the pending rule already forwards to came from the owner's words when it was planned.
         ...(change.rule.actions.forwardTo ? [change.rule.actions.forwardTo] : []),
-      ], staysWide ? undefined : words);
+        ...(change.before ? await keptAddress(change.before) : []),
+      ];
+      const planned = change.before
+        ? await planReplacement(ctx, change.before, input, evidenceMessageId, ownWords, words)
+        : await plan(ctx, input, evidenceMessageId, ownWords, staysWide ? undefined : words);
       // A revised rule needs a new yes, so it no longer waits on the old one; what was found wrong with the old rule goes with it.
-      const { forwarding: _forwarding, waitingSince: _waiting, missesRepliedTo: _misses, movedFromSubject: _moved, droppedTo: _dropped, unusedWords: _unused, beyondSender: _beyond, reliesOnHeader: _relies, ...rest } = change;
+      const { forwarding: _forwarding, waitingSince: _waiting, missesRepliedTo: _misses, movedFromSubject: _moved, droppedTo: _dropped, unusedWords: _unused, beyondSender: _beyond, reliesOnHeader: _relies, earlierFilterStays: _stays, ...rest } = change;
       const revised: Change = {
         ...rest,
         ...(evidenceMessageId ? { evidenceMessageId } : {}),
@@ -538,7 +629,7 @@ export function createApp(deps: AppDependencies) {
     /** Applies an approved import plan, all of its proposed items or the numbers named; see applyImportPlan. */
     applyImport(ctx: CallerContext, planId: string, numbers?: readonly number[]): Promise<ImportPlan> {
       if (!deps.importPlans) throw new Error("No import plan store is configured, so a plan can't be applied.");
-      return applyImportPlan({ mail: deps.mail, rules: deps.rules, plans: deps.importPlans, now }, ctx, planId, numbers);
+      return applyImportPlan({ mail: deps.mail, rules: deps.rules, changes: deps.changes, plans: deps.importPlans, now }, ctx, planId, numbers);
     },
 
     /** Whether a new plan may replace `planId`; see checkNewImportPlan. */
@@ -555,7 +646,7 @@ export function createApp(deps: AppDependencies) {
     /** Undoes an applied import plan as a whole; see undoImportPlan. */
     undoImport(ctx: CallerContext, planId: string): Promise<ImportPlan> {
       if (!deps.importPlans) throw new Error("No import plan store is configured, so a plan can't be undone.");
-      return undoImportPlan({ mail: deps.mail, rules: deps.rules, plans: deps.importPlans, now }, ctx, planId);
+      return undoImportPlan({ mail: deps.mail, rules: deps.rules, changes: deps.changes, plans: deps.importPlans, now }, ctx, planId);
     },
 
     /**
@@ -597,7 +688,7 @@ export function createApp(deps: AppDependencies) {
       if (existing) return existing;
       const record = await deps.rules.getRule(ctx.account, ruleId);
       if (!record) throw new PlanError("That rule doesn't exist, so there is nothing to delete.");
-      const rule: RuleInput = { name: record.name, criteria: record.criteria, actions: record.actions, ...(record.group ? { group: record.group } : {}) };
+      const rule = asInput(record);
       const created = now();
       return deps.changes.createIfAbsent({
         id: options.changeId,
@@ -608,9 +699,8 @@ export function createApp(deps: AppDependencies) {
         version: 1,
         rule,
         enforcement: record.enforcement,
-        // What undoing the delete would create again: for a rule Sifter enforces, its forwarding filter only if it has one,
-        // so forwarding written into the rules Sheet by hand never starts.
-        filters: record.enforcement === "sifter" && !record.filterIds.length ? [] : ruleFilters(rule.criteria, rule.actions, record.enforcement),
+        // What undoing the delete would create again.
+        filters: restoredFilters(record),
         processInbox: false,
         preview: await buildPreview(deps.mail, ctx, rule.criteria, previewedBy(rule, record.enforcement)),
         channel: ctx.channel,
@@ -673,7 +763,7 @@ export function createApp(deps: AppDependencies) {
       return deps.rules.getGroup(ctx.account, name);
     },
 
-    /** The filters that still forward to a change's address once it is undone, or its delete applied; read-only. */
+    /** The filters that still forward to the address of a rule that is gone: undone, deleted, or changed to another one; read-only. */
     filtersStillForwarding(ctx: CallerContext, change: Change): Promise<ForwardingFilter[]> {
       return filtersStillForwarding(deps, ctx, change);
     },

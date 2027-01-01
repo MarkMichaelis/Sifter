@@ -420,15 +420,11 @@ describe("respondToCommand", () => {
     const again = await t.run(t.command("Use Bills.", { inReplyTo: await t.messageIdOf(sentIdOf(p1)) }));
     expect(again.kind).toBe("previewed");
     expect(t.mail.sent.at(-1)?.text).toMatch(/changed while/);
-    // Taken by an apply: answered as no longer pending, not retried.
-    const change = (await t.store.get(ctx.account, first))!;
-    await t.store.replace({ ...change, status: "applied" } as Change, change.version);
+    // Applied before it was read: it is a change of the applied rule (#222), not retried.
+    await t.app.apply(ctx, first, 1);
     const late = await t.run(t.command("Use Bills.", { inReplyTo: await t.messageIdOf(sentIdOf(p1)) }));
-    expect(late.kind).toBe("too-late");
-    // It says the rule is in place and how to undo it, and answering "undo" to it reaches the change.
-    expect(t.mail.sent.at(-1)?.text).toMatch(/applied.*undo/i);
-    expect(t.mail.sent.at(-1)?.text).not.toMatch(/send the command again/i);
-    expect(t.mail.sent.at(-1)?.headers).toMatchObject({ "X-Sifter-Change": first });
+    expect(late.kind).toBe("previewed");
+    expect(t.mail.sent.at(-1)?.text).toMatch(/This changes your rule/);
     // The race itself: still pending when read, applied by the time the revise is written.
     const t2 = setup([createRule, revised]);
     const first2 = t2.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");
@@ -479,10 +475,16 @@ describe("respondToCommand", () => {
     const first = t.command("Label these Receipts.\n\nOn Mon, Acme wrote:\n> x\n");
     const preview = sentIdOf(await t.run(first));
     const yes = t.command("yes", { inReplyTo: await t.messageIdOf(preview) });
-    expect((await t.run(yes)).kind).toBe("applied");
     const late = t.command("Use Bills.", { inReplyTo: await t.messageIdOf(preview) });
-    const answer = sentIdOf(await t.run(late));
-    expect(t.mail.sent.at(-1)?.text).toMatch(/a new email/);
+    // The "yes" is applied after the revise was read, before it is written.
+    t.app.revise = async () => {
+      expect((await t.run(yes)).kind).toBe("applied");
+      throw new ChangeConflictError(first);
+    };
+    const outcome = await t.run(late);
+    expect(outcome.kind).toBe("too-late");
+    const answer = sentIdOf(outcome);
+    expect(t.mail.sent.at(-1)?.text).toMatch(/reply with what to change, or reply just "undo"/);
     // The "yes" is delivered again, so clean-up runs again.
     await t.run(yes);
     for (const id of [late, answer]) expect((await t.mail.getMessage(id)).labelIds).not.toContain("TRASH");

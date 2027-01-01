@@ -84,6 +84,23 @@ describe("applying an approved import plan", () => {
     expect(t.mail.existingFilters.has(m1)).toBe(true);
   });
 
+  it("skips an item that names a rule whose change stopped halfway (#222)", async () => {
+    const t = setup();
+    const { dup } = await planned(t);
+    const rule = (await t.rules.getRule(ctx.account, `import-${dup}`))!;
+    await t.app.planRuleChange(ctx, rule.id, { name: rule.name, criteria: rule.criteria, actions: { star: true } }, { changeId: "c1", processInbox: false });
+    const put = t.rules.putRule.bind(t.rules);
+    let writes = 0;
+    t.rules.putRule = async (...args) => {
+      if (++writes === 2) throw new Error("refused");
+      return put(...args);
+    };
+    await expect(t.app.apply(ctx, "c1", 1)).rejects.toThrow("refused");
+    const result = await t.app.applyImport(ctx, "imp-1", [1]);
+    expect(result.progress).toMatchObject({ applied: [], skipped: [{ number: 1, reason: expect.stringMatching(/isn't finished/), ruleId: rule.id }] });
+    expect(t.mail.existingFilters.has(dup)).toBe(true);
+  });
+
   it("applies once: asking again returns the result and changes nothing", async () => {
     const t = setup();
     await planned(t);

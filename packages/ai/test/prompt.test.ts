@@ -101,6 +101,12 @@ describe("buildPrompt limits", () => {
     expect(user).not.toContain("<sifter_question>");
   });
 
+  it("tells the model to name the rule to change, and to keep what the person doesn't mention (#222)", () => {
+    const { system } = buildPrompt({ command: "Change my Acme rule to star them" }, context);
+    expect(system).toMatch(/- change: change a rule the person already has, when no <pending_rule> is given[^]*Give only target/);
+    expect(system).toMatch(/- revise:[^\n]*as they are except for what the person asks to change/);
+  });
+
   it("cuts each field of the untrusted summary and the command to a bounded length", () => {
     const { user } = buildPrompt({ command: "c".repeat(10_000), repliedTo: { subject: "s".repeat(10_000) } }, context);
     expect(user.length).toBeLessThan(3_000);

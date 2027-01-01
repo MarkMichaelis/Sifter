@@ -1,5 +1,6 @@
+import type { GroupMember } from "@sifter/core";
 import { groupMembers, rebuildGroup, sameMember, type ApplyDependencies } from "./apply.js";
-import type { LogEntry, StoredGroup } from "./ruleStore.js";
+import type { LogEntry, StoredGroup, StoredRule } from "./ruleStore.js";
 import type { ApplyResult, CallerContext, Change, PlannedFilter, RuleInput } from "./types.js";
 
 export interface Removed {
@@ -35,13 +36,8 @@ export async function removeRule(
   if (joined) {
     const group = groups.find((g) => sameName(g.name, joined));
     if (group) {
-      const stillNamed = others.filter((r) => r.group && sameName(r.group, group.name)).flatMap((r) => groupMembers(r.criteria) ?? []);
-      const leaving = (groupMembers(record?.criteria ?? rule.criteria) ?? []).filter((m) => !stillNamed.some((s) => sameMember(s, m)));
-      const rebuilt: StoredGroup = await rebuildGroup(group, group.members.filter((m) => !leaving.some((l) => sameMember(l, m))), createFilter);
-      await deps.rules.putGroup(ctx.account, rebuilt);
-      // The old filters still match the senders taken out, so they go before the removal counts as done.
-      for (const id of rebuilt.staleFilterIds) await removeFilter(id, group.name);
-      await deps.rules.putGroup(ctx.account, { ...rebuilt, staleFilterIds: [] });
+      const leaving = leavingMembers({ criteria: record?.criteria ?? rule.criteria, group: group.name }, others);
+      const rebuilt = await takeOut(deps, ctx, group, leaving, removeFilter, createFilter);
       removed = { filterIds: rebuilt.staleFilterIds, group: group.name };
     } else {
       removed = { filterIds: [], group: joined };
@@ -54,6 +50,59 @@ export async function removeRule(
   }
   await deps.rules.deleteRule(ctx.account, ruleId);
   return removed;
+}
+
+/** The senders a rule brought to its group that none of these rules in the group names. */
+export function leavingMembers(rule: Pick<StoredRule, "criteria" | "group">, staying: readonly Pick<StoredRule, "criteria" | "group">[]): GroupMember[] {
+  const named = staying.filter((r) => r.group?.toLowerCase() === rule.group?.toLowerCase()).flatMap((r) => groupMembers(r.criteria) ?? []);
+  return (groupMembers(rule.criteria) ?? []).filter((m) => !named.some((n) => sameMember(n, m)));
+}
+
+/** Takes senders out of a group and rebuilds its filters; returns the group with the old filters that went. */
+async function takeOut(
+  deps: Pick<ApplyDependencies, "rules">,
+  ctx: CallerContext,
+  group: StoredGroup,
+  leaving: readonly GroupMember[],
+  removeFilter: (id: string, rebuilding?: string) => Promise<void>,
+  createFilter: (filter: PlannedFilter) => Promise<{ id: string; existed: boolean }>,
+): Promise<StoredGroup> {
+  const rebuilt = await rebuildGroup(group, group.members.filter((m) => !leaving.some((l) => sameMember(l, m))), createFilter);
+  await deps.rules.putGroup(ctx.account, rebuilt);
+  // The old filters still match the senders taken out, so they go before the removal counts as done.
+  for (const id of rebuilt.staleFilterIds) await removeFilter(id, group.name);
+  await deps.rules.putGroup(ctx.account, { ...rebuilt, staleFilterIds: [] });
+  return rebuilt;
+}
+
+/** The filters Sifter made for a rule, which it may delete; an adopted one isn't. */
+export const ownFilters = (rule: Pick<StoredRule, "filterIds" | "adoptedFilterIds"> | undefined): string[] =>
+  (rule?.filterIds ?? []).filter((id) => !rule!.adoptedFilterIds.includes(id));
+
+/**
+ * Takes the earlier version of a rule out of Gmail once its new version is
+ * recorded under the same ID (#222): its own filters that the new version
+ * doesn't use, or its senders in a group. A filter another rule or group uses,
+ * the new version included, is handed over, not deleted. Safe to repeat.
+ * Returns the group it rebuilt, if any.
+ */
+export async function retireRule(
+  deps: Pick<ApplyDependencies, "mail" | "rules">,
+  ctx: CallerContext,
+  earlier: StoredRule,
+  createFilter: (filter: PlannedFilter) => Promise<{ id: string; existed: boolean }>,
+): Promise<StoredGroup | undefined> {
+  const { others: rules, groups, removeFilter } = await filterRemover(deps, ctx);
+  const sameName = (a: string | undefined, b: string) => a?.toLowerCase() === b.toLowerCase();
+  if (!earlier.group || earlier.filterIds.length) {
+    for (const id of ownFilters(earlier)) await removeFilter(id);
+    return undefined;
+  }
+  const group = groups.find((g) => sameName(earlier.group, g.name));
+  if (!group) return undefined;
+  const leaving = leavingMembers(earlier, rules).filter((m) => group.members.some((g) => sameMember(g, m)));
+  // Stale filters still match the senders that left, so they go too, or the change isn't done.
+  return leaving.length || group.staleFilterIds.length ? takeOut(deps, ctx, group, leaving, removeFilter, createFilter) : undefined;
 }
 
 /**

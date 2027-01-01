@@ -10,7 +10,7 @@ describe("AI cases", () => {
   it("has about 30 anonymized cases covering every intent", () => {
     expect(AI_CASES.length).toBeGreaterThanOrEqual(28);
     expect(new Set(AI_CASES.map((c) => c.id)).size).toBe(AI_CASES.length);
-    expect(new Set(AI_CASES.map((c) => c.intent))).toEqual(new Set(["create", "add_to_group", "remove_from_group", "list", "delete", "undo", "revise", "unclear"]));
+    expect(new Set(AI_CASES.map((c) => c.intent))).toEqual(new Set(["create", "add_to_group", "remove_from_group", "list", "change", "delete", "undo", "revise", "unclear"]));
     const text = JSON.stringify(AI_CASES.map((c) => c.request));
     for (const domain of text.match(/@?[a-z0-9-]+(\.[a-z0-9-]+)+/gi) ?? []) expect(domain.toLowerCase()).toMatch(/\.example$/);
   });
