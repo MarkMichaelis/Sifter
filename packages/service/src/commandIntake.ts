@@ -34,6 +34,8 @@ export const SIFTER_PREVIEW_HEADER = "X-Sifter-Preview";
 export const SIFTER_KIND_HEADER = "X-Sifter-Kind";
 /** On Sifter's consolidation plan email: the import plan it shows, which a "yes" applies and an "undo" undoes. */
 export const SIFTER_IMPORT_HEADER = "X-Sifter-Import";
+/** On Sifter's emails about turning a rewrite rule on or off: the rewrite change, which a "yes" applies and an "undo" undoes. */
+export const SIFTER_REWRITE_HEADER = "X-Sifter-Rewrite";
 /** On Sifter's question, refusal or request to rephrase (about a pending change too): the command it answered, so an answer is read with it (spec step 4). */
 export const SIFTER_ASKED_HEADER = "X-Sifter-Asked";
 /** On Sifter's question which of several waiting rules to apply: each change as ID:version, in the order numbered (#216). */
@@ -136,6 +138,8 @@ export interface Command {
     sifterAskedId?: string;
     /** The X-Sifter-Import value (the import plan a plan email or its answer is about), only when isSifterReply. */
     sifterImportId?: string;
+    /** The X-Sifter-Rewrite value (the rewrite change an email is about), only when isSifterReply. */
+    sifterRewriteId?: string;
     /** The X-Sifter-Choices value (the waiting changes a question offers, in order), only when isSifterReply. */
     sifterChoices?: ChangeVersion[];
   };
@@ -246,7 +250,7 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
   const wanted = [...inReplyTo, ...references.slice(-1)];
   let original: MailMessage | undefined;
   if (wanted.length) {
-    const thread = await mail.getThread(meta.threadId, [...new Set([...REPLIED_TO_HEADERS, ...DELIVERY_HEADERS]), SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_PREVIEW_HEADER, SIFTER_ASKED_HEADER, SIFTER_IMPORT_HEADER, SIFTER_CHOICES_HEADER]);
+    const thread = await mail.getThread(meta.threadId, [...new Set([...REPLIED_TO_HEADERS, ...DELIVERY_HEADERS]), SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_PREVIEW_HEADER, SIFTER_ASKED_HEADER, SIFTER_IMPORT_HEADER, SIFTER_REWRITE_HEADER, SIFTER_CHOICES_HEADER]);
     original = findRepliedTo({ id: messageId, headers: meta.headers }, thread);
     if (original) {
       const sifterCommandId = firstHeader(headersFromList(original.headers), SIFTER_COMMAND_HEADER)?.trim();
@@ -258,6 +262,8 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
       const importHeader = firstHeader(headersFromList(original.headers), SIFTER_IMPORT_HEADER)?.trim();
       // Sifter's plan IDs are "first-run" or "plan-" and a Gmail message ID; anything else can't name a plan, so it isn't looked up.
       const sifterImportId = importHeader && /^[\w-]{1,100}$/.test(importHeader) ? importHeader : undefined;
+      const rewriteHeader = firstHeader(headersFromList(original.headers), SIFTER_REWRITE_HEADER)?.trim();
+      const sifterRewriteId = rewriteHeader && /^[\w-]{1,100}$/.test(rewriteHeader) ? rewriteHeader : undefined;
       const sifterChoices = readChoices(firstHeader(headersFromList(original.headers), SIFTER_CHOICES_HEADER));
       command.repliedTo = {
         messageId: original.id,
@@ -268,6 +274,7 @@ export async function readCommand(mail: MailProvider, owner: OwnerConfig, messag
         ...(isSifterReply && sifterPreviewVersion ? { sifterPreviewVersion } : {}),
         ...(isSifterReply && sifterAskedId ? { sifterAskedId } : {}),
         ...(isSifterReply && sifterImportId ? { sifterImportId } : {}),
+        ...(isSifterReply && sifterRewriteId ? { sifterRewriteId } : {}),
         ...(isSifterReply && sifterChoices ? { sifterChoices } : {}),
       };
     }

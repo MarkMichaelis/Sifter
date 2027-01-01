@@ -37,6 +37,16 @@ describe("the settings file", () => {
     }
   });
 
+  it("reads the key for rewrite rules, and refuses a short one without quoting it", () => {
+    expect(parseConfig(text(valid)).rewriteKey).toBeUndefined();
+    const rewriteKey = `${"Ab1+/".repeat(8)}xyz=`;
+    expect(parseConfig(text({ ...valid, rewriteKey })).rewriteKey).toBe(rewriteKey);
+    for (const bad of ["tooShortKey", `${rewriteKey} `]) {
+      expect(() => parseConfig(text({ ...valid, rewriteKey: bad }))).toThrow(/rewriteKey: must be at least 32 random bytes in base64/);
+      expect(() => parseConfig(text({ ...valid, rewriteKey: bad }))).not.toThrow(bad.trim());
+    }
+  });
+
   it("is read from a fixed path, so no environment variable chooses it", () => {
     expect(CONFIG_PATH).toBe("/etc/sifter/config.json");
   });

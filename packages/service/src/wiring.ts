@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createVertexAiClient, type AiClient } from "@sifter/ai";
-import { createApp, type BackupStore, type CallerContext, type ChangeStore, type ImportPlanStore, type RuleCodes, type RuleStore, type StatusLog, type StatusWork } from "@sifter/app";
+import { createApp, createRewrites, type Rewrites, type RewriteStore, type BackupStore, type CallerContext, type ChangeStore, type ImportPlanStore, type RuleCodes, type RuleStore, type StatusLog, type StatusWork } from "@sifter/app";
 import { DelegatedTokenSource, GmailProvider, RuntimeTokenSource, type MailProvider } from "@sifter/gmail";
 import { createRuleSpreadsheet, DriveBackupStore, SheetsRuleStore } from "@sifter/sheets";
 import { cleanUpArchivedThread } from "./cleanup.js";
@@ -10,7 +10,9 @@ import { DAILY_JOB_BUDGET_MS, runDailyJob } from "./dailyJob.js";
 import { finishWaiting, refuseUnlistedSender, respondToCommand } from "./emailAdapter.js";
 import { FirestoreAccountSettingsStore, FirestoreChangeStore, FirestoreImportPlanStore, FirestoreProcessingStateStore } from "./firestoreStore.js";
 import { offerFirstImport, type ImportOffers } from "./firstRun.js";
-import { createMessageHandler } from "./messageHandler.js";
+import { FirestoreRewriteStore } from "./firestoreRewriteStore.js";
+import { createMessageHandler, passing } from "./messageHandler.js";
+import { sendRewriteNotices } from "./rewriteCommands.js";
 import { NotificationProcessor, type ProcessingStateStore } from "./notifications.js";
 import { pushVerificationCode, verificationCodeNote } from "./verificationCodes.js";
 import { createPushoverNotifier, pushForReply, type Notifier, type ReplyKind } from "./pushover.js";
@@ -26,6 +28,8 @@ export const runningSignal = (): AbortSignal | undefined => running.getStore();
 export const RULE_SHEET_TITLE = "Sifter rules";
 /** How long recording a message's statuses may hold up the account's next message. */
 export const STATUS_WAIT_MS = 15_000;
+/** How long reading a sender's earlier emails for a rewrite rule may hold up a notification's answer; the rest is read later. */
+export const BACKFILL_WAIT_MS = 15_000;
 /** How long one call to the AI may take, so a hung call can't outlast the message's time budget. */
 export const AI_TIMEOUT_MS = 60_000;
 
@@ -58,6 +62,8 @@ export interface WiringDependencies {
   importPlans?: ImportPlanStore;
   /** Whether each account's first import was offered; without it (or import plans), none is offered. */
   offers?: ImportOffers;
+  /** What rewrite rules keep (spec: Rewrite rules); they also need the settings' rewrite key. */
+  rewrites?: RewriteStore;
   processing: ProcessingStateStore;
   /** The Pushover notifier for an account's keys (spec: Notifications); without it, no notifications. */
   notifierFor?(keys: { userKey: string; appToken: string }): Notifier;
@@ -94,9 +100,33 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     let app = apps.get(key);
     if (!app) {
       const notifier = notifierOf(key, "rules");
-      apps.set(key, (app = createApp({ mail: mailFor(key), changes: deps.changes, rules: deps.rules, ...(deps.backups ? { backups: deps.backups } : {}), ...(deps.importPlans ? { importPlans: deps.importPlans } : {}), ...(notifier ? { notifier } : {}), ...(notifierOf(key, "codes") ? { codes: codesFor(key) } : {}), status: statusFor(key), now })));
+      const rewrites = rewritesFor(key);
+      apps.set(key, (app = createApp({ mail: mailFor(key), changes: deps.changes, rules: deps.rules, ...(deps.backups ? { backups: deps.backups } : {}), ...(deps.importPlans ? { importPlans: deps.importPlans } : {}), ...(notifier ? { notifier } : {}), ...(notifierOf(key, "codes") ? { codes: codesFor(key) } : {}), status: statusFor(key), ...(rewrites ? { copyEvidence: rewrites.copyEvidence } : {}), now })));
     }
     return app;
+  }
+  const rewriters = new Map<string, Rewrites>();
+  /** The account's rewrite rules; undefined while the settings have no rewrite key, so none can be turned on. */
+  function rewritesFor(account: string): Rewrites | undefined {
+    const key = account.toLowerCase();
+    if (!deps.rewrites || !config.rewriteKey) return undefined;
+    let rewrites = rewriters.get(key);
+    if (!rewrites) rewriters.set(key, (rewrites = createRewrites({ mail: mailFor(key), rules: deps.rules, store: deps.rewrites, key: config.rewriteKey, passing, status: statusFor(key), now })));
+    return rewrites;
+  }
+  function withRewrites(account: string): { rewrites: Rewrites } | Record<string, never> {
+    const rewrites = rewritesFor(account);
+    return rewrites ? { rewrites } : {};
+  }
+  /** Sends the emails owed about rewrite rules, in the account's queue. Each is owed until it is sent. */
+  async function tellAboutRewrites(account: string): Promise<void> {
+    const rewrites = rewritesFor(account);
+    if (!rewrites) return;
+    const key = account.toLowerCase();
+    // A paused rule is news the owner asked Pushover for by setting its keys, as a rule that notifies is.
+    const notifier = notifierOf(key, "rules");
+    const notify = async (kind: ReplyKind) => void (await notifier?.notify(pushForReply(key, kind)).catch(() => false));
+    await processor.exclusive(account, () => sendRewriteNotices({ mail: mailFor(account), rewrites, notify }, ctxFor(account)));
   }
   /** Status rows still to record for the message each account is handling (decision 87). */
   const statusWork = new Map<string, StatusWork[]>();
@@ -165,7 +195,7 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     providerFor: mailFor,
     ownerFor: owner,
     async onCommand(account, command) {
-      await respondToCommand({ mail: mailFor(account), ai: deps.ai, app: appFor(account), owner: owner(account), ...(offers ? { requestImportPlan: (id: string) => offers.requestPlan(account, id) } : {}), ...notifyFor(account) }, ctxFor(account), command);
+      await respondToCommand({ mail: mailFor(account), ai: deps.ai, app: appFor(account), owner: owner(account), ...withRewrites(account), ...(offers ? { requestImportPlan: (id: string) => offers.requestPlan(account, id) } : {}), ...notifyFor(account) }, ctxFor(account), command);
     },
     async onUnlistedSender(account, refused) {
       await refuseUnlistedSender({ mail: mailFor(account), ai: deps.ai, app: appFor(account), owner: owner(account), ...notifyFor(account) }, refused);
@@ -179,12 +209,19 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
       const notifier = notifierOf(account, "codes");
       if (notifier) await pushVerificationCode({ mail: mailFor(account), owner: owner(account), notifier, now, status: statusFor(account.toLowerCase()) }, messageId);
     },
+    async (account, messageId, signal) => {
+      const result = await rewritesFor(account)?.run(ctxFor(account), messageId, signal);
+      // The check that failed is named, never the email's text.
+      if (result && result.outcome !== "none") log(result.outcome === "failed" ? "WARNING" : "INFO", "A rewrite rule looked at an email.", { account, messageId, ...result });
+    },
   );
   // Every message, from a notification or the daily catch-up, waits for its account to be ready:
   // a failure is thrown, so the message is released and retried rather than handled without its rules Sheet.
   const handle: typeof handleMessage = async (account, messageId, signal) => {
     await running.run(signal, async () => {
       await deps.prepareAccount?.(account);
+      // A copy a rewrite rule made holds mail that was handled already.
+      if (await rewritesFor(account)?.isCopy(ctxFor(account), messageId)) return;
       try {
         await handleMessage(account, messageId, signal);
       } finally {
@@ -208,6 +245,15 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
     async onGmailNotification(notification) {
       owner(notification.emailAddress);
       await processor.process(notification);
+      const rewrites = rewritesFor(notification.emailAddress);
+      if (!rewrites) return;
+      // Neither is part of the mail's handling: what doesn't finish waits for the next notification or the daily job.
+      try {
+        await tellAboutRewrites(notification.emailAddress);
+        await rewrites.backfill(ctxFor(notification.emailAddress), now() + BACKFILL_WAIT_MS);
+      } catch (error) {
+        log("WARNING", "Couldn't finish the work on rewrite rules; it waits for the next run.", { account: notification.emailAddress, error: error instanceof Error ? error.message : String(error) });
+      }
     },
     async onDailyJob() {
       // An account that can't be made ready still has its watch renewed; its mail fails in the second pass, so the job is retried.
@@ -234,6 +280,20 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
           );
         } catch (error) {
           log(error instanceof RetryLaterError ? "WARNING" : "ERROR", "Couldn't check the rules waiting for a forwarding address.", { account, error: error instanceof Error ? error.message : String(error) });
+          fail(error);
+        }
+      }
+      // Then what rewrite rules still owe: emails about a pause or a new version, and reading earlier mail.
+      for (const { account } of accounts) {
+        try {
+          const rewrites = rewritesFor(account);
+          if (!rewrites) continue;
+          if (now() >= deadline) throw new RetryLaterError("The daily job used its time budget; rewrite rules are looked at on a retry.");
+          await deps.prepareAccount?.(account);
+          await tellAboutRewrites(account);
+          if (!(await rewrites.backfill(ctxFor(account), deadline))) throw new RetryLaterError("The daily job used its time budget; the rest of the earlier emails is read on a retry.");
+        } catch (error) {
+          log(error instanceof RetryLaterError ? "WARNING" : "ERROR", "Couldn't finish the work on rewrite rules.", { account, error: error instanceof Error ? error.message : String(error) });
           fail(error);
         }
       }
@@ -346,6 +406,7 @@ export function productionDependencies(config: SifterConfig, options: { fetch?: 
     changes: new FirestoreChangeStore(firestore),
     importPlans: new FirestoreImportPlanStore(firestore),
     offers: settings,
+    rewrites: new FirestoreRewriteStore(firestore),
     rules: new SheetsRuleStore({ tokens, fetch: fetchFn, signal: runningSignal, spreadsheetFor: sheets.spreadsheetFor }),
     backups: new DriveBackupStore({ tokens, fetch: fetchFn, signal: runningSignal }),
     processing: new FirestoreProcessingStateStore(firestore),

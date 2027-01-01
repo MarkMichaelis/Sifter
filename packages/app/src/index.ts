@@ -2,6 +2,8 @@ export * from "./types.js";
 export * from "./changeStore.js";
 export * from "./ruleStore.js";
 export * from "./importPlanStore.js";
+export * from "./rewriteStore.js";
+export * from "./rewrites.js";
 export { IMPORT_LEASE_MS } from "./importRun.js";
 export * from "./validate.js";
 export * from "./preview.js";

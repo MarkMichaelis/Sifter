@@ -74,6 +74,8 @@ const Settings = z
       .strict(),
     /** What the AI is told about the deployment (accounts, organizations, common senders). */
     context: z.unknown().optional(),
+    /** The key for rewrite rules' hashes (spec: Rewrite rules), made at random; without it, no rewrite rule can be turned on. */
+    rewriteKey: z.string().regex(/^[A-Za-z0-9+/=_-]{43,200}$/, "must be at least 32 random bytes in base64").optional(),
     accounts: z.array(Account).max(50),
   })
   .strict()
@@ -97,6 +99,7 @@ export interface SifterConfig {
   firestoreDatabase?: string;
   ai: { provider: "gemini" | "claude"; model: string; location: string };
   context?: DeploymentContext;
+  rewriteKey?: string;
   accounts: AccountSettings[];
   /** The Pub/Sub topic Gmail pushes notifications to. */
   topicName: string;
@@ -134,6 +137,7 @@ export function parseConfig(text: string): SifterConfig {
     ...(settings.firestoreDatabase === undefined ? {} : { firestoreDatabase: settings.firestoreDatabase }),
     ai: settings.ai,
     ...(context === undefined ? {} : { context }),
+    ...(settings.rewriteKey === undefined ? {} : { rewriteKey: settings.rewriteKey }),
     accounts: settings.accounts.map((a) => ({
       address: a.address,
       aliases: a.aliases ?? [],

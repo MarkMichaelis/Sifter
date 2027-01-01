@@ -1,0 +1,276 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { FakeMailProvider, GmailApiError } from "@sifter/gmail";
+import type { AiClient, Interpretation, InterpretRequest } from "@sifter/ai";
+import { InMemoryChangeStore, InMemoryRewriteStore, InMemoryRuleStore, type RewriteStore } from "@sifter/app";
+import { alert, homes, recommended } from "../../core/test/rewriters/zillowEmail.js";
+import { rawEmail } from "../../gmail/test/rawEmail.js";
+import { parseConfig } from "../src/config.js";
+import { FirestoreRewriteStore } from "../src/firestoreRewriteStore.js";
+import { InMemoryProcessingStateStore } from "../src/notifications.js";
+import type { PushNote } from "../src/pushover.js";
+import { createHandlers } from "../src/wiring.js";
+import { FakeFirestore } from "./fakeFirestore.js";
+
+const ACCOUNT = "user@example.com";
+const DAY = 24 * 60 * 60 * 1000;
+const ON: Interpretation = { intent: "rewrite", rewriter: "zillow-listings" };
+const NEW: Interpretation = { intent: "create", rule: { name: "Zillow", criteria: { from: ["@mail.zillow.com"] }, actions: { star: true } } };
+
+let now: number;
+beforeEach(() => void (now = Date.UTC(2027, 0, 1, 12)));
+
+function setup(options: { key?: boolean; store?: RewriteStore } = {}) {
+  const config = parseConfig(JSON.stringify({
+    projectId: "my-sifter",
+    ai: { provider: "gemini", model: "gemini-model", location: "us-central1" },
+    ...(options.key === false ? {} : { rewriteKey: "k".repeat(44) }),
+    accounts: [{ address: ACCOUNT, pushover: { userKey: "u".repeat(30), appToken: "a".repeat(30) } }],
+  }));
+  const mail = new FakeMailProvider(ACCOUNT);
+  const changes = new InMemoryChangeStore();
+  const rules = new InMemoryRuleStore();
+  const pushed: PushNote[] = [];
+  const asked: InterpretRequest[] = [];
+  const script = { interpretation: ON as Interpretation };
+  const ai: AiClient = { interpret: async (request) => (asked.push(request), script.interpretation) };
+  const store = options.store ?? new InMemoryRewriteStore();
+  const handlers = createHandlers(config, {
+    mailFor: () => mail, ai, changes, rules, rewrites: store, processing: new InMemoryProcessingStateStore(), now: () => now,
+    notifierFor: () => ({ notify: async (note) => (pushed.push(note), true) }),
+  });
+  const idOf = async (id: string) => (await mail.getMessage(id)).headers.find((h) => h.name.toLowerCase() === "message-id")!.value;
+  const notify = async () => {
+    now += 1000;
+    await handlers.onGmailNotification({ emailAddress: ACCOUNT, historyId: mail.historyId });
+  };
+  /** Sends a command, or a reply to a message, and returns Sifter's answer. */
+  async function say(text: string, to?: string) {
+    now += 1000;
+    const thread = to ? (await mail.getMessage(to)).threadId : undefined;
+    mail.addMessage({
+      ...(thread ? { threadId: thread } : {}),
+      labelIds: ["SENT"],
+      headers: { From: ACCOUNT, To: "user+sift@example.com", Subject: "Sifter", "Message-ID": `<cmd-${now}@mail.example.com>`, ...(to ? { "In-Reply-To": await idOf(to) } : {}) },
+      text,
+      internalDate: now,
+    });
+    const before = mail.sent.length;
+    await notify();
+    expect(mail.sent).toHaveLength(before + 1);
+    return { text: mail.sent.at(-1)!.text, id: (await mail.search({ to: ["user+sift@example.com"] }, { includeTrash: true })).ids.find((i) => i) ?? "", sent: mail.sent.at(-1)! };
+  }
+  /** The stored message of the last email Sifter sent. */
+  async function last(): Promise<string> {
+    const wanted = mail.sent.at(-1)!;
+    const { messageIds } = await mail.listAddedMessages("0");
+    for (const id of messageIds.reverse()) if ((await mail.getMessage(id, { body: true })).text === wanted.text && (await mail.getMessage(id)).labelIds.includes("SENT")) return id;
+    throw new Error("Sifter sent nothing.");
+  }
+  async function arrive(parts = recommended(homes(1, 2))) {
+    now += 1000;
+    const id = mail.addRawMessage(rawEmail({ parts, to: ACCOUNT, date: new Date(now).toUTCString().replace("GMT", "+0000") }), { internalDate: now });
+    await notify();
+    return id;
+  }
+  async function turnOn() {
+    script.interpretation = ON;
+    await say("Show each Zillow home only once");
+    await say("yes", await last());
+  }
+  const labels = async (id: string) => (await mail.getMessage(id)).labelIds;
+  return Object.assign(script, { mail, rules, changes, pushed, asked, store, handlers, say, last, arrive, turnOn, labels, notify });
+}
+
+describe.each([
+  ["in memory", (): RewriteStore => new InMemoryRewriteStore()],
+  ["Firestore", (): RewriteStore => new FirestoreRewriteStore({ projectId: "p", getToken: async () => "test-token", fetch: new FakeFirestore().fetch, now: () => now, sleep: async () => {} })],
+])("a rewrite rule by email, with its state %s", (_name, store) => {
+  it("is previewed in fixed words, also with a confirm, and changes mail only after a yes", async () => {
+    const t = setup({ store: store() });
+    await t.handlers.onDailyJob();
+    const preview = await t.say("Show each Zillow home only once. Confirm.");
+    expect(preview.text).toContain('"Show each Zillow home once" changes new emails from Zillow in user@example.com:');
+    expect(preview.text).toContain("Originals go to Trash, where Gmail keeps them for 30 days.");
+    expect(preview.text).toContain("Nothing has changed yet.");
+    await t.arrive();
+    await t.arrive();
+    expect(t.mail.inserted).toEqual([]);
+
+    const yes = await t.say("yes", await t.last());
+    expect(yes.text).toContain("is on for new mail");
+    // The two emails from before the yes filled the seen list.
+    const next = await t.arrive(recommended(homes(2, 3)));
+    expect(t.mail.inserted).toHaveLength(1);
+    expect(await t.labels(next)).toContain("TRASH");
+  });
+
+  it("gives an original back on undo, and the copy still counts as verified mail of its sender", async () => {
+    const t = setup({ store: store() });
+    await t.handlers.onDailyJob();
+    await t.turnOn();
+    await t.arrive();
+    const original = await t.arrive(recommended(homes(2, 3)));
+    const [copy] = t.mail.inserted;
+
+    t.interpretation = NEW;
+    await t.say("Star everything from this domain", copy);
+    const [change] = await Promise.all([t.changes.get(ACCOUNT, (await t.mail.getThread((await t.mail.getMessage(copy!)).threadId, [])).at(-2)!.id)]);
+    expect(change?.rule.criteria).toEqual({ from: ["@mail.zillow.com"] });
+
+    const undone = await t.say("undo", copy);
+    expect(undone.text).toContain("The original email is back in your inbox");
+    expect(await t.labels(original)).toContain("INBOX");
+    expect(await t.labels(copy!)).toContain("TRASH");
+  });
+
+  it("is listed, turned off by name with a preview, and turned on again by undo", async () => {
+    const t = setup({ store: store() });
+    await t.handlers.onDailyJob();
+    await t.turnOn();
+    t.interpretation = { intent: "list" };
+    const listed = await t.say("List my rules");
+    expect(listed.text).toContain("- Show each Zillow home once: changes new Zillow emails (on)");
+    expect(listed.sent.html).toContain("Show each Zillow home once");
+
+    t.interpretation = { intent: "delete", target: "Zillow homes" };
+    expect((await t.say("Turn off the Zillow homes rule")).text).toContain('This turns off "Show each Zillow home once".');
+    const { deleteRewrite, listRewrites } = t.rules;
+    t.rules.deleteRewrite = async (account, id) => {
+      await deleteRewrite.call(t.rules, account, id);
+      // From here on, the tab can't be read: the answer still says what happened.
+      t.rules.listRewrites = async () => { throw Object.assign(new Error("Rewrites row 3"), { name: "SheetRowError" }); };
+    };
+    expect((await t.say("yes", await t.last())).text).toContain("is off");
+    Object.assign(t.rules, { deleteRewrite, listRewrites });
+    await t.arrive();
+    await t.arrive();
+    expect(t.mail.inserted).toEqual([]);
+    expect((await t.say("undo", await t.last())).text).toContain("is on again");
+    // It learned the homes of the mail it left alone.
+    expect(await t.labels(await t.arrive())).toContain("TRASH");
+  });
+});
+
+describe("a rewrite rule by email", () => {
+  it("is refused while the settings have no rewrite key, and no mail changes", async () => {
+    const t = setup({ key: false });
+    await t.handlers.onDailyJob();
+    expect((await t.say("Show each Zillow home only once")).text).toContain("no rewrite key");
+    await t.arrive();
+    await t.arrive();
+    expect(t.mail.inserted).toEqual([]);
+  });
+
+  it("is refused for a sender that has no rewriter", async () => {
+    const t = setup();
+    await t.handlers.onDailyJob();
+    t.interpretation = { intent: "rewrite", rewriter: "none" };
+    expect((await t.say("Take the ads out of the Example digest")).text).toContain("no way to take parts out");
+  });
+
+  it("says so when it is on already, and how to answer when a reply says something else", async () => {
+    const t = setup();
+    await t.handlers.onDailyJob();
+    await t.say("Show each Zillow home only once");
+    const preview = await t.last();
+    const asked = t.asked.length;
+    expect((await t.say("yes, but keep price cuts", preview)).text).toContain('Reply "yes" to apply it.');
+    expect(t.asked).toHaveLength(asked);
+    expect(await t.rules.listRewrites(ACCOUNT)).toEqual([]);
+    await t.say("yes", preview);
+    expect((await t.say("Show each Zillow home only once")).text).toContain("already on");
+  });
+
+  it("isn't planned in a reply to another rule's preview", async () => {
+    const t = setup();
+    await t.handlers.onDailyJob();
+    t.interpretation = { intent: "create", rule: { name: "Zillow", criteria: { from: ["alerts@mail.zillow.com"] }, actions: { star: true } } };
+    await t.say("Star mail from alerts@mail.zillow.com");
+    t.interpretation = ON;
+    expect((await t.say("Show each home only once instead", await t.last())).text).toContain("Send that as a new email");
+  });
+
+  it("leaves a copy alone in every other step", async () => {
+    const t = setup();
+    await t.handlers.onDailyJob();
+    await t.turnOn();
+    await t.rules.putRule(ACCOUNT, { id: "r1", name: "Star", criteria: { from: ["@mail.zillow.com"] }, actions: { addLabels: ["Homes"], notify: true }, enforcement: "sifter", filterIds: [], changeId: "r1" } as never);
+    await t.arrive();
+    await t.arrive(recommended(homes(2, 3)));
+    expect(t.mail.inserted).toHaveLength(1);
+    t.pushed.length = 0;
+    await t.notify();
+    expect(t.pushed).toEqual([]);
+    expect(t.mail.inserted).toHaveLength(1);
+  });
+
+  it("is paused after three failures, with one email and one push, and a new yes turns it on", async () => {
+    const t = setup();
+    await t.handlers.onDailyJob();
+    await t.say("Show each Zillow home only once");
+    const preview = await t.last();
+    await t.say("yes", preview);
+    const sent = t.mail.sent.length;
+    const broken = () => {
+      const email = recommended(homes(1));
+      return { ...email, html: email.html.replace("<h2>", '<a href="https://www.zillow.com/homedetails/99_zpid/"></a><h2>') };
+    };
+    for (let i = 0; i < 5; i++) expect(await t.labels(await t.arrive(broken()))).toContain("INBOX");
+    expect(t.mail.sent).toHaveLength(sent + 1);
+    expect(t.mail.sent.at(-1)!.text).toContain("may have changed how its emails are built");
+    expect(await t.labels(await t.last())).toContain("INBOX");
+    expect(t.pushed.map((p) => p.message)).toEqual(["Sifter paused a rule that changes emails. The reason is in Gmail."]);
+    await t.handlers.onDailyJob();
+    expect(t.mail.sent).toHaveLength(sent + 1);
+    // A "yes" to the preview that was applied already doesn't claim it is on.
+    expect((await t.say("yes", preview)).text).toContain("is paused now");
+    await t.turnOn();
+    await t.arrive();
+    expect(await t.labels(await t.arrive())).toContain("TRASH");
+  });
+
+  it("is off after its code changed, with one email whose yes turns it on again", async () => {
+    const t = setup();
+    await t.handlers.onDailyJob();
+    await t.turnOn();
+    await t.arrive();
+    // As if the owner had approved other code.
+    await t.store.updateRule(ACCOUNT, "zillow-listings", (s) => ({ ...s, approval: "0".repeat(64) }));
+    const sent = t.mail.sent.length;
+    expect(await t.labels(await t.arrive())).toContain("INBOX");
+    await t.handlers.onDailyJob();
+    expect(t.mail.sent).toHaveLength(sent + 1);
+    expect(t.mail.sent.at(-1)!.text).toContain("the rule is off until you approve it again");
+    expect((await t.say("yes", await t.last())).text).toContain("is on for new mail");
+    expect(await t.labels(await t.arrive(alert(homes(1)[0]!, homes(2))))).toContain("TRASH");
+  });
+
+  it("finishes an email another try left half done, when Gmail failed for a moment", async () => {
+    const t = setup();
+    await t.handlers.onDailyJob();
+    await t.turnOn();
+    await t.arrive();
+    const trash = t.mail.trash.bind(t.mail);
+    let failed = false;
+    t.mail.trash = async (ids) => {
+      if (failed) return trash(ids);
+      failed = true;
+      throw new GmailApiError(503, "messages.trash", "down");
+    };
+    await expect(t.arrive(recommended(homes(2, 3)))).rejects.toThrow();
+    await t.notify();
+    expect(t.mail.inserted).toHaveLength(1);
+    expect((await t.mail.search({ from: ["@mail.zillow.com"] }, { inboxOnly: true })).ids).toContain(t.mail.inserted[0]);
+  });
+
+  it("looks 30 days back from the yes, and no further", async () => {
+    const t = setup();
+    await t.handlers.onDailyJob();
+    const old = (ids: number[], days: number) => t.mail.addRawMessage(rawEmail({ parts: recommended(homes(...ids)), to: ACCOUNT, date: new Date(now - days * DAY).toUTCString().replace("GMT", "+0000") }), { internalDate: now - days * DAY, labelIds: [] });
+    old([1], 40);
+    old([2], 20);
+    await t.turnOn();
+    await t.arrive(recommended(homes(1, 2)));
+    expect(t.mail.inserted).toHaveLength(1);
+  });
+});
