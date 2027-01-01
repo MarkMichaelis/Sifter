@@ -123,7 +123,7 @@ function findChecked(rewriter: Rewriter, document: HtmlDocument, text: string | 
     if (block.html.start < htmlEnd || block.html.end <= block.html.start) throw new LayoutError("html-block-order");
     htmlEnd = block.html.end;
     if (!isWholeElements(document, starts, block.html)) throw new LayoutError("html-block-not-whole");
-    if (places.has(block.html.start)) throw new LayoutError("html-block-place");
+    if (topElements(document, starts, block.html).some((start) => places.has(start))) throw new LayoutError("html-block-place");
     if (!block.text) continue;
     if (text === undefined || block.text.start < textEnd || block.text.end <= block.text.start) throw new LayoutError("text-block-order");
     textEnd = block.text.end;
@@ -149,6 +149,10 @@ const BELONGS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
     option: [], optgroup: [], rb: [], rt: [], rtc: [], rp: [],
   }).map(([name, parents]) => [name, new Set(parents)]),
 );
+/** Whether an element closes the one it is written straight inside, as a list item does a list item with no end tag. */
+export function closesParent(name: string, parent: string): boolean {
+  return ["li", "dt", "dd", "tr", "td", "th"].includes(parent) && BELONGS.get(name)?.has(parent) === false;
+}
 /** Elements that close an open one of the same name, wherever it is. */
 const NEVER_NESTED = ["a", "nobr", "button"];
 const HEADING = /^h[1-6]$/;
@@ -167,7 +171,7 @@ export function unsafePlaces(document: HtmlDocument): ReadonlySet<number> {
   const counts = new Map<string, number>();
   /** The open elements up to this depth hold something that closes what is open around it. */
   let closing = 0;
-  /** Whether a link was closed by the end of another element: a browser opens it again around all that follows, up to the next link. */
+  /** Whether a link was closed by the end of another element: a browser opens it again around what follows, in most places up to the next link, and here it counts to the end. */
   let reopens = false;
   for (const token of document.tokens) {
     if (token.kind === "open") {
@@ -213,6 +217,21 @@ function isWholeElements(document: HtmlDocument, starts: ReadonlyMap<number, num
     } else if (!open.length && !/^\s*$/.test(document.source.slice(token.start, token.end))) return false;
   }
   return !open.length && elements > 0;
+}
+
+/** Where each element starts that stands straight in a range of whole elements. */
+function topElements(document: HtmlDocument, starts: ReadonlyMap<number, number>, range: Range): number[] {
+  const found: number[] = [];
+  let depth = 0;
+  for (let i = starts.get(range.start)!; i < document.tokens.length; i++) {
+    const token = document.tokens[i]!;
+    if (token.start >= range.end) break;
+    if (token.kind === "open") {
+      if (!depth) found.push(token.start);
+      if (!VOID_ELEMENTS.has(token.name)) depth++;
+    } else if (token.kind === "close") depth--;
+  }
+  return found;
 }
 
 /**
@@ -322,8 +341,9 @@ function checkCopy(
 
   const kept = blocks.filter((_, i) => !gone.has(i));
   const again = findChecked(rewriter, copied, copy.text, kept.map((b) => original.html.slice(b.html.start, b.html.end)));
+  // The blank line before the note can count to the last block; the text as a whole was compared above.
   const same = (part: "html" | "text", a: RewriteBlock, b: RewriteBlock) =>
-    (original[part] ?? "").slice(a[part]?.start, a[part]?.end ?? 0) === (copy[part] ?? "").slice(b[part]?.start, b[part]?.end ?? 0);
+    (original[part] ?? "").slice(a[part]?.start, a[part]?.end ?? 0).trimEnd() === (copy[part] ?? "").slice(b[part]?.start, b[part]?.end ?? 0).trimEnd();
   if (again.length !== kept.length || kept.some((b, i) => b.item !== again[i]!.item || !same("html", b, again[i]!) || !same("text", b, again[i]!))) {
     throw new LayoutError("copy-blocks");
   }

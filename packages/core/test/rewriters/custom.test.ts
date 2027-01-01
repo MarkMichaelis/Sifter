@@ -91,6 +91,10 @@ describe("showing each item once", () => {
   it.each([
     ["text between the parts", { html: page(`<div>Your weekly chairs</div><div>${chair("a100")}</div><div>Oak, $50</div><div>${chair("b200")}</div><div>Pine, $900</div>`) }, "text-between-parts"],
     ["the items' text in another row of a grid", grid("<tr><td>Oak, $50</td><td>Pine, $900</td></tr>"), "part-in-grid"],
+    ["the items' text in the next table", { html: page(`<div>Your weekly chairs</div><table><tr><td>${chair("a100")}</td><td>${chair("b200")}</td></tr></table><table><tr><td>Oak, $50</td><td>Pine, $900</td></tr></table>`) }, "part-in-grid"],
+    ["the items' text in a row with one more cell", grid("<tr><td>Oak, $50</td><td>Pine, $900</td><td></td></tr>"), "part-in-grid"],
+    ["the items' pictures between the parts", { html: page(`<div>Your weekly chairs</div>${["a100", "b200"].map((id) => `<div><img src="${id}.png"></div><div>${chair(id)}</div>`).join("")}`) }, "text-between-parts"],
+    ["a picture that would stay in a list item with no end tag", { html: page(`Your weekly chairs<ul><li><img src="a100.png"><div>${chair("a100")}</div><li><div>${chair("b200")}</div></ul>`) }, "part-not-whole"],
     ["a picture that would stay behind", { html: page(`Your weekly chairs<ul><li><img src="a100.png"><div>${chair("a100")}</div></ul>${card("b200")}`) }, "part-not-whole"],
     ["a text part that shows the items in other words", other("Oak a100 - $50\nSee it: https://click.mail.example/c/1\n\nOak b200 - $50\nSee it: https://click.mail.example/c/2\n"), "text-part"],
     ["a long text part that shows none", other("Something else entirely. ".repeat(40)), "text-part"],
@@ -101,6 +105,21 @@ describe("showing each item once", () => {
   it("removes a cell of a table with one row, and only what a cell holds where a footer stands below", async () => {
     expect((await copyOf(once(), grid(""), seen("a100"))).html).toContain(`<table><tr><td>${chair("b200")}</td></tr></table>`);
     expect((await copyOf(once(), grid("<tr><td>Our address</td></tr>"), seen("a100"))).html).toContain(`<tr><td></td><td>${chair("b200")}</td></tr><tr><td>Our address`);
+  });
+
+  it("finds the cards in one cell of a table with a header and a footer row", async () => {
+    const html = page(`<table><tr><td>Your weekly chairs</td></tr><tr><td>${card("a100")}${card("b200")}</td></tr><tr><td>Our address</td></tr></table>`);
+    expect(await run(once(), { html }, seen("a100"))).toMatchObject({ outcome: "replace", removed: [0] });
+  });
+
+  it("removes only the link from a cell that is in no table", async () => {
+    const html = `Your weekly chairs<tr><td>${chair("a100")}</td><td>${chair("b200")}</td></tr></body>`;
+    expect((await copyOf(once(), { html }, seen("a100"))).html).toContain(`<tr><td></td><td>${chair("b200")}</td></tr>`);
+  });
+
+  it("accepts a text part that ends with its last item", async () => {
+    const text = ["a100", "b200", "c300"].map((id) => `Chair ${id}\nPrice ${id}`).join("\n");
+    for (const end of ["", "\n"]) expect((await copyOf(once(), { html: abc.html, text: text + end }, seen("b200"))).text).toBe("Chair a100\nPrice a100\nChair c300\nPrice c300\n\nSifter removed 1 part you've already seen.\n");
   });
 
   it("keeps the address to unsubscribe in the text part", async () => {
@@ -167,6 +186,17 @@ describe("removing marked parts", () => {
     expect(await run(marked(), stories(last, { card: true }))).toMatchObject({ outcome: "replace", removed: [2] });
   });
 
+  it("never removes a part when something after its heading closes an element around it", async () => {
+    const html = page(`<div>The Daily Example</div><ul><li style="display:none"><h2>Buy (Sponsor)</h2><p>ad</p><li></li><div><h2>Real</h2><p>KEPT</p></div><div><h2>More</h2><p>m</p></div><div><h2>Last</h2><p>l</p></div></ul>`);
+    expect((await run(marked(), { html })).outcome).toBe("failed");
+  });
+
+  it("fails when the text under headings side by side is in the next row", async () => {
+    const row = (cells: string[]) => `<tr>${cells.map((c) => `<td>${c}</td>`).join("")}</tr>`;
+    const html = page(`<div>The Daily Example</div><table>${row(["<h2>One (Sponsor)</h2>", "<h2>Two</h2>", "<h2>Three</h2>"])}${row(["ad", "b", "c"])}</table>`);
+    expect(await run(marked(), { html })).toEqual({ outcome: "failed", check: "part-in-grid" });
+  });
+
   it("keeps a part whose end isn't certain because text stands before the next one", async () => {
     const html = page(`<div>The Daily Example</div><div><h2>Zero</h2><h2>One (Sponsor)</h2><p>x</p></div><p>A notice</p><h2>Two</h2><h2>Three</h2>`);
     expect(await run(marked(), { html })).toMatchObject({ outcome: "keep" });
@@ -201,6 +231,8 @@ it("reads emails made to be slow in little time", async () => {
     "<div>".repeat(150_000) + card("a100") + "</div>".repeat(150_000),
     "<h2>a</h2>".repeat(150_000),
     `<p>${"a ".repeat(900_000)}`,
+    `<table>${"<tr><td><h2>a</h2></td><td><h2>b</h2></td></tr>".repeat(35_000)}</table>`,
+    `<table>${Array.from({ length: 12_000 }, (_, i) => `<tr><td><a href="${item(`a${10_000 + i}`)}">a</a></td><td><a href="${item(`b${10_000 + i}`)}">b</a></td></tr>`).join("")}</table>`,
   ];
   for (const body of bodies) {
     const started = performance.now();
