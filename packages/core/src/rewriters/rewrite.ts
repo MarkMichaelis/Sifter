@@ -145,7 +145,7 @@ const BELONGS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
     li: ["ul", "ol", "menu"], dt: ["dl"], dd: ["dl"],
     tr: ["table", "thead", "tbody", "tfoot"], td: ["tr"], th: ["tr"],
     tbody: ["table"], thead: ["table"], tfoot: ["table"], caption: ["table"], colgroup: ["table"], col: ["colgroup", "table"],
-    head: ["html", ""], body: ["html", ""],
+    head: ["html", ""], body: ["html", "", "head"],
     option: [], optgroup: [], rb: [], rt: [], rtc: [], rp: [],
   }).map(([name, parents]) => [name, new Set(parents)]),
 );

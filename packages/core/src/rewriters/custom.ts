@@ -291,7 +291,7 @@ function* elementsIn(root: Element): Generator<Element> {
 
 const UNSUBSCRIBE = /unsubscribe/i;
 /** Elements whose effect reaches past the part they are in. */
-const PAGE_WIDE = new Set(["style", "link", "base", "meta"]);
+const PAGE_WIDE = new Set(["style", "link", "base", "meta", "html", "body"]);
 
 /** Whether a run of tokens offers to unsubscribe, or holds something the rest of the page needs. */
 function isNeeded(page: Page, first: number, last: number): boolean {
