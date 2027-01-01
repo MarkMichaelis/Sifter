@@ -95,6 +95,12 @@ describe("buildPrompt limits", () => {
     expect(user.indexOf("<earlier_command>")).toBeLessThan(user.indexOf("<command>"));
   });
 
+  it("tells the model that the latest command wins where it corrects an earlier one (#216)", () => {
+    const { system, user } = buildPrompt({ command: "Archive them instead", earlier: [{ command: "Star these" }] }, context);
+    expect(system).toMatch(/earlier_command[^.]*without a <sifter_question>[^.]*correct[^.]*later one wins/i);
+    expect(user).not.toContain("<sifter_question>");
+  });
+
   it("cuts each field of the untrusted summary and the command to a bounded length", () => {
     const { user } = buildPrompt({ command: "c".repeat(10_000), repliedTo: { subject: "s".repeat(10_000) } }, context);
     expect(user.length).toBeLessThan(3_000);

@@ -1,6 +1,6 @@
 import { COMMAND_LABEL, firstHeader, headersFromList, type Actions, type Criteria } from "@sifter/core";
 import { GmailApiError, type MailProvider } from "@sifter/gmail";
-import { COMMAND_TAGS, composedHere, DELIVERY_HEADERS, findRepliedTo, MAX_ANSWER_WALK, SIFTER_ASKED_HEADER, SIFTER_CHANGE_HEADER, SIFTER_COMMAND_HEADER, SIFTER_KIND_HEADER, fromMailbox, type OwnerConfig } from "./commandIntake.js";
+import { COMMAND_TAGS, composedHere, DELIVERY_HEADERS, findRepliedTo, MAX_ANSWER_WALK, readChoices, SIFTER_ASKED_HEADER, SIFTER_CHANGE_HEADER, SIFTER_CHOICES_HEADER, SIFTER_COMMAND_HEADER, SIFTER_KIND_HEADER, fromMailbox, type OwnerConfig } from "./commandIntake.js";
 
 /** The label the command filter puts on command mail; the push watch must cover it, since commands skip the inbox (#32). */
 export { COMMAND_LABEL };
@@ -35,11 +35,13 @@ export async function ensureCommandFilter(mail: MailProvider, owner: OwnerConfig
  * Sifter's answer saying so, stay. Safe to repeat.
  */
 export async function cleanUpAfterApply(mail: MailProvider, owner: OwnerConfig, threadId: string, changeId: string, commandId: string): Promise<void> {
-  const thread = await mail.getThread(threadId, ["From", ...DELIVERY_HEADERS, "Message-ID", "In-Reply-To", "References", SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_KIND_HEADER, SIFTER_ASKED_HEADER]);
+  const thread = await mail.getThread(threadId, ["From", ...DELIVERY_HEADERS, "Message-ID", "In-Reply-To", "References", SIFTER_COMMAND_HEADER, SIFTER_CHANGE_HEADER, SIFTER_KIND_HEADER, SIFTER_ASKED_HEADER, SIFTER_CHOICES_HEADER]);
   const header = (m: (typeof thread)[number], name: string) => firstHeader(headersFromList(m.headers), name)?.trim();
   // A "not used" answer (kind too-late) came after the change was applied and tells you a later reply was dropped; it and that reply stay.
+  // A question which of several rules to apply is about each of them (#216).
+  const about = (m: (typeof thread)[number]) => header(m, SIFTER_CHANGE_HEADER) === changeId || !!readChoices(header(m, SIFTER_CHOICES_HEADER))?.some((c) => c.id === changeId);
   const replies = thread.filter(
-    (m) => fromMailbox(m, owner) && header(m, SIFTER_CHANGE_HEADER) === changeId && header(m, SIFTER_COMMAND_HEADER) && header(m, SIFTER_KIND_HEADER) !== "too-late",
+    (m) => fromMailbox(m, owner) && about(m) && header(m, SIFTER_COMMAND_HEADER) && header(m, SIFTER_KIND_HEADER) !== "too-late",
   );
   const commands = new Set([changeId, commandId, ...replies.map((m) => header(m, SIFTER_COMMAND_HEADER)!)]);
   // Back from the change's own command: the question it answered, the command that question was about, and so on.

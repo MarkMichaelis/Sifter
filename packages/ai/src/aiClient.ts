@@ -20,9 +20,10 @@ export interface InterpretRequest {
   /** The pending rule a revise command changes. */
   pendingRule?: ProposedRule;
   /**
-   * When the command answers a question Sifter asked: the person's earlier
-   * commands, oldest first, each with the question Sifter asked about it
-   * (written by the model, so context only).
+   * When the command answers a question Sifter asked, or corrects an
+   * earlier command: the person's earlier commands, oldest first, each with
+   * the question Sifter asked about it, if it did (written by the model, so
+   * context only).
    */
   earlier?: Array<{ command: string; question?: string }>;
 }
