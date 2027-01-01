@@ -81,6 +81,8 @@ function ids(source: string): Set<string> {
     .replace(/&#(?:x0*([0-9a-f]{1,6})|0*(\d{1,7}));?/gi, (written, hex?: string, decimal?: string) => ascii(hex ? parseInt(hex, 16) : Number(decimal), written))
     .replace(/&(?:lowbar|UnderBar);/g, "_")
     .replace(/&percnt;/g, "%")
+    // A browser drops these from a link, so they can split an ID.
+    .replace(/&#(?:x0*[9ad]|0*(?:9|10|13));?|&(?:Tab|NewLine);|%(?:25)*0[9ad]|[\t\n\r]/gi, "")
     .replace(/%(?:25)*([2-7][0-9a-f])/gi, (written, hex: string) => ascii(parseInt(hex, 16), written));
   return new Set([...text.matchAll(ANY_LISTING)].map((m) => m[1]!));
 }

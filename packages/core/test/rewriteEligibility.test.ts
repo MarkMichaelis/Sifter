@@ -38,6 +38,11 @@ describe("which emails a rewrite rule may touch", () => {
   ])("leaves alone %s", (_, changes, reason) => {
     expect(check(changes)).toBe(reason);
   });
+  it("leaves alone an email with a second signature that could be the one that passed", () => {
+    const forged: [string, string] = ["DKIM-Signature", "d=mail.zillow.com; s=s1; h=From:To; b=AbCd1234forged"];
+    expect(check({ "DKIM-Signature": "d=mail.zillow.com; s=s1; h=From:Subject; b=AbCd1234real" }, [forged])).toBe("signature");
+    expect(check({}, [["DKIM-Signature", "d=other.example; s=s2; h=To; b=ZyXw9876"]])).toBe("mail.zillow.com");
+  });
   it("leaves alone a copy Sifter made, and an email with a second To", () => {
     expect(check({}, [["X-Sifter-Kind", "rewritten"]])).toBe("sifter");
     expect(check({}, [["To", "owner@example.com"]])).toBe("recipient");
