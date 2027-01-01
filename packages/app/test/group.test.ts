@@ -57,6 +57,22 @@ describe("removing a sender from a group", () => {
     expect(t.filters()).toEqual([{ from: ["a@one.example"] }]);
   });
 
+  it.each([
+    ["a domain called an address", "@shop.example", { kind: "address", value: "@Shop.example" }],
+    ["a bare domain called an address", "@shop.example", { kind: "address", value: "shop.example" }],
+    ["an address called a domain", "news@shop.example", { kind: "domain", value: "news@shop.example" }],
+    ["a domain kept without its @", "shop.example", { kind: "domain", value: "@shop.example" }],
+  ] as const)("goes by what the sender is, not what it was called: %s (#56)", async (_name, stored, asked) => {
+    const t = setup();
+    await t.add("c1", ["a@one.example"]);
+    const group = (await t.rules.getGroup(ctx.account, "Auto-archive"))!;
+    const member = { kind: stored.includes("@") && !stored.startsWith("@") ? ("address" as const) : ("domain" as const), value: stored };
+    await t.rules.putGroup(ctx.account, { ...group, members: [...group.members, member] });
+    expect((await t.app.planRemoveMember(ctx, "Auto-archive", asked, { changeId: "r1" })).member).toEqual(member);
+    await t.app.apply(ctx, "r1", 1);
+    expect(await t.members()).toEqual(["a@one.example"]);
+  });
+
   it("undo puts the sender and the rules back as they were", async () => {
     const t = setup();
     await t.add("c1", ["news@shop.example"]);

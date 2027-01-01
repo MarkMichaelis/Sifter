@@ -280,7 +280,9 @@ export function createApp(deps: AppDependencies) {
         version: change.version + 1,
       };
       // Only while still pending: an apply that took the change meanwhile keeps it.
-      await deps.changes.replace(revised, change.version, (s) => s.status === "pending");
+      // Nor may one that took it and went back to pending have left filters this revision doesn't know of.
+      const left = (c: Change) => (c.progress?.createdFilterIds ?? []).join();
+      await deps.changes.replace(revised, change.version, (s) => s.status === "pending" && left(s) === left(change));
       return revised;
     },
 

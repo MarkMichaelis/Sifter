@@ -163,7 +163,7 @@ describe("SheetsRuleStore", () => {
     const row = sheets.tab(id, "Rules")[1]!;
     const actionsColumn = SHEET_TABS.Rules.indexOf("Actions");
     row[actionsColumn] = JSON.stringify({ forwardTo: "a@elsewhere.example, b@elsewhere.example" });
-    await expect(store.getRule(ACCOUNT, "cmd-1")).rejects.toThrow(/Rules row 2/);
+    await expect(store.getRule(ACCOUNT, "cmd-1")).rejects.toMatchObject({ name: "SheetRowError", message: expect.stringMatching(/Rules row 2/) });
     // A forwarding group would forward every sender added to it later.
     await store.putGroup(ACCOUNT, { name: "News", actions: { skipInbox: true }, members: [], filterIds: [], adoptedFilterIds: [], staleFilterIds: [] });
     sheets.tab(id, "Groups")[1]![SHEET_TABS.Groups.indexOf("Actions")] = JSON.stringify({ forwardTo: "someone@elsewhere.example" });
