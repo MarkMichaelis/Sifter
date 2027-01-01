@@ -5,7 +5,7 @@ import { InMemoryChangeStore, InMemoryImportPlanStore, InMemoryRuleStore, type S
 import { parseConfig } from "../src/config.js";
 import { COMMAND_LABEL } from "../src/cleanup.js";
 import { SIFTER_IMPORT_HEADER } from "../src/commandIntake.js";
-import { FIRST_IMPORT_ID } from "../src/firstRun.js";
+import { FIRST_IMPORT_ID, InMemoryImportOffers } from "../src/firstRun.js";
 import { InMemoryProcessingStateStore } from "../src/notifications.js";
 import type { PushNote } from "../src/pushover.js";
 import { RetryLaterError } from "../src/server.js";
@@ -338,7 +338,6 @@ describe("two accounts", () => {
     const mail = new FakeMailProvider(ACCOUNT);
     mail.addExistingFilter({ criteria: { from: "a@one.example" }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
     const plans = new InMemoryImportPlanStore();
-    const offered = new Set<string>();
     const deps = {
       mailFor: () => mail,
       ai: { interpret: async () => createRule },
@@ -347,7 +346,7 @@ describe("two accounts", () => {
       processing: new InMemoryProcessingStateStore(),
       backups: { save: async () => "file-1" },
       importPlans: plans,
-      offers: { wasOffered: async (a: string) => offered.has(a), markOffered: async (a: string) => void offered.add(a), backupOf: async () => undefined, recordBackup: async () => {} },
+      offers: new InMemoryImportOffers(),
       now: () => NOW,
     };
     const handlers = createHandlers(config, deps);
@@ -374,7 +373,7 @@ describe("two accounts", () => {
       processing: new InMemoryProcessingStateStore(),
       backups: { save: async () => (saving(), await gate, "file-1") },
       importPlans: new InMemoryImportPlanStore(),
-      offers: { wasOffered: async () => false, markOffered: async () => {}, backupOf: async () => undefined, recordBackup: async () => {} },
+      offers: new InMemoryImportOffers(),
       now: () => NOW,
     });
     // The first notification starts the history cursor.
@@ -409,13 +408,56 @@ describe("two accounts", () => {
       processing: new InMemoryProcessingStateStore(),
       backups: { save: async (_a, name) => (saved.push(name), "file-1") },
       importPlans: new InMemoryImportPlanStore(),
-      offers: { wasOffered: async () => false, markOffered: async () => {}, backupOf: async () => undefined, recordBackup: async () => {} },
+      offers: new InMemoryImportOffers(),
       // Each look at the clock passes a minute, so the job's own work uses its budget.
       now: () => (time += 60_000),
     });
     await expect(handlers.onDailyJob()).rejects.toBeInstanceOf(RetryLaterError);
     expect(saved).toEqual([]);
     expect(mail.sent).toHaveLength(0);
+  });
+
+  it("take turns between accounts, so one that keeps running out of time can't hold back the others", async () => {
+    const two = parseConfig(
+      JSON.stringify({
+        projectId: "my-sifter",
+        ai: { provider: "gemini", model: "gemini-model", location: "us-central1" },
+        accounts: [{ address: "big@example.com" }, { address: "small@example.com" }],
+      }),
+    );
+    let time = NOW;
+    const mails = new Map(["big@example.com", "small@example.com"].map((a) => [a, new FakeMailProvider(a)]));
+    const big = mails.get("big@example.com")!;
+    for (let i = 0; i < 1000; i++) big.addExistingFilter({ criteria: { from: `a${i}@one.example` }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
+    const search = big.search.bind(big);
+    // Only the import's own searches cover Spam and Trash; each takes a second.
+    big.search = async (criteria, options) => ((time += options?.includeSpamTrash ? 1000 : 0), search(criteria, options));
+    const handlers = createHandlers(two, {
+      mailFor: (account) => mails.get(account)!,
+      ai: { interpret: async () => createRule },
+      changes: new InMemoryChangeStore(),
+      rules: new InMemoryRuleStore(),
+      processing: new InMemoryProcessingStateStore(),
+      backups: { save: async () => "file-1" },
+      importPlans: new InMemoryImportPlanStore(),
+      offers: new InMemoryImportOffers(),
+      now: () => time,
+    });
+    const small = mails.get("small@example.com")!;
+    await expect(handlers.onDailyJob()).rejects.toBeInstanceOf(RetryLaterError);
+    expect(small.sent).toHaveLength(0);
+    // The large account isn't finished, but it waits for its turn.
+    time += 60_000;
+    await expect(handlers.onDailyJob()).rejects.toBeInstanceOf(RetryLaterError);
+    expect(small.sent).toHaveLength(1);
+    expect(big.sent).toHaveLength(0);
+    for (let run = 0; run < 3; run++) {
+      time += 60_000;
+      await handlers.onDailyJob().catch(() => undefined);
+    }
+    expect(big.sent).toHaveLength(1);
+    await handlers.onDailyJob();
+    expect([big.sent.length, small.sent.length]).toEqual([1, 1]);
   });
 
   it("report an offer's own failure over a retry-later from the job's other work", async () => {
@@ -430,7 +472,7 @@ describe("two accounts", () => {
       rules: new InMemoryRuleStore(),
       processing: new InMemoryProcessingStateStore(),
       importPlans: new InMemoryImportPlanStore(),
-      offers: { wasOffered: async () => false, markOffered: async () => {}, backupOf: async () => undefined, recordBackup: async () => {} },
+      offers: new InMemoryImportOffers(),
       now: () => NOW,
     });
     const error = await handlers.onDailyJob().catch((e: unknown) => e);
@@ -450,7 +492,7 @@ describe("two accounts", () => {
       rules: new InMemoryRuleStore(),
       processing: new InMemoryProcessingStateStore(),
       importPlans: new InMemoryImportPlanStore(),
-      offers: { wasOffered: async () => false, markOffered: async () => {}, backupOf: async () => undefined, recordBackup: async () => {} },
+      offers: new InMemoryImportOffers(),
       now: () => NOW,
     });
     // No backup store, so planning the import fails.

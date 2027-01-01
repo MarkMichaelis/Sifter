@@ -66,6 +66,13 @@ export interface ImportProgress {
   removing?: string;
 }
 
+/**
+ * Whether a search for a filter's criteria found mail of the last year, and
+ * when it was made, by a key for the criteria. Kept so that planning cut short
+ * goes on from there, and planning again is faster.
+ */
+export type ImportChecks = Record<string, { at: number; found: boolean }>;
+
 /** Import plans, per account. Firestore in production (decision 62). */
 export interface ImportPlanStore {
   get(account: string, id: string): Promise<ImportPlan | undefined>;
@@ -79,10 +86,23 @@ export interface ImportPlanStore {
   createIfAbsent(plan: ImportPlan): Promise<ImportPlan>;
   /** Replaces the plan only if its stored version is still `expectedVersion`. */
   replace(plan: ImportPlan, expectedVersion: number): Promise<void>;
+  /** The account's search results, as last saved; empty when there are none. */
+  getChecks(account: string): Promise<ImportChecks>;
+  /** Replaces the account's search results. */
+  saveChecks(account: string, checks: ImportChecks): Promise<void>;
 }
 
 export class InMemoryImportPlanStore implements ImportPlanStore {
   private readonly plans = new Map<string, ImportPlan>();
+  private readonly checks = new Map<string, ImportChecks>();
+
+  async getChecks(account: string): Promise<ImportChecks> {
+    return structuredClone(this.checks.get(account.toLowerCase()) ?? {});
+  }
+
+  async saveChecks(account: string, checks: ImportChecks): Promise<void> {
+    this.checks.set(account.toLowerCase(), structuredClone(checks));
+  }
 
   async get(account: string, id: string): Promise<ImportPlan | undefined> {
     const plan = this.plans.get(key(account, id));

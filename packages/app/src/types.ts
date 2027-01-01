@@ -166,6 +166,14 @@ export class ForwardingWaitError extends Error {
   }
 }
 
+/** Planning an import ran out of time; what it did is kept, so calling it again goes on from there. */
+export class ImportUnfinishedError extends Error {
+  constructor(progress: string) {
+    super(`Planning the import ran out of time ${progress}; the next run goes on from there.`);
+    this.name = "ImportUnfinishedError";
+  }
+}
+
 /** Only an applied change can be undone. */
 export class ChangeNotAppliedError extends Error {
   constructor(id: string, why: string) {

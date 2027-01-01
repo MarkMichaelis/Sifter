@@ -53,13 +53,14 @@ describe("importing existing filters", () => {
     const t = setup();
     const first = t.mail.addExistingFilter({ criteria: { from: "a@b.example" }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
     const second = t.mail.addExistingFilter({ criteria: { from: "c@d.example" }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
-    const logChange = t.rules.logChange.bind(t.rules);
-    let calls = 0;
-    t.rules.logChange = async (account, entry) => {
-      if (++calls === 2) throw new Error("Sheets unavailable");
-      return logChange(account, entry);
+    // The log rows are written and one rule, then the Sheet fails.
+    const putRules = t.rules.putRules.bind(t.rules);
+    t.rules.putRules = async (account, rules) => {
+      await putRules(account, rules.slice(0, 1));
+      throw new Error("Sheets unavailable");
     };
     await expect(t.app.importFilters(ctx)).rejects.toThrow(/Sheets unavailable/);
+    t.rules.putRules = putRules;
     const again = await t.app.importFilters(ctx);
     expect(again).toEqual({ imported: [second], alreadyManaged: 1, unmanaged: [] });
     expect((await t.rules.readLog(ctx.account)).map((e) => e.ruleId)).toEqual([`import-${first}`, `import-${second}`]);

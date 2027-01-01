@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FakeMailProvider } from "@sifter/gmail";
-import { createApp, InMemoryChangeStore, InMemoryImportPlanStore, InMemoryRuleStore, type BackupStore, type CallerContext } from "../src/index.js";
+import { createApp, ImportUnfinishedError, InMemoryChangeStore, InMemoryImportPlanStore, InMemoryRuleStore, type BackupStore, type CallerContext } from "../src/index.js";
 
 const ctx: CallerContext = { account: "user@example.com", ownerAddresses: ["user@example.com"], channel: "email" };
 const DAY = 24 * 60 * 60 * 1000;
@@ -84,5 +84,78 @@ describe("planning the takeover of existing filters", () => {
     const mail = new FakeMailProvider("user@example.com");
     const app = createApp({ mail, changes: new InMemoryChangeStore(), rules: new InMemoryRuleStore(), backups: { save: async () => "f" } });
     await expect(app.planImport(ctx, { changeId: "imp-1" })).rejects.toThrow(/plan/i);
+  });
+});
+
+describe("planning in several runs", () => {
+  /** `count` filters, each from its own sender; searching takes a second of the clock. */
+  function many(count: number) {
+    const t = setup();
+    for (let i = 0; i < count; i++) t.mail.addExistingFilter({ criteria: { from: `a${i}@one.example` }, addLabels: [], removeLabels: [{ id: "INBOX" }] });
+    const searched: string[] = [];
+    const search = t.mail.search.bind(t.mail);
+    t.mail.search = async (criteria, options) => {
+      t.advance(1000);
+      searched.push(criteria.from![0]!);
+      return search(criteria, options);
+    };
+    return { ...t, searched };
+  }
+  const backupFileIds = ["json", "xml"];
+
+  it("stops at its deadline, and the next run searches only for the filters not yet checked", async () => {
+    const t = many(10);
+    await expect(t.app.planImport(ctx, { changeId: "imp-1", backupFileIds, deadline: t.now() + 6000 })).rejects.toThrow(ImportUnfinishedError);
+    expect(t.searched).toHaveLength(6);
+    expect(await t.plans.get(ctx.account, "imp-1")).toBeUndefined();
+    const plan = await t.app.planImport(ctx, { changeId: "imp-1", backupFileIds, deadline: t.now() + 6000 });
+    expect(new Set(t.searched).size).toBe(10);
+    expect(t.searched).toHaveLength(10);
+    // The results of both runs count.
+    expect(plan.plan.items.filter((i) => i.kind === "unused")).toHaveLength(10);
+  });
+
+  it("keeps the results it has when a search fails", async () => {
+    const t = many(4);
+    const search = t.mail.search;
+    t.mail.search = async (criteria, options) => {
+      if (criteria.from![0] === "a2@one.example") throw new Error("Gmail is busy");
+      return search(criteria, options);
+    };
+    await expect(t.app.planImport(ctx, { changeId: "imp-1", backupFileIds })).rejects.toThrow(/busy/);
+    t.mail.search = search;
+    await t.app.planImport(ctx, { changeId: "imp-1", backupFileIds });
+    expect(t.searched).toHaveLength(4);
+  });
+
+  it("saves its results while it runs, so a run that is killed loses little", async () => {
+    const t = many(120);
+    const saved: number[] = [];
+    const saveChecks = t.plans.saveChecks.bind(t.plans);
+    t.plans.saveChecks = async (account, checks) => (saved.push(Object.keys(checks).length), saveChecks(account, checks));
+    await t.app.planImport(ctx, { changeId: "imp-1", backupFileIds });
+    expect(saved).toEqual([50, 100, 120]);
+  });
+
+  it("imports no more filters once its deadline has passed", async () => {
+    const t = many(3);
+    await expect(t.app.planImport(ctx, { changeId: "imp-1", backupFileIds, deadline: t.now() })).rejects.toThrow(ImportUnfinishedError);
+    expect(await t.rules.listRules(ctx.account)).toEqual([]);
+  });
+
+  it("checks a filter again once its result is old: 7 days for no mail found, 30 days for mail found", async () => {
+    const t = many(2);
+    t.mail.addMessage({ headers: { From: "a0@one.example" }, internalDate: t.now() - DAY });
+    await t.app.planImport(ctx, { changeId: "imp-1", backupFileIds });
+    t.searched.length = 0;
+    t.mail.addMessage({ headers: { From: "a1@one.example" }, internalDate: t.now() });
+    t.advance(8 * DAY);
+    const plan = await t.app.planImport(ctx, { changeId: "imp-2", backupFileIds });
+    expect(t.searched).toEqual(["a1@one.example"]);
+    expect(plan.plan.items.filter((i) => i.kind === "unused")).toEqual([]);
+    t.searched.length = 0;
+    t.advance(23 * DAY);
+    await t.app.planImport(ctx, { changeId: "imp-3", backupFileIds });
+    expect(t.searched).toEqual(["a0@one.example"]);
   });
 });

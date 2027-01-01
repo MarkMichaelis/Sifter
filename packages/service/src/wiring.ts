@@ -231,17 +231,31 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
       // queue, as a command does, since importing must not race a command that is making a filter.
       const offers = deps.offers;
       if (offers && deps.importPlans) {
+        const failOffer = (account: string, error: unknown) => {
+          log(error instanceof RetryLaterError ? "WARNING" : "ERROR", "Couldn't offer the first import.", { account, error: error instanceof Error ? error.message : String(error) });
+          fail(error);
+        };
+        const waiting: { account: string; attemptedAt: number }[] = [];
         for (const { account } of accounts) {
+          try {
+            const { offered, attemptedAt = 0 } = await offers.status(account);
+            if (!offered) waiting.push({ account, attemptedAt });
+          } catch (error) {
+            failOffer(account, error);
+          }
+        }
+        // The account tried longest ago goes first, so one that needs several runs can't use the time of every run.
+        waiting.sort((a, b) => a.attemptedAt - b.attemptedAt);
+        for (const { account } of waiting) {
           try {
             if (now() >= deadline) throw new RetryLaterError("The daily job used its time budget; the first import waits for a retry.");
             await deps.prepareAccount?.(account);
             const result = await processor.exclusive(account, () =>
-              offerFirstImport({ mail: mailFor(account), app: appFor(account), offers, now, ...notifyFor(account) }, ctxFor(account)),
+              offerFirstImport({ mail: mailFor(account), app: appFor(account), offers, now, deadline, ...notifyFor(account) }, ctxFor(account)),
             );
             if (result !== "already") log("INFO", "Offered the first import.", { account, result });
           } catch (error) {
-            log(error instanceof RetryLaterError ? "WARNING" : "ERROR", "Couldn't offer the first import.", { account, error: error instanceof Error ? error.message : String(error) });
-            fail(error);
+            failOffer(account, error);
           }
         }
       }
