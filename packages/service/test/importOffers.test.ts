@@ -37,6 +37,10 @@ describe.each([
     await offers.recordBackup(ACCOUNT, ["json", "xml"]);
     await offers.release(ACCOUNT, (claim as { token: string }).token);
     expect(await offers.status(ACCOUNT)).toEqual({ offered: false, attemptedAt: NOW });
+    // The next attempt's claim keeps the backup, or each run would make another.
+    const again = await offers.claim(ACCOUNT, NOW, 1000);
+    expect(await offers.backupOf(ACCOUNT)).toEqual(["json", "xml"]);
+    await offers.release(ACCOUNT, (again as { token: string }).token);
     await offers.markOffered(ACCOUNT);
     expect(await offers.claim(ACCOUNT, NOW + 5000, 1000)).toEqual({ status: "done" });
     expect(await offers.status(ACCOUNT)).toEqual({ offered: true, attemptedAt: NOW });
