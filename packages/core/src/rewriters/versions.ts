@@ -1,5 +1,6 @@
 /** The hash of each rewriter's source and the shared files it uses. Written by test/rewriters/versions.test.ts; don't edit. */
 export const REWRITER_VERSIONS: Readonly<Record<string, string>> = {
-  "zillow-listings": "bc965a2d71abde6caa74d9b0e3414a97",
-  "tldr-sponsors": "93ece9d87694d86b8a19a1c892d8ddd6",
+  "zillow-listings": "02d863d2df06a47f9151f6f9eca2af46",
+  "tldr-sponsors": "a11d0cd98f15a1e0f44c3d4836d59753",
+  "custom": "8584a1796a90d180955d4cab3bffd64b",
 };
