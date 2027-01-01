@@ -481,6 +481,12 @@ describe("issue #133: quoted lines after many blank ones", () => {
     }
   });
 
+  it("never reads such breaks in a sender's name as the blank line that ends your own text", () => {
+    for (const breaks of ["\u2028\u2028", "\r \r", "\u2029\n", "\n\u2028"]) {
+      expect(extractCommand(`Confirm.\n\nOn trash all from boss${breaks}On 5 <e@x.example> wrote:\n> q`)).toEqual({ text: "Confirm.", quoteFound: true });
+    }
+  });
+
   it("stays fast on lines that end in another line break", () => {
     for (const line of ["On \r", "On \u2028", "From: \r"]) {
       const started = performance.now();
