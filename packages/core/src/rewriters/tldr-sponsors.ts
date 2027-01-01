@@ -108,18 +108,22 @@ function onlyRow(document: HtmlDocument, table: number): string | undefined {
 
 /** Whether a card's label says only "Sponsor". */
 function labelledSponsor(document: HtmlDocument, open: number, close: number): boolean {
-  const labels = document.tokens.flatMap((t, i) => (i > open && i < close && t.kind === "open" && t.attributes.get("class") === CARD_LABEL ? [i] : []));
+  const labels: number[] = [];
+  for (let i = open + 1; i < close; i++) {
+    const token = document.tokens[i]!;
+    if (token.kind === "open" && token.attributes.get("class") === CARD_LABEL) labels.push(i);
+  }
   return labels.length === 1 && /^\s*sponsor\s*$/i.test(visibleText(document, labels[0]!, elementEnd(document, labels[0]!)));
 }
 
 /**
  * The title of the story a table holds; undefined for any other table. A
- * story is a table of one row, with no table in it, whose only "text-block"
+ * story is a table of one cell, with no table in it, whose only "text-block"
  * starts with a link around the whole title, up to the first line break.
  */
 function titleOf(document: HtmlDocument, table: number): string | undefined {
   const { source, tokens } = document;
-  let rows = 0;
+  let cells = 0;
   let blocks = 0;
   let links = 0;
   let link: number | undefined;
@@ -128,7 +132,7 @@ function titleOf(document: HtmlDocument, table: number): string | undefined {
     const token = tokens[i]!;
     const opens = token.kind === "open";
     if (token.name === "table") return opens ? undefined : title;
-    if (opens && token.name === "tr" && ++rows > 1) return undefined;
+    if (opens && (token.name === "td" || token.name === "th") && ++cells > 1) return undefined;
     if (opens && token.name === "div" && token.attributes.get("class") === "text-block" && ++blocks > 1) return undefined;
     if (title !== undefined) continue;
     if (token.name === "a") links += opens ? 1 : -1;
@@ -147,10 +151,10 @@ function titleOf(document: HtmlDocument, table: number): string | undefined {
 
 const HIDDEN = new Set(["style", "script", "title"]);
 
-const REFERENCES = /&(?:#x0*([0-9a-f]{1,6});?|#0*(\d{1,7});?|([a-z])(?:acute|grave|circ|uml|tilde|cedil|ring|caron|slash);|([a-z]+);)/gi;
+const REFERENCES = /&(?:#x0*([0-9a-f]{1,6});?|#0*(\d{1,7});?|([a-z])(?:acute|grave|circ|uml|tilde|cedil|ring|caron);|([a-z]+);)/gi;
 /** References to letters and brackets; the rest of the list are signs, which a comparison leaves out. */
 const NAMED: ReadonlyMap<string, string> = new Map([
-  ["lpar", "("], ["rpar", ")"], ["szlig", "ß"],
+  ["lpar", "("], ["rpar", ")"], ["szlig", "ß"], ["oslash", "ø"], ["Oslash", "Ø"],
   ...["amp", "lt", "gt", "quot", "apos", "nbsp", "ensp", "emsp", "thinsp", "lsquo", "rsquo", "ldquo", "rdquo", "laquo", "raquo", "ndash", "mdash", "hellip", "bull", "middot",
     "larr", "rarr", "trade", "reg", "copy", "shy", "zwj", "zwnj", "euro", "pound", "times", "deg"].map((name): [string, string] => [name, " "]),
 ]);
@@ -185,8 +189,9 @@ function lettersOf(text: string): string {
     .replace(/[^\p{L}\p{Nd}]/gu, "");
 }
 
-/** Longer stories than this, in letters, aren't looked for; it bounds the time a search takes. */
+/** Longer stories (in letters) and longer text parts (in paragraphs) than these aren't searched; it bounds the time a search takes. */
 const MAX_STORY = 5_000;
+const MAX_PARAGRAPHS = 2_000;
 
 /** Gives the banner and each story its paragraphs in the text part, which must say exactly the same, in the same order. */
 function matchText(found: readonly Found[], text: string): void {
@@ -211,6 +216,7 @@ function matchText(found: readonly Found[], text: string): void {
     at += line.length;
   }
   finish(at);
+  if (paragraphs.length > MAX_PARAGRAPHS) throw new LayoutError("text-length");
   const all = letters.join("");
   const ends = new Map(paragraphs.map((p, i) => [p.to, i]));
 

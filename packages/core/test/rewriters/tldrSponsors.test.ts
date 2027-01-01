@@ -58,12 +58,22 @@ describe("the TLDR rewriter", () => {
 
   it("keeps a card whose label says more than Sponsor", async () => {
     expect(await outcomeOf(issue(undefined, NEWS, NEWS, { banner: false, card: "Become a sponsor" }))).toBe("keep");
+    expect(await outcomeOf(issue(undefined, NEWS, NEWS, { banner: false, card: 'Sponsor</div><div class="brand-of-the-week-label">News' }))).toBe("keep");
+  });
+
+  it("reads many cards in time that grows with the issue only", async () => {
+    const { html } = issue(AD, NEWS, NEWS);
+    const many = html.replace("</body>", `${'<table><tr id="brand-of-the-week"><td>x</td></tr></table>'.repeat(20_000)}</body>`);
+    const start = performance.now();
+    expect(await outcomeOf({ html: many })).toBe("replace");
+    // Far above what it takes (about a second), and far below the minutes of a scan of the whole issue for each card.
+    expect(performance.now() - start).toBeLessThan(15_000);
   });
 
   it("reads letters and arrows written as references, and no hidden text", async () => {
-    const parts = issue(AD, [{ title: "Stra&szlig;e &rarr; home" }], NEWS);
+    const parts = issue(AD, [{ title: "Stra&szlig;e &rarr; K&oslash;ge" }], NEWS);
     const html = parts.html.replace("<style>", "<style>/* (Sponsor) */");
-    const text = parts.text!.replaceAll(/&szlig;/gi, "ß").replaceAll(/&rarr;/gi, "→");
+    const text = parts.text!.replaceAll(/&szlig;/gi, "ß").replaceAll(/&rarr;/gi, "→").replaceAll(/&oslash;/gi, "ø");
     expect(await outcomeOf({ html, text })).toBe("replace");
   });
 
@@ -109,6 +119,10 @@ describe("when the layout isn't the one it knows, the issue is left alone", () =
     ["a sponsored story whose table holds other stories", { html: good.html.replace(story(AD), story(AD).replace("</td>", `${story(NEWS[0]!)}</td>`)) }, "sponsor-outside-story"],
     ["a sponsored story with another in the next row", { html: good.html.replace(story(AD), story(AD).replace("</tr>", `</tr><tr>${cell(NEWS[0]!)}</tr>`)) }, "sponsor-outside-story"],
     ["a sponsored story with another in the same cell", { html: good.html.replace(story(AD), story(AD).replace("</td>", '<div class="text-block"><a href="x">News</a><br>words</div></td>')) }, "sponsor-outside-story"],
+    ["a sponsored story with words in the next row", { html: good.html.replace(story(AD), story(AD).replace("</tr>", "</tr><tr><td>News</td></tr>")) }, "sponsor-outside-story"],
+    ["a sponsored story with words in the next cell", { html: good.html.replace(story(AD), story(AD).replace("</td>", "</td><td>News</td>")) }, "sponsor-outside-story"],
+    ["a sponsored story with a table after its title", { html: good.html.replace(story(AD), story(AD).replace("</td>", "<table><tbody></tbody></table></td>")) }, "sponsor-outside-story"],
+    ["a text part of very many paragraphs", { ...good, text: `${good.text}${"\na\n".repeat(2000)}` }, "text-length"],
     ["a sponsored title of two links", { html: good.html.replace(story(AD), story(AD).replace("<br>", '<a href="x">More</a><br>')) }, "sponsor-outside-story"],
     ["a banner that shares its table", { html: good.html.replace(BANNER, BANNER.replace("</tbody>", "<tr><td>News</td></tr></tbody>")) }, "sponsor-row"],
     ["a banner outside a table of its own", { html: good.html.replace(BANNER, BANNER.replace('<tr id="together-with">', '<tr><td>News</td></tr><tr id="together-with">')) }, "sponsor-row"],
