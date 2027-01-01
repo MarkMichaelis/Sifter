@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { Actions, GroupActions, Criteria, Enforcement, GroupMember } from "@sifter/core";
-import { NOTIFICATION_TAKEN, type LogEntry, type RuleStore, type StatusRow, type StoredGroup, type StoredRule, type UnmanagedFilter } from "@sifter/app";
+import { NOTIFICATION_TAKEN, type LogEntry, type RuleStore, type StatusRow, type StoredGroup, type StoredRewrite, type StoredRule, type UnmanagedFilter } from "@sifter/app";
 import { isRateLimit, type TokenSource } from "@sifter/gmail";
 
 const BASE = "https://sheets.googleapis.com/v4/spreadsheets";
@@ -24,6 +24,7 @@ export const SHEET_TABS = {
   Groups: ["Name", "Actions", "Members", "Filter IDs", "Adopted filter IDs", "Stale filter IDs"],
   Log: ["Change ID", "Action", "Time", "Rule ID", "Name", "Group", "Criteria", "Actions", "Filter IDs"],
   Unmanaged: ["Filter ID", "Reason", "Filter"],
+  Rewrites: ["ID", "Name", "Rewriter", "Sender domains", "Change ID"],
   Status: ["ID", "Received (UTC)", "From", "What", "Rule", "Status", "Email"],
 } as const;
 type Tab = keyof typeof SHEET_TABS;
@@ -32,7 +33,7 @@ type Tab = keyof typeof SHEET_TABS;
  * spreadsheet is added, with its header row, when first used. The first tabs
  * are never re-added: a missing Rules tab is an error, not an empty list.
  */
-const ADDED_LATER: ReadonlySet<Tab> = new Set<Tab>(["Unmanaged", "Status"]);
+const ADDED_LATER: ReadonlySet<Tab> = new Set<Tab>(["Unmanaged", "Rewrites", "Status"]);
 
 /** A Sheets API call failed. */
 export class SheetsApiError extends Error {
@@ -155,10 +156,26 @@ export class SheetsRuleStore implements RuleStore {
 
   /** Clears the rule's row; blank rows are skipped when reading, and an append may fill one later. */
   async deleteRule(account: string, id: string): Promise<void> {
-    const found = await this.find(account, "Rules", (key) => key === id);
+    await this.clearRow(account, "Rules", id);
+  }
+
+  private async clearRow(account: string, tab: Tab, id: string): Promise<void> {
+    const found = await this.find(account, tab, (key) => key === id);
     if (!found) return;
-    const blank = SHEET_TABS.Rules.map(() => "");
-    await this.client.update(account, this.spreadsheet(account), `Rules!A${found.row}:${column(blank.length)}${found.row}`, blank);
+    const blank = SHEET_TABS[tab].map(() => "");
+    await this.client.update(account, this.spreadsheet(account), `${tab}!A${found.row}:${column(blank.length)}${found.row}`, blank);
+  }
+
+  async listRewrites(account: string): Promise<StoredRewrite[]> {
+    return this.parseAll(account, "Rewrites", rewriteFromRow);
+  }
+
+  async putRewrite(account: string, rule: StoredRewrite): Promise<void> {
+    await this.upsertAll(account, "Rewrites", [[rule.id, rule.name, rule.rewriter, rule.senderDomains.join(","), rule.changeId]]);
+  }
+
+  async deleteRewrite(account: string, id: string): Promise<void> {
+    await this.clearRow(account, "Rewrites", id);
   }
 
   async getGroup(account: string, name: string): Promise<StoredGroup | undefined> {
@@ -387,6 +404,14 @@ const UnmanagedRow = z
 
 function unmanagedFromRow(r: string[]): UnmanagedFilter {
   return UnmanagedRow.parse({ filterId: r[0], reason: r[1] ?? "", filter: json(r[2]) }) as UnmanagedFilter;
+}
+
+const RewriteRow = z
+  .object({ id: z.string().min(1), name: z.string().min(1), rewriter: z.string().min(1), senderDomains: z.array(z.string()).min(1), changeId: z.string().min(1) })
+  .strict();
+
+function rewriteFromRow(r: string[]): StoredRewrite {
+  return RewriteRow.parse({ id: r[0], name: r[1], rewriter: r[2], senderDomains: ids(r[3]), changeId: r[4] });
 }
 
 const LogRow = z

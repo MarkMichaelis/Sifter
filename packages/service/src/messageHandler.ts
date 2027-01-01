@@ -1,3 +1,4 @@
+import { FirestoreApiError } from "./firestoreStore.js";
 import { log } from "./server.js";
 import type { MessageHandler } from "./notifications.js";
 
@@ -15,6 +16,8 @@ export function createMessageHandler(
   enforceRules: (account: string, messageId: string) => Promise<unknown>,
   /** Pushes a verification code (decision 67). Last, once the rules are done, so a retried message isn't pushed twice; never throws. */
   pushCode?: (account: string, messageId: string) => Promise<unknown>,
+  /** Runs the rewrite rules (spec: Rewrite rules), once Sifter's own rules are done and before the code push, for the same reason. */
+  rewrite?: (account: string, messageId: string, signal: AbortSignal) => Promise<unknown>,
 ): MessageHandler {
   return async (account, messageId, signal) => {
     await handleCommand(account, messageId, signal);
@@ -25,6 +28,15 @@ export function createMessageHandler(
       if (passing(error)) throw error;
       const errors = error instanceof AggregateError ? error.errors : [error];
       log("ERROR", "Sifter's own rules failed on a message; it was left as it is.", { account, messageId, errors: errors.map(String) });
+    }
+    if (rewrite) {
+      signal.throwIfAborted();
+      try {
+        await rewrite(account, messageId, signal);
+      } catch (error) {
+        if (signal.aborted || passing(error)) throw error;
+        log("ERROR", "A rewrite rule failed on a message.", { account, messageId, error: error instanceof Error ? error.name : "error" });
+      }
     }
     // A run past its time budget stops here: its retry checks again, so a code isn't pushed by both.
     if (pushCode) {
@@ -39,10 +51,12 @@ export function createMessageHandler(
  * (GmailApiError.rateLimited), or a request that never got an answer. A
  * programming error is not.
  */
-function passing(error: unknown): boolean {
+export function passing(error: unknown): boolean {
   // Several rules failed: worth a retry when any of them is.
   if (error instanceof AggregateError) return error.errors.some(passing);
   if ((error as { rateLimited?: unknown } | null)?.rateLimited === true) return true;
+  // Firestore lost a race over a document: nothing was written.
+  if (error instanceof FirestoreApiError && error.status === 409) return true;
   const e = error as { status?: unknown; code?: unknown } | null;
   const status = typeof e?.status === "number" ? e.status : e?.code;
   const message = error instanceof Error ? error.message : "";

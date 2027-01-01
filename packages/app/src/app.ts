@@ -1,6 +1,6 @@
 import { asksBeyondSender, exactSender, insistsOnThisSender, mentionsThisSender, namesThisSender, type Actions, type AnalysisFinding, analyzeRules, buildConsolidationPlan, criteriaLength, filterSearchQuery, filtersToJson, filtersToXml, importFilter, DEFAULT_MAX_FILTER_CHARS, enforcementFor, findPaymentDetail, NotifyDetail, headersFromList, identifySender, matchesHeaders, plainSubjectWords, SIFTER_CRITERIA, type Criteria, verifiedSenderDomain, type Enforcement, type GroupMember, type SenderIdentity } from "@sifter/core";
 import { emailOf, notificationFor, notificationStatus, type RuleCodes, type RuleNotifier } from "./notify.js";
-import type { MailProvider } from "@sifter/gmail";
+import type { MailMessage, MailProvider, MessageHeader } from "@sifter/gmail";
 import { applyChange, asInput, checkFinished, checkGroupFits, groupMembers, mergeMembers, restoredFilters, ruleFilters, sameActions, sameMember, sameRule } from "./apply.js";
 import { memberCriteria, normalMember } from "./members.js";
 import { undoChange } from "./undo.js";
@@ -30,6 +30,7 @@ export const CHANGE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** The headers sender identity reads from an evidence message. */
 const EVIDENCE_HEADERS = [
+  "Message-ID",
   "From",
   "To",
   "Sender",
@@ -57,6 +58,8 @@ export interface AppDependencies {
   codes?: RuleCodes;
   /** Records what happened to each email a rule notifies about or forwards; without it, nothing is recorded. */
   status?: StatusLog;
+  /** The DKIM evidence of a rewritten copy's original, which the copy lost (spec: Rewrite rules, step 8); none for any other email. */
+  copyEvidence?: (ctx: CallerContext, message: MailMessage) => Promise<MessageHeader[]>;
   now?: () => number;
 }
 
@@ -143,7 +146,8 @@ export function createApp(deps: AppDependencies) {
     if (!messageId) return undefined;
     const message = await getIfExists(deps.mail, messageId, EVIDENCE_HEADERS);
     if (!message) return undefined;
-    return identifySender(headersFromList(message.headers), { addresses: ctx.ownerAddresses });
+    const verified = (await deps.copyEvidence?.(ctx, message)) ?? [];
+    return identifySender(headersFromList([...verified, ...message.headers]), { addresses: ctx.ownerAddresses });
   }
 
   async function plan(ctx: CallerContext, input: unknown, messageId: string | undefined, ownWords: readonly string[], senderWords?: readonly string[], changing?: StoredRule) {

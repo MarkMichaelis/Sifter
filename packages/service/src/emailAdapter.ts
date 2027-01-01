@@ -37,6 +37,8 @@ import {
   type Change,
   type ForwardingFilter,
   type ImportPlan,
+  type ListedRewrite,
+  type Rewrites,
   type MatchSegment,
   type PreviewRow,
   type StoredGroup,
@@ -45,6 +47,7 @@ import {
 import { cleanUpAfterApply, ERROR_LABEL } from "./cleanup.js";
 import { isPermanent } from "./permanent.js";
 import type { ReplyKind } from "./pushover.js";
+import { answerRewrite, matchingRewrites, planRewriteOff, planRewriteRule, rewriteLine, undoRewrittenEmail, withCopyEvidence, type RewriteAnswer } from "./rewriteCommands.js";
 import { log } from "./server.js";
 import {
   DELIVERY_HEADERS,
@@ -58,6 +61,7 @@ import {
   SIFTER_IMPORT_HEADER,
   SIFTER_KIND_HEADER,
   SIFTER_PREVIEW_HEADER,
+  SIFTER_REWRITE_HEADER,
   fromMailbox,
   wordsForAddress,
   type AnswerTarget,
@@ -72,6 +76,8 @@ export interface EmailAdapterDeps {
   ai: AiClient;
   app: App;
   owner: OwnerConfig;
+  /** Rewrite rules (spec: Rewrite rules); without them, a command for one is refused. */
+  rewrites?: Rewrites;
   /** Has the daily job make a new import plan with this ID; without it, no new plan can be asked for. */
   requestImportPlan?: (planId: string) => Promise<void>;
   /** Tells the owner by Pushover that Sifter replied, when the account has it (spec: Notifications). Never throws. */
@@ -100,7 +106,8 @@ const UNDO_HOW = 'To undo a rule, reply "undo" to Sifter\'s confirmation of it. 
  * any other command is interpreted and previewed, or applied at once when it
  * says a standalone "confirm" in the owner's own words.
  */
-export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContext, command: Command): Promise<CommandOutcome> {
+export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContext, received: Command): Promise<CommandOutcome> {
+  const command = await withCopyEvidence(deps.rewrites, ctx, received);
   const answered = await alreadyAnswered(deps.mail, deps.owner, command);
   if (answered) {
     await finishAnswered(deps, command, answered);
@@ -109,6 +116,11 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
 
   const importId = command.repliedTo?.isSifterReply ? command.repliedTo.sifterImportId : undefined;
   if (importId) return answerImportPlan(deps, ctx, command, importId);
+
+  const rewriteId = command.repliedTo?.isSifterReply ? command.repliedTo.sifterRewriteId : undefined;
+  if (rewriteId) return answerWith(deps, command, () => answerRewrite(deps.rewrites, ctx, command, rewriteId, { yes: YES, undo: UNDO }));
+  const undone = await undoRewrittenEmail(deps.rewrites, ctx, command, UNDO);
+  if (undone) return replyWith(deps, command, undone);
 
   const choices = command.repliedTo?.isSifterReply ? command.repliedTo.sifterChoices : undefined;
   if (choices) return answerChoice(deps, ctx, command, choices);
@@ -122,7 +134,7 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
   const isReplyToOther = !!command.repliedTo && !command.repliedTo.isSifterReply;
   const { earlier, cut } = isAnswer || isReplyToOther ? await earlierCommands(deps, command, { corrections: true }) : { earlier: [], cut: false };
   const isCorrection = isReplyToOther && earlier.length > 0;
-  const about = earlier[0]?.command ?? command;
+  const about = earlier[0] ? await withCopyEvidence(deps.rewrites, ctx, earlier[0].command) : command;
   // Sifter's own reply is not an email the command is about.
   const aboutEmail = !cut && about.repliedTo && !about.repliedTo.isSifterReply ? about.repliedTo : undefined;
   // The email is gone, or the walk back to it stopped short: a rule for "this sender" would be a guess.
@@ -167,6 +179,10 @@ export async function respondToCommand(deps: EmailAdapterDeps, ctx: CallerContex
     return planRuleChange(deps, ctx, command, found.rule, { earlier, newMailOnly: planned.options.newMailOnly, ...(aboutEmail ? { aboutEmail, summary: summarise(about, ctx, senderWords) } : {}) });
   }
   if (interpretation.intent === "delete") return planDelete(deps, ctx, planned, interpretation.target);
+  if (interpretation.intent === "rewrite") {
+    const { rewriter } = interpretation;
+    return answerWith(deps, command, () => planRewriteRule(deps.rewrites, ctx, command, rewriter));
+  }
   if (interpretation.intent === "add_to_group") return planJoin(deps, ctx, planned, interpretation.group, interpretation.member, senderWords);
   if (interpretation.intent === "remove_from_group") return planLeave(deps, ctx, planned, interpretation.group, interpretation.member, senderWords);
   if (interpretation.intent !== "create" && interpretation.intent !== "revise") {
@@ -250,6 +266,21 @@ async function planRuleChange(deps: EmailAdapterDeps, ctx: CallerContext, comman
 
 /** The rule a change made or changed, by ID; undefined for a change that left none to speak of. */
 const ruleIdOf = (change: Change): string | undefined => (change.kind === "rule" ? change.id : change.kind === "change" ? change.ruleId : undefined);
+
+/** Sends an answer about a rewrite rule; a lasting failure is answered too, so it can't hold up later commands. */
+async function answerWith(deps: EmailAdapterDeps, command: Command, answer: () => Promise<RewriteAnswer>): Promise<CommandOutcome> {
+  let found: RewriteAnswer;
+  try {
+    found = await answer();
+  } catch (error) {
+    return failedToPlan(deps, command, error, undefined, "Sifter couldn't change this rewrite rule");
+  }
+  return replyWith(deps, command, found);
+}
+
+function replyWith(deps: EmailAdapterDeps, command: Command, { kind, text, rewriteId }: RewriteAnswer): Promise<CommandOutcome> {
+  return reply(deps, command, kind, text, undefined, undefined, rewriteId ? { rewriteId } : {});
+}
 
 /** Applies a new rule at once on a standalone confirm, unless it isn't what the owner can have expected (#204, #205); otherwise previews it. */
 function confirmOrPreview(deps: EmailAdapterDeps, ctx: CallerContext, confirmed: boolean, command: Command, change: Change): Promise<CommandOutcome> {
@@ -344,7 +375,7 @@ async function answerPreview(deps: EmailAdapterDeps, ctx: CallerContext, command
   if (interpretation.intent === "unclear") return reply(deps, command, "asked", clean(interpretation.question, 500), change.id);
   if (interpretation.intent === "undo") return reply(deps, command, "not-available", UNDO_HOW, change.id);
   if (interpretation.intent === "list") return list(deps, ctx, command, interpretation.group, interpretation.target, change.id);
-  if (interpretation.intent === "delete" || interpretation.intent === "add_to_group" || interpretation.intent === "remove_from_group") {
+  if (interpretation.intent === "delete" || interpretation.intent === "rewrite" || interpretation.intent === "add_to_group" || interpretation.intent === "remove_from_group") {
     return reply(deps, command, "not-available", "Send that as a new email, not as a reply to a preview. Nothing was changed.", change.id);
   }
   if (interpretation.intent !== "create" && interpretation.intent !== "revise") {
@@ -704,10 +735,11 @@ async function reply(
   text: string,
   changeId?: string,
   previewVersion?: number,
-  options: { silent?: boolean; importId?: string; html?: string; choices?: readonly ChangeVersion[] } = {},
+  options: { silent?: boolean; importId?: string; rewriteId?: string; html?: string; choices?: readonly ChangeVersion[] } = {},
 ): Promise<CommandOutcome> {
   const headers: Record<string, string> = { [SIFTER_COMMAND_HEADER]: command.messageId };
   if (options.importId) headers[SIFTER_IMPORT_HEADER] = options.importId;
+  if (options.rewriteId) headers[SIFTER_REWRITE_HEADER] = options.rewriteId;
   if (options.choices) headers[SIFTER_CHOICES_HEADER] = options.choices.map((c) => `${c.id}:${c.version}`).join(" ");
   // A question, a request to rephrase or a refusal: answering it walks back to this command (and, about a pending change, revises it).
   if (kind === "asked" || kind === "rephrase" || kind === "refused") headers[SIFTER_ASKED_HEADER] = command.messageId;
@@ -1195,12 +1227,36 @@ async function ruleNamed(deps: EmailAdapterDeps, ctx: CallerContext, command: Co
   return { rule: matches[0]!, all, exact };
 }
 
+/** Previews turning off the rewrite rule a delete names, or asks which rule is meant; undefined when it names none, or exactly another rule. */
+async function turnOffRewrite(deps: EmailAdapterDeps, rewrites: Rewrites, ctx: CallerContext, command: Command, target: string): Promise<CommandOutcome | undefined> {
+  const wanted = target.trim().toLowerCase();
+  let rewritten: ListedRewrite[];
+  let matches: StoredRule[];
+  try {
+    rewritten = matchingRewrites(await rewrites.list(ctx), target);
+    if (!rewritten.length) return undefined;
+    if ((await deps.app.listRules(ctx)).some((r) => r.name.trim().toLowerCase() === wanted)) return undefined;
+    matches = await deps.app.listRules(ctx, target);
+  } catch (error) {
+    return failedToPlan(deps, command, error);
+  }
+  const exact = rewritten.find((r) => r.title.toLowerCase() === wanted);
+  const rule = exact ?? (rewritten.length === 1 && !matches.length ? rewritten[0] : undefined);
+  if (rule) return answerWith(deps, command, () => planRewriteOff(rewrites, ctx, command, rule));
+  const names = [...matches.map((r) => r.name), ...rewritten.map((r) => r.title)].slice(0, 10).map((n) => `"${clean(n)}"`).join(", ");
+  return reply(deps, command, "asked", `More than one rule matches "${clean(target, 80)}", such as ${names}. Nothing was deleted. Send the command again with the full name of the one you mean.`);
+}
+
 /**
  * A delete names its rule in words, so the words must pick out one rule: its
  * exact name, or the only rule they match. Otherwise Sifter asks, and nothing
  * is planned (decision 34).
  */
 async function planDelete(deps: EmailAdapterDeps, ctx: CallerContext, command: Command, target: string): Promise<CommandOutcome> {
+  if (deps.rewrites) {
+    const answered = await turnOffRewrite(deps, deps.rewrites, ctx, command, target);
+    if (answered) return answered;
+  }
   const found = await ruleNamed(deps, ctx, command, target, "deleted", "delete");
   if ("outcome" in found) return found.outcome;
   const { rule, all, exact } = found;
@@ -1409,7 +1465,8 @@ async function listRendered(deps: EmailAdapterDeps, ctx: CallerContext, groupNam
   }
   const rules = await deps.app.listRules(ctx, query);
   const groups = query ? [] : await deps.app.listGroups(ctx);
-  return renderRules(ctx.account, rules, groups, query);
+  const rewrites = deps.rewrites ? matchingRewrites(await deps.rewrites.list(ctx), query) : [];
+  return renderRules(ctx.account, rules, groups, query, rewrites);
 }
 
 /**
@@ -1421,16 +1478,21 @@ const MAX_LIST_HTML = 90_000;
 const MAX_LIST_HTML_ASIDE = 30_000;
 
 /** The rules and groups: one card each in the HTML part, each with a Gmail link to the mail it matches, where there is one (spec: How you use it). */
-export function renderRules(account: string, rules: StoredRule[], groups: StoredGroup[], query?: string): Rendered {
+export function renderRules(account: string, rules: StoredRule[], groups: StoredGroup[], query?: string, rewrites: readonly ListedRewrite[] = []): Rendered {
   const q = query ? clean(query, 80) : undefined;
-  if (!rules.length && !groups.length) return sentence(q ? `No rules match "${q}".` : "You have no rules yet.");
-  const heading = rules.length ? `${rules.length} rule${rules.length === 1 ? "" : "s"}${q ? ` matching "${q}"` : ""}:` : "You have no rules of your own yet.";
+  if (!rules.length && !groups.length && !rewrites.length) return sentence(q ? `No rules match "${q}".` : "You have no rules yet.");
+  const heading = rules.length ? `${rules.length} rule${rules.length === 1 ? "" : "s"}${q ? ` matching "${q}"` : ""}:` : q ? `No other rules match "${q}".` : "You have no rules of your own yet.";
+  const rewriteHeading = 'Rules that change what an email holds (to turn one off, send "turn off" and its name):';
+  const rewriteItems = rewrites.map((r) => {
+    const { title, does, state } = rewriteLine(r);
+    return { text: `- ${clean(title)}: ${does} (${state})`, html: card("rule", escapeHtml(clean(title)), `${does} (${state})`, []) };
+  });
   const groupHeading = 'Groups (send "list" and a group\'s name to see its senders):';
   const groupItems = capped(groups, (g) => groupItem(account, g, "- "), MAX_LIST_HTML_ASIDE);
-  const ruleItems = capped(rules, (rule) => ruleItem(account, rule), MAX_LIST_HTML - htmlLength(groupItems), 'Send "list" with a few words, such as a sender, to narrow it.');
+  const ruleItems = capped(rules, (rule) => ruleItem(account, rule), MAX_LIST_HTML - htmlLength([...groupItems, ...rewriteItems]), 'Send "list" with a few words, such as a sender, to narrow it.');
   return {
-    text: [heading, ...ruleItems.map((i) => i.text), ...(groups.length ? ["", groupHeading, ...groupItems.map((i) => i.text)] : [])].join("\n"),
-    html: page([paragraph(heading), ...ruleItems.map((i) => i.html), ...(groups.length ? [paragraph(groupHeading), ...groupItems.map((i) => i.html)] : [])]),
+    text: [heading, ...ruleItems.map((i) => i.text), ...(rewrites.length ? ["", rewriteHeading, ...rewriteItems.map((i) => i.text)] : []), ...(groups.length ? ["", groupHeading, ...groupItems.map((i) => i.text)] : [])].join("\n"),
+    html: page([paragraph(heading), ...ruleItems.map((i) => i.html), ...(rewrites.length ? [paragraph(rewriteHeading), ...rewriteItems.map((i) => i.html)] : []), ...(groups.length ? [paragraph(groupHeading), ...groupItems.map((i) => i.html)] : [])]),
   };
 }
 

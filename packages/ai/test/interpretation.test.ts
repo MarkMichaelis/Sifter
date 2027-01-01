@@ -8,6 +8,17 @@ describe("parseInterpretation", () => {
     expect(parseInterpretation({ intent: "undo", target: "  " }).intent).toBe("undo");
   });
 
+  it("reads which rewriter a command names, and only a reviewed one or none", () => {
+    expect(parseInterpretation({ intent: "rewrite", rewriter: "zillow-listings" })).toEqual({ intent: "rewrite", rewriter: "zillow-listings" });
+    expect(parseInterpretation({ intent: "rewrite", rewriter: "none" })).toEqual({ intent: "rewrite", rewriter: "none" });
+    expect(parseInterpretation({ intent: "list", rewriter: "none" })).toEqual({ intent: "list" });
+    // A model may name it for turning one off too.
+    expect(parseInterpretation({ intent: "delete", target: "Zillow homes", rewriter: "zillow-listings" })).toEqual({ intent: "delete", target: "Zillow homes" });
+    for (const bad of [{ intent: "rewrite" }, { intent: "rewrite", rewriter: "my-own" }, { intent: "rewrite", rewriter: "none", target: "ads" }]) {
+      expect(() => parseInterpretation(bad)).toThrow(AiOutputError);
+    }
+  });
+
   it("accepts a create with a rule core's schemas allow", () => {
     const result = parseInterpretation({
       intent: "create",

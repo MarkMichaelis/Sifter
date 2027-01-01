@@ -75,7 +75,7 @@ export class FirestoreApiError extends Error {
   }
 }
 
-type Fields = Record<string, { stringValue?: string; integerValue?: string; timestampValue?: string }>;
+export type Fields = Record<string, { stringValue?: string; integerValue?: string; timestampValue?: string }>;
 /** One element of a batchGet answer; an error can take a document's place after the 200 status was sent. */
 type BatchGetItem = { found?: { name: string; fields?: Fields }; missing?: string; error?: StatusBody };
 type StatusBody = { code?: number; status?: string; message?: string };
@@ -87,7 +87,7 @@ type Outcome<T> = { writes: Write[]; result: T };
  * The Firestore REST client the stores share: transactions, reads and the
  * document name of an account.
  */
-abstract class FirestoreDocuments {
+export abstract class FirestoreDocuments {
   protected readonly database: string;
   protected readonly fetch: typeof fetch;
   protected readonly now: () => number;
@@ -579,7 +579,7 @@ function waitingIds(doc: Fields | undefined): string[] {
   return JSON.parse(doc?.ids?.stringValue ?? "[]") as string[];
 }
 
-function readJson<T>(doc: Fields | undefined): T | undefined {
+export function readJson<T>(doc: Fields | undefined): T | undefined {
   if (doc === undefined) return undefined;
   const json = doc.json?.stringValue;
   // A document that is there but unreadable is never taken as absent, which could overwrite it.
@@ -592,7 +592,7 @@ function holds(doc: Fields | undefined, token: string): boolean {
 }
 
 /** Firestore document IDs can't contain "/", be "." or "..", or look like "__name__". */
-function documentId(value: string): string {
+export function documentId(value: string): string {
   if (!value || value.includes("/") || value === "." || value === ".." || /^__.*__$/.test(value) || Buffer.byteLength(value) > 1500) {
     throw new Error(`Not a usable Firestore document ID: ${JSON.stringify(value)}.`);
   }

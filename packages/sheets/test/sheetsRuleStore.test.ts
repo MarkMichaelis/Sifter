@@ -101,6 +101,18 @@ for (const [kind, make] of [
       expect((await store.getGroup(ACCOUNT, "Auto-archive"))?.members).toEqual([]);
     });
 
+    it("stores rewrite rules by ID, and forgets a deleted one", async () => {
+      const { store } = await make();
+      const rewrite = { id: "rewrite-zillow-listings", name: "Show each Zillow home once", rewriter: "zillow-listings", senderDomains: ["mail.zillow.com", "example.com"], changeId: "cmd-1" };
+      expect(await store.listRewrites(ACCOUNT)).toEqual([]);
+      await store.putRewrite(ACCOUNT, rewrite);
+      await store.putRewrite(ACCOUNT, { ...rewrite, changeId: "cmd-2" });
+      expect(await store.listRewrites(ACCOUNT)).toEqual([{ ...rewrite, changeId: "cmd-2" }]);
+      await store.deleteRewrite(ACCOUNT, rewrite.id);
+      await store.deleteRewrite(ACCOUNT, rewrite.id);
+      expect(await store.listRewrites(ACCOUNT)).toEqual([]);
+    });
+
     it("records unmanaged filters by filter ID, replacing one recorded again", async () => {
       const { store } = await make();
       const filter = { id: "f7", criteria: { from: "a@b.example" }, addLabels: [], removeLabels: [], forward: "x@y.example" };

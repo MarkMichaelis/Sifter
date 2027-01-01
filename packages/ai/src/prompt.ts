@@ -1,3 +1,4 @@
+import { REWRITERS } from "@sifter/core";
 import type { InterpretRequest } from "./aiClient.js";
 import type { DeploymentContext } from "./context.js";
 
@@ -9,7 +10,8 @@ Answer with one JSON object in the given schema. Choose the intent:
 - add_to_group / remove_from_group: add or remove one sender (an address, a whole domain written as @example.com, or a mailing-list ID) from a named group such as "Auto-archive".
 - list: list rules (target: words that narrow the list, such as a sender or a name, only when the person gives some), or the senders in one group.
 - change: change a rule the person already has, when no <pending_rule> is given and they speak of the rule itself ("change my Acme rule to also star them", "make the Acme rule only for receipts"). Give only target: the rule's name as they write it, or else the words that tell it apart, such as its sender; for the rule about the email they replied to, its sender's domain. Sifter then shows you that rule. A command that only says what to do with emails is create, not change.
-- delete: delete the named rule.
+- delete: delete the named rule, or turn off a rewrite rule.
+- rewrite: the person wants parts taken out of each email from one sender, or wants each thing in those emails shown only once, rather than whole emails filed, hidden or deleted. Give the rewriter: ${REWRITERS.map((r) => `"${r.name}" for ${r.sender} (${r.title.toLowerCase()})`).join(", ")}; "none" for any other sender, or when they want other parts of those emails taken out.
 - undo: undo the last change, or the named one.
 - unclear: you can't tell what they want; ask one short question.
 

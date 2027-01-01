@@ -36,6 +36,8 @@ export interface RewriteState {
  */
 export interface Rewriter {
   name: string;
+  /** What the owner's list of rules calls it. */
+  title: string;
   /** The sender as the owner knows it, such as "Zillow". */
   sender: string;
   /** Domains whose DKIM signature the email must carry; a subdomain counts. */
@@ -180,11 +182,13 @@ function isWholeElements(document: HtmlDocument, starts: ReadonlyMap<number, num
  * The body without the removed blocks, and with the rewriter's note. Both
  * parts lose the same blocks. Then the copy is read again: it must hold
  * exactly the blocks that were kept, unchanged and in order, and nothing else
- * may differ from the original. Throws a LayoutError when any of it isn't so.
+ * may differ from the original. `verify` can refuse the blocks found, for a
+ * caller that planned the removal earlier. Throws a LayoutError when any of it isn't so.
  */
-export function rewriteParts(rewriter: Rewriter, parts: RewriteParts, removed: readonly number[]): RewriteParts {
+export function rewriteParts(rewriter: Rewriter, parts: RewriteParts, removed: readonly number[], verify: (blocks: readonly RewriteBlock[]) => boolean = () => true): RewriteParts {
   const document = parseHtml(parts.html);
   const blocks = findChecked(rewriter, document, parts.text);
+  if (!verify(blocks)) throw new LayoutError("planned-blocks");
   const gone = new Set(removed);
   if (!removed.length || removed.some((i) => !blocks[i]) || gone.size >= blocks.length) throw new LayoutError("removed-blocks");
   if (parts.text !== undefined && removed.some((i) => !blocks[i]!.text)) throw new LayoutError("text-block-missing");

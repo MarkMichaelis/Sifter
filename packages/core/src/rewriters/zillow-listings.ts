@@ -24,6 +24,7 @@ const ANY_LISTING = /(?<!\d)(\d+)_zpid/gi;
  */
 export const zillowListings: Rewriter = {
   name: "zillow-listings",
+  title: "Show each Zillow home once",
   sender: "Zillow",
   senderDomains: ["mail.zillow.com"],
   templates: [...TEMPLATES.values()],

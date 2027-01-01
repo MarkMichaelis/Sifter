@@ -18,6 +18,17 @@ export interface StoredGroup extends Group {
   staleFilterIds: string[];
 }
 
+/** A rewrite rule as the Sheet shows it (spec: Rewrite rules). It runs only while it is what the owner approved, which is kept elsewhere. */
+export interface StoredRewrite {
+  id: string;
+  name: string;
+  /** The rewriter that does the work, such as "zillow-listings". */
+  rewriter: string;
+  /** The domains whose signed mail it may change. */
+  senderDomains: string[];
+  changeId: string;
+}
+
 /** One row of the log: a rule created, changed or removed by a change. */
 export interface LogEntry {
   time: number;
@@ -106,6 +117,12 @@ export interface RuleStore {
   putAllUnmanaged(account: string, entries: readonly UnmanagedFilter[]): Promise<void>;
   /** Every filter Sifter leaves alone. */
   listUnmanaged(account: string): Promise<UnmanagedFilter[]>;
+  /** Every rewrite rule of the account. */
+  listRewrites(account: string): Promise<StoredRewrite[]>;
+  /** Records a rewrite rule, in place of one with its ID. */
+  putRewrite(account: string, rule: StoredRewrite): Promise<void>;
+  /** Removes a rewrite rule's record; removing one that isn't there does nothing. */
+  deleteRewrite(account: string, id: string): Promise<void>;
   /** Records what happened to an email; recording the same ID again replaces its row, unless that says NOTIFICATION_TAKEN. */
   putStatus(account: string, row: StatusRow): Promise<void>;
 }
@@ -117,6 +134,7 @@ export class InMemoryRuleStore implements RuleStore {
   private readonly log = new Map<string, LogEntry[]>();
   private readonly unmanaged = new Map<string, UnmanagedFilter>();
   private readonly statuses = new Map<string, StatusRow>();
+  private readonly rewrites = new Map<string, StoredRewrite>();
 
   /** `maxGroupMembersLength` stands in for a real store's limit in tests. */
   constructor(options: { maxGroupMembersLength?: number } = {}) {
@@ -133,6 +151,18 @@ export class InMemoryRuleStore implements RuleStore {
 
   async listUnmanaged(account: string): Promise<UnmanagedFilter[]> {
     return [...this.unmanaged.entries()].filter(([k]) => k.startsWith(key(account, ""))).map(([, u]) => structuredClone(u));
+  }
+
+  async listRewrites(account: string): Promise<StoredRewrite[]> {
+    return [...this.rewrites.entries()].filter(([k]) => k.startsWith(key(account, ""))).map(([, r]) => structuredClone(r));
+  }
+
+  async putRewrite(account: string, rule: StoredRewrite): Promise<void> {
+    this.rewrites.set(key(account, rule.id), structuredClone(rule));
+  }
+
+  async deleteRewrite(account: string, id: string): Promise<void> {
+    this.rewrites.delete(key(account, id));
   }
 
   async putStatus(account: string, row: StatusRow): Promise<void> {

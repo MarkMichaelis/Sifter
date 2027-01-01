@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { GmailApiError } from "@sifter/gmail";
+import { FirestoreApiError } from "../src/firestoreStore.js";
 import { createMessageHandler } from "../src/messageHandler.js";
 
 describe("handling one new message", () => {
@@ -28,6 +29,20 @@ describe("handling one new message", () => {
     const timedOut = createMessageHandler(async () => {}, async () => void late.abort(), push);
     await expect(timedOut("user@example.com", "m1", late.signal)).rejects.toThrow();
     expect(calls).toEqual([]);
+  });
+
+  it("rewrites an email after Sifter's rules and before the code check, retrying only what may pass", async () => {
+    const calls: string[] = [];
+    const handler = (rewrite: () => Promise<void>) => createMessageHandler(async () => void calls.push("command"), async () => void calls.push("rules"), async () => void calls.push("code"), rewrite);
+    const run = (rewrite: () => Promise<void>) => handler(rewrite)("user@example.com", "m1", new AbortController().signal);
+    await run(async () => void calls.push("rewrite"));
+    expect(calls).toEqual(["command", "rules", "rewrite", "code"]);
+    calls.length = 0;
+    await run(async () => { throw new Error("Row 2 of the Rewrites sheet can't be read."); });
+    expect(calls).toEqual(["command", "rules", "code"]);
+    calls.length = 0;
+    await expect(run(async () => { throw new FirestoreApiError(409, "commit", "aborted"); })).rejects.toThrow();
+    expect(calls).toEqual(["command", "rules"]);
   });
 
   it("stops before Sifter's rules when the time budget ran out, and lets a failure through for a retry", async () => {

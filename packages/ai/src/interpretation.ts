@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Actions, Criteria, GroupMember } from "@sifter/core";
+import { Actions, Criteria, GroupMember, REWRITERS } from "@sifter/core";
 
 /** What a command asks for. */
 export const INTENTS = [
@@ -11,6 +11,7 @@ export const INTENTS = [
   "delete",
   "undo",
   "revise",
+  "rewrite",
   "unclear",
 ] as const;
 export type Intent = (typeof INTENTS)[number];
@@ -26,6 +27,9 @@ export const ProposedRule = z
   })
   .strict();
 export type ProposedRule = z.infer<typeof ProposedRule>;
+
+/** The reviewed rewriters by name, or "none" for a sender that has none (spec: Rewrite rules). */
+const REWRITER_NAMES = [...REWRITERS.map((r) => r.name), "none"];
 
 const GroupName = z.string().trim().min(1).max(100);
 const Target = z.string().trim().min(1).max(200);
@@ -45,6 +49,7 @@ export const Interpretation = z.discriminatedUnion("intent", [
   z.object({ intent: z.literal("change"), target: Target }).strict(),
   z.object({ intent: z.literal("delete"), target: Target }).strict(),
   z.object({ intent: z.literal("undo"), target: Target.optional() }).strict(),
+  z.object({ intent: z.literal("rewrite"), rewriter: z.enum(REWRITER_NAMES) }).strict(),
   z.object({ intent: z.literal("unclear"), question: z.string().trim().min(1).max(500) }).strict(),
 ]);
 export type Interpretation = z.infer<typeof Interpretation>;
@@ -71,7 +76,10 @@ export function parseInterpretation(raw: unknown): Interpretation {
     throw new AiOutputError("The AI's answer wasn't a JSON object.");
   }
   // Models often send every field, with null for those that don't apply.
-  const result = Interpretation.safeParse(withoutNulls(value));
+  const given = withoutNulls(value) as Record<string, unknown>;
+  // Only this intent uses it, but a model may fill it in for another, such as "none", or the rule to delete.
+  if (given["intent"] !== "rewrite") delete given["rewriter"];
+  const result = Interpretation.safeParse(given);
   if (!result.success) {
     throw new AiOutputError(`The AI's answer didn't fit the schema: ${z.prettifyError(result.error)}`, { cause: result.error });
   }
@@ -171,6 +179,7 @@ export const INTERPRETATION_JSON_SCHEMA = {
       },
     },
     target: { type: "string", description: "The name of the rule to change, or of the rule or change to delete or undo; for list, words that narrow the list, such as a sender." },
+    rewriter: { type: "string", enum: REWRITER_NAMES, description: "For rewrite: which rewriter." },
     question: { type: "string", description: "For unclear: one short question to ask the person." },
   },
 } as const;
