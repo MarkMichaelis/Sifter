@@ -96,7 +96,7 @@ describe("Initialize-FirestoreDatabase", { timeout: 30_000 }, () => {
   it("creates a Native mode database when the project has none", () => {
     const { commands, result } = setUpFirestore(undefined);
     expect(result).toBe("ok");
-    expect(commands.at(-1)).toContain("firestore databases create --location us-west1 --type firestore-native");
+    expect(commands.at(-1)).toContain("firestore databases create --database (default) --location us-west1 --type firestore-native");
   });
 
   it("keeps an existing Native mode database", () => {
@@ -109,7 +109,7 @@ describe("Initialize-FirestoreDatabase", { timeout: 30_000 }, () => {
     const { commands, result } = setUpFirestore("DATASTORE_MODE");
     expect(result).toContain("THREW:");
     expect(result).toContain("DATASTORE_MODE");
-    expect(result).toContain("gcloud firestore databases update --type=firestore-native");
+    expect(result).toContain("gcloud firestore databases update --database='(default)' --type=firestore-native");
     expect(commands.some((c) => c.includes("create") || c.includes("update"))).toBe(false);
   });
 });

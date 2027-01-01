@@ -21,7 +21,7 @@ This is a **public** repository. Never commit real email content, personal addre
 - `packages/sheets`: `SheetsRuleStore`, rules, groups and the log in one Google Sheet per account (values written RAW, rows validated with `core`'s schemas when read).
 - `packages/service/src/emailAdapter.ts`: the email command adapter (interpret, plan, preview reply, yes or revise, confirm).
 - Planned: the rest of the `app` package holding every use case (the one application API), and an `mcp` package exposing it as MCP tools. The email command flow and the MCP tools are both thin adapters over `app`; see **MCP server and the application API** in `docs/phase-1-plan.md`.
-- `infra/Setup-GoogleCloud.ps1`: idempotent Google Cloud setup. Keyless throughout: Workload Identity Federation for GitHub deploys, and domain-wide delegation by the runtime service account signing its own tokens.
+- `infra/Setup-GoogleCloud.ps1`: idempotent Google Cloud setup. Keyless throughout: Workload Identity Federation for GitHub deploys, and domain-wide delegation by the runtime service account signing its own tokens. It also makes the key, the database and the public service for signing in with Google.
 
 Invariants agents must preserve:
 
@@ -82,7 +82,7 @@ The container is built from the root `Dockerfile`.
 Deployment is continuous: every merge to `main` goes live without an agent or a person in the step.
 
 1. `ci.yml` runs on the merged commit. When it passes, `deploy.yml` starts by itself; nothing else starts it.
-2. `deploy.yml` builds that commit's image and runs `infra/release.sh`. Cloud Run gives the new revision traffic only after it answers `/health`, and the script confirms that the revision has all traffic.
+2. `deploy.yml` builds that commit's image and runs `infra/release.sh`. Cloud Run gives the new revision traffic only after it answers `/health`, and the script confirms that the revision has all traffic. It then does the same for `sifter-connect`, when that service exists.
 3. When a step fails, the script gives traffic back to the earlier revision and the Deploy run fails.
 
 After a merge, follow the Deploy run to its end. A commit whose CI run was cancelled by a later merge isn't deployed by itself; the later one holds it. The same goes for the daily rules update, whose merge starts no CI. If the Deploy run failed, the earlier version still serves: find the cause and fix it in a pull request. If a deployed version works badly, revert its pull request. The check covers the service's start, its settings file and `/health`, not Gmail, the AI or the Sheet.

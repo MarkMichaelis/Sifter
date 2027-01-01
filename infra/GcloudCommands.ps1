@@ -41,18 +41,18 @@ function Test-Gcloud {
     throw "gcloud $($Arguments -join ' ') failed:`n$text"
 }
 
-# Creates the project's default Firestore database in Native mode, or checks the one it has.
+# Creates a Firestore database in Native mode, or checks the one the project has by that name.
 # A project can hold an older database in Datastore mode, which the service can't use.
 function Initialize-FirestoreDatabase {
-    param([Parameter(Mandatory)] [string] $Location)
-    if (-not (Test-Gcloud firestore databases describe)) {
-        Invoke-Gcloud firestore databases create --location $Location --type firestore-native | Out-Null
+    param([Parameter(Mandatory)] [string] $Location, [string] $Database = '(default)')
+    if (-not (Test-Gcloud firestore databases describe --database $Database)) {
+        Invoke-Gcloud firestore databases create --database $Database --location $Location --type firestore-native | Out-Null
         return
     }
-    $type = (Invoke-Gcloud firestore databases describe --format 'value(type)').Trim()
+    $type = (Invoke-Gcloud firestore databases describe --database $Database --format 'value(type)').Trim()
     if ($type -ne 'FIRESTORE_NATIVE') {
-        throw "The project '$ProjectId' has a Firestore database of type '$type', but Sifter needs Native mode (FIRESTORE_NATIVE). " +
-            "If the database is empty, change it with: gcloud firestore databases update --type=firestore-native --project $ProjectId. " +
+        throw "The project '$ProjectId' has a Firestore database '$Database' of type '$type', but Sifter needs Native mode (FIRESTORE_NATIVE). " +
+            "If the database is empty, change it with: gcloud firestore databases update --database='$Database' --type=firestore-native --project $ProjectId. " +
             'Otherwise, use another project for Sifter. Then run this script again.'
     }
 }

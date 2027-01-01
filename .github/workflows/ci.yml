@@ -51,6 +51,22 @@ jobs:
             sleep 1
           done
           docker logs sifter; exit 1
+      - name: Smoke-test the sign-in service
+        run: |
+          # The same image with the entry point infra/Setup-GoogleCloud.ps1 gives sifter-connect.
+          mkdir -p /tmp/sign-in
+          sed -e "s/<the OAuth client's secret>/not-a-real-client-secret/" docs/sifter-sign-in.example.json > /tmp/sign-in/config.json
+          chmod 644 /tmp/sign-in/config.json
+          docker run -d -p 8081:8080 -v /tmp/sign-in:/etc/sifter-sign-in:ro --name connect --entrypoint node sifter-service packages/service/dist/connect.js
+          for i in $(seq 1 20); do
+            if curl -fsS localhost:8081/health; then
+              curl -fsS localhost:8081/privacy | grep -q Privacy
+              test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8081/jobs/daily)" = 404
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs connect; exit 1
 
   # The one result to look at: it always reports, and it passes only when every
   # other job passed. List each new job in `needs`.
