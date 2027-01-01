@@ -53,6 +53,8 @@ describe("the Deploy workflow", () => {
   it("runs one release at a time", () => {
     expect(group()).toBe("deploy");
     expect(group({ event: "workflow_dispatch" })).toBe("deploy");
+    // A newer release waits; it doesn't stop one that is half done.
+    expect(deploy).toMatch(/^ {2}cancel-in-progress: false$/m);
   });
 
   // GitHub keeps one waiting run per group: a run that deploys nothing would cancel a release that waits.
