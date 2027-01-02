@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FakeMailProvider, GmailApiError } from "@sifter/gmail";
-import { cleanUpAfterApply, cleanUpArchivedThread, COMMAND_LABEL, commandFilter, ensureCommandFilter } from "../src/cleanup.js";
+import { cleanUpAfterApply, cleanUpArchivedThread, cleanUpMissedThreads, COMMAND_LABEL, commandFilter, ensureCommandFilter } from "../src/cleanup.js";
 
 describe("the command filter", () => {
   it("labels mail to every +sift and +sifter address, marks it read and skips the inbox", () => {
@@ -158,10 +158,72 @@ describe("clean-up when you archive a conversation (decision 80)", () => {
     mail.getThread = async () => {
       throw new GmailApiError(404, "threads.get", "not found");
     };
-    await expect(cleanUpArchivedThread(mail, owner, "gone")).resolves.toBeUndefined();
+    await expect(cleanUpArchivedThread(mail, owner, "gone")).resolves.toBe(false);
     mail.getThread = async () => {
       throw new GmailApiError(500, "threads.get", "backend error");
     };
     await expect(cleanUpArchivedThread(mail, owner, "t1")).rejects.toBeInstanceOf(GmailApiError);
+  });
+});
+
+describe("the daily look for archived conversations whose clean-up was missed (#262)", () => {
+  const owner = { addresses: ["user@example.com"] };
+  const HOUR = 60 * 60 * 1000;
+  const NOW = Date.UTC(2027, 0, 2);
+  const TO = "user+sift@example.com";
+  const labels = async (mail: FakeMailProvider, id: string) => (await mail.getMessage(id)).labelIds;
+  const sweep = (mail: FakeMailProvider, options: { now?: () => number; deadline?: number } = {}) => cleanUpMissedThreads(mail, owner, { now: options.now ?? (() => NOW), deadline: options.deadline ?? NOW + HOUR });
+
+  /** A command and Sifter's answer to it, received `age` ago. */
+  function answered(mail: FakeMailProvider, threadId: string, age: number, where: string[] = []) {
+    const at = { threadId, internalDate: NOW - age };
+    const command = mail.addMessage({ ...at, labelIds: ["SENT"], headers: { From: "user@example.com", To: TO } });
+    const reply = mail.addMessage({ ...at, labelIds: ["SENT", ...where], headers: { From: "user@example.com", To: TO, "X-Sifter-Command": command, "X-Sifter-Kind": "applied" } });
+    return { command, reply };
+  }
+
+  it("moves Sifter's messages in an archived conversation to Trash, and leaves one still in the inbox alone", async () => {
+    const mail = new FakeMailProvider("user@example.com");
+    const missed = answered(mail, "missed", 48 * HOUR);
+    const open = answered(mail, "open", 48 * HOUR, ["INBOX"]);
+    expect(await sweep(mail)).toBe(1);
+    for (const id of [missed.command, missed.reply]) expect(await labels(mail, id)).toContain("TRASH");
+    for (const id of [open.command, open.reply]) expect(await labels(mail, id)).not.toContain("TRASH");
+    expect(await sweep(mail)).toBe(0);
+  });
+
+  it("leaves a conversation with a message of the last hour, which may still be on its way to the inbox", async () => {
+    const mail = new FakeMailProvider("user@example.com");
+    const old = answered(mail, "busy", 48 * HOUR);
+    const fresh = answered(mail, "busy", HOUR / 2);
+    expect(await sweep(mail)).toBe(0);
+    for (const id of [old.reply, fresh.reply]) expect(await labels(mail, id)).not.toContain("TRASH");
+  });
+
+  it("looks back 30 days only", async () => {
+    const mail = new FakeMailProvider("user@example.com");
+    const old = answered(mail, "old", 31 * 24 * HOUR);
+    expect(await sweep(mail)).toBe(0);
+    expect(await labels(mail, old.reply)).not.toContain("TRASH");
+  });
+
+  it("goes on to the other conversations when one fails", async () => {
+    const mail = new FakeMailProvider("user@example.com");
+    const other = answered(mail, "other", 72 * HOUR);
+    answered(mail, "fails", 48 * HOUR);
+    const getThread = mail.getThread.bind(mail);
+    mail.getThread = async (id, headers) => {
+      if (id === "fails") throw new GmailApiError(500, "threads.get", "backend error");
+      return getThread(id, headers);
+    };
+    expect(await sweep(mail)).toBe(1);
+    expect(await labels(mail, other.reply)).toContain("TRASH");
+  });
+
+  it("stops at its deadline", async () => {
+    const mail = new FakeMailProvider("user@example.com");
+    const t = answered(mail, "t1", 48 * HOUR);
+    expect(await sweep(mail, { deadline: NOW })).toBe(0);
+    expect(await labels(mail, t.reply)).not.toContain("TRASH");
   });
 });

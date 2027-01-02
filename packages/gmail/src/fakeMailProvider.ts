@@ -199,6 +199,7 @@ export class FakeMailProvider implements MailProvider {
     const found = [...this.messages.values()]
       .filter((m) => searched(m) && matches(m, parsed))
       .filter((m) => !options.inboxOnly || m.labelIds.includes("INBOX"))
+      .filter((m) => !options.outsideInbox || !m.labelIds.includes("INBOX"))
       .filter((m) => options.rfcMessageId === undefined || firstHeader(headersFromList(m.headers), "Message-ID") === `<${options.rfcMessageId}>`)
       .filter((m) => options.receivedSince === undefined || m.arrivedAt >= options.receivedSince)
       .filter((m) => options.receivedBefore === undefined || m.arrivedAt < options.receivedBefore)

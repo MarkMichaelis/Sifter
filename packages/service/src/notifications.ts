@@ -85,7 +85,8 @@ export type MessageHandler = (account: string, messageId: string, signal: AbortS
 /**
  * Handles a thread that had a message taken out of the inbox (decision 80).
  * Runs with no claim, so it must be safe to run any number of times. Best
- * effort: a failure is logged and the thread is not tried again.
+ * effort: a failure is logged, and the daily job looks for what was missed
+ * (decision 123).
  */
 export type ArchiveHandler = (account: string, threadId: string) => Promise<void>;
 
@@ -215,7 +216,7 @@ export class NotificationProcessor {
     // revision) never overtakes an earlier one.
     const { handled, skipped } = await this.handleInOrder(account, changes.messageIds, deadline);
     // Then archived threads, after the commands in them were handled. Best effort, so it never holds the cursor
-    // or later commands: a failure is logged, and threads past the cap or the time budget are skipped (decision 80).
+    // or later commands: a failure is logged, and threads past the cap or the time budget are left to the daily job (decisions 80 and 123).
     if (this.onArchived) await this.cleanUpArchived(account, [...new Set(changes.archivedThreadIds ?? [])], deadline);
     // Every listed message is done, so the cursor can move up to what the listing covered.
     await this.store.advanceCursor(account, changes.historyId);

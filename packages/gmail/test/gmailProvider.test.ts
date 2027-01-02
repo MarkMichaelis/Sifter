@@ -287,6 +287,12 @@ describe("GmailProvider.search", () => {
     expect(requests[0]?.url.searchParams.get("q")).toBe("(list:news.example.com) in:inbox");
   });
 
+  it("searches only outside the inbox when asked", async () => {
+    const { provider, requests } = harness([at("GET", "/messages", () => json({ messages: [], resultSizeEstimate: 0 }))]);
+    await provider.search({ listId: ["news.example.com"] }, { outsideInbox: true });
+    expect(requests[0]?.url.searchParams.get("q")).toBe("(list:news.example.com) -in:inbox");
+  });
+
   it("searches mail received since a time, including Spam and Trash, when asked", async () => {
     const { provider, requests } = harness([at("GET", "/messages", () => json({ messages: [], resultSizeEstimate: 0 }))]);
     await provider.search({ listId: ["news.example.com"] }, { receivedSince: Date.UTC(2025, 11, 7), includeSpamTrash: true });

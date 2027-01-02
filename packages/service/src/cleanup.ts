@@ -1,6 +1,7 @@
 import { COMMAND_LABEL, firstHeader, headersFromList, type Actions, type Criteria } from "@sifter/core";
 import { GmailApiError, type MailProvider } from "@sifter/gmail";
 import { COMMAND_TAGS, composedHere, DELIVERY_HEADERS, findRepliedTo, MAX_ANSWER_WALK, readChoices, SIFTER_ASKED_HEADER, SIFTER_CHANGE_HEADER, SIFTER_CHOICES_HEADER, SIFTER_COMMAND_HEADER, SIFTER_KIND_HEADER, fromMailbox, type OwnerConfig } from "./commandIntake.js";
+import { log } from "./server.js";
 
 /** The label the command filter puts on command mail; the push watch must cover it, since commands skip the inbox (#32). */
 export { COMMAND_LABEL };
@@ -75,23 +76,64 @@ export async function cleanUpAfterApply(mail: MailProvider, owner: OwnerConfig, 
  * messages you sent count, since anyone can add Sifter's headers: a reply
  * is a message you sent with `X-Sifter-Command`, and a command is a message
  * you sent without it that such a reply names. A command not answered yet
- * stays, so intake still handles it. Safe to repeat.
+ * stays, so intake still handles it. Safe to repeat. With `settledBefore`, a
+ * conversation with a message received after that time is left alone. Returns
+ * whether anything was moved.
  */
-export async function cleanUpArchivedThread(mail: MailProvider, owner: OwnerConfig, threadId: string): Promise<void> {
+export async function cleanUpArchivedThread(mail: MailProvider, owner: OwnerConfig, threadId: string, settledBefore = Infinity): Promise<boolean> {
   let thread;
   try {
     thread = await mail.getThread(threadId, ["From", ...DELIVERY_HEADERS, SIFTER_COMMAND_HEADER]);
   } catch (error) {
     // The conversation was deleted for good: nothing left to clean up.
-    if (error instanceof GmailApiError && error.status === 404) return;
+    if (error instanceof GmailApiError && error.status === 404) return false;
     throw error;
   }
   const live = thread.filter((m) => !m.labelIds.includes("TRASH"));
-  if (live.some((m) => m.labelIds.includes("INBOX"))) return;
+  if (live.some((m) => m.labelIds.includes("INBOX") || m.internalDate > settledBefore)) return false;
   const commandOf = (m: (typeof thread)[number]) => firstHeader(headersFromList(m.headers), SIFTER_COMMAND_HEADER)?.trim();
   const replies = thread.filter((m) => fromMailbox(m, owner) && commandOf(m));
-  if (!replies.length) return;
+  if (!replies.length) return false;
   const answered = new Set(replies.map(commandOf));
   const ids = live.filter((m) => (commandOf(m) ? fromMailbox(m, owner) : answered.has(m.id) && composedHere(m))).map((m) => m.id);
-  if (ids.length) await mail.trash(ids);
+  if (!ids.length) return false;
+  await mail.trash(ids);
+  return true;
+}
+
+/** How far back the daily job looks for archived conversations whose clean-up was missed. */
+const MISSED_DAYS = 30;
+/** At most this many messages outside the inbox are looked at per run; one costs a message read, and each conversation a thread read. */
+const MISSED_LIMIT = 200;
+/** Sifter's own reply is out of the inbox for a moment after it is sent, so a conversation with mail this new waits for the next run. */
+const SETTLE_MS = 60 * 60 * 1000;
+
+/**
+ * Cleans up archived conversations that `cleanUpArchivedThread` was never run
+ * for, or failed for: a notification tries each only once (#262). Looks at
+ * the command mail of the last 30 days that is neither in the inbox nor in
+ * Trash, newest first. Best effort: a failure is logged, and the next daily
+ * job tries again. Returns how many conversations had something to trash.
+ */
+export async function cleanUpMissedThreads(mail: MailProvider, owner: OwnerConfig, { now, deadline }: { now: () => number; deadline: number }): Promise<number> {
+  const since = now() - MISSED_DAYS * 24 * 60 * 60 * 1000;
+  const { ids } = await mail.search(commandFilter(owner).criteria, { max: MISSED_LIMIT, outsideInbox: true, receivedSince: since });
+  if (ids.length >= MISSED_LIMIT) log("WARNING", "Many command messages are outside the inbox; only the newest were checked for a missed clean-up.", { account: mail.account, checked: ids.length });
+  const seen = new Set<string>();
+  let cleaned = 0;
+  for (const id of ids) {
+    if (now() >= deadline) {
+      log("WARNING", "The look for missed clean-ups used its time; the rest waits for the next daily job.", { account: mail.account });
+      break;
+    }
+    try {
+      const { threadId } = await mail.getMessage(id, { headers: [] });
+      if (seen.has(threadId)) continue;
+      seen.add(threadId);
+      if (await cleanUpArchivedThread(mail, owner, threadId, now() - SETTLE_MS)) cleaned++;
+    } catch (error) {
+      log("WARNING", "Couldn't clean up an archived conversation; the next daily job tries again.", { account: mail.account, messageId: id, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return cleaned;
 }

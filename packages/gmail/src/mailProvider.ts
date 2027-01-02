@@ -11,6 +11,8 @@ import type { Actions, Criteria, ExistingFilter } from "@sifter/core";
 export interface SearchOptions {
   max?: number;
   inboxOnly?: boolean;
+  /** Only mail that is not in the inbox. */
+  outsideInbox?: boolean;
   /** Only mail received at or after this time (milliseconds since the epoch). */
   receivedSince?: number;
   /** Only mail received before this time (milliseconds since the epoch), to the second. */
@@ -53,7 +55,7 @@ export interface MailProvider {
   /**
    * Finds messages matching the criteria, newest first, up to `max` (default
    * 100), with the service's estimate of the total; only those in the inbox
-   * when `inboxOnly` is set.
+   * when `inboxOnly` is set, and only those outside it with `outsideInbox`.
    */
   search(criteria: Criteria, options?: SearchOptions): Promise<{ ids: string[]; estimatedTotal: number }>;
 
