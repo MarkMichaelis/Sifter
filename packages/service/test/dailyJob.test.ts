@@ -48,6 +48,26 @@ describe("the daily job", () => {
     expect(t.handled).toEqual([earliest, first, second]);
   });
 
+  it("cleans up an archived conversation that no notification cleaned up, after the catch-up (#262)", async () => {
+    const t = setup();
+    const at = { threadId: "t1", labelIds: ["SENT"], internalDate: NOW - 2 * DAY };
+    const command = t.mail.addMessage({ ...at, headers: { From: ACCOUNT, To: "user+sift@example.com" } });
+    const reply = t.mail.addMessage({ ...at, headers: { From: ACCOUNT, To: "user+sift@example.com", "X-Sifter-Command": command } });
+    await t.run();
+    expect(t.handled).toEqual([command, reply]);
+    for (const id of [command, reply]) expect((await t.mail.getMessage(id)).labelIds).toContain("TRASH");
+  });
+
+  it("doesn't fail when the look for missed clean-ups does", async () => {
+    const t = setup();
+    const search = t.mail.search.bind(t.mail);
+    t.mail.search = async (criteria, options) => {
+      if (options?.outsideInbox) throw new Error("Gmail is busy");
+      return search(criteria, options);
+    };
+    await expect(t.run()).resolves.toBeUndefined();
+  });
+
   it("goes on to the other accounts when one fails, then reports the failure", async () => {
     const t = setup();
     const other = new FakeMailProvider("other@example.com");

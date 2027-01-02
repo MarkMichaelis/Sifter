@@ -65,6 +65,13 @@ describe("FakeMailProvider", () => {
     expect((await mail.search({ from: ["a@b.example"] }, { inboxOnly: true })).ids).toEqual([inInbox]);
   });
 
+  it("searches only outside the inbox when asked", async () => {
+    const mail = new FakeMailProvider("user@example.com");
+    mail.addMessage({ headers: { From: "a@b.example" }, labelIds: ["INBOX"] });
+    const archived = mail.addMessage({ headers: { From: "a@b.example" }, labelIds: [] });
+    expect((await mail.search({ from: ["a@b.example"] }, { outsideInbox: true })).ids).toEqual([archived]);
+  });
+
   it("searches mail received since a time, and Spam and Trash when asked", async () => {
     const mail = new FakeMailProvider("user@example.com");
     mail.addMessage({ headers: { From: "a@b.example" }, internalDate: Date.UTC(2024, 0, 1) });
