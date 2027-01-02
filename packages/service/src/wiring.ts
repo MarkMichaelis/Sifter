@@ -6,7 +6,7 @@ import { createRuleSpreadsheet, DriveBackupStore, SheetsRuleStore } from "@sifte
 import { cleanUpArchivedThread } from "./cleanup.js";
 import { createCommandHandler } from "./commandIntake.js";
 import { MAILBOX_SCOPES, ownerFor, type AccountSettings, type SifterConfig } from "./config.js";
-import { DAILY_JOB_BUDGET_MS, renewWatch, runDailyJob } from "./dailyJob.js";
+import { DAILY_JOB_BUDGET_MS, renewWatch, finishMissedCleanUps, runDailyJob } from "./dailyJob.js";
 import { finishWaiting, refuseUnlistedSender, respondToCommand } from "./emailAdapter.js";
 import { FirestoreAccountSettingsStore, FirestoreChangeStore, FirestoreImportPlanStore, FirestoreProcessingStateStore } from "./firestoreStore.js";
 import { offerFirstImport, type ImportOffers } from "./firstRun.js";
@@ -278,8 +278,9 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
       const fail = (error: unknown) => {
         if (failure === undefined || (failure instanceof RetryLaterError && !(error instanceof RetryLaterError))) failure = error;
       };
+      const caughtUp = new Set<string>();
       try {
-        await runDailyJob(jobs, { processor, topicName: config.topicName, now, onWatched });
+        await runDailyJob(jobs, { processor, topicName: config.topicName, now, onWatched, onCaughtUp: (account) => void caughtUp.add(account) });
       } catch (error) {
         fail(error);
       }
@@ -342,6 +343,8 @@ export function createHandlers(config: SifterConfig, deps: WiringDependencies): 
           }
         }
       }
+      // Last, with the time that is left: work that fails the job when it runs out of time goes first.
+      await finishMissedCleanUps(jobs.filter(({ account }) => caughtUp.has(account)), { processor, now, deadline });
       if (failure !== undefined) throw failure;
     },
   };

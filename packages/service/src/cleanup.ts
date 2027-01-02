@@ -116,16 +116,19 @@ const SETTLE_MS = 60 * 60 * 1000;
  * job tries again. Returns how many conversations had something to trash.
  */
 export async function cleanUpMissedThreads(mail: MailProvider, owner: OwnerConfig, { now, deadline }: { now: () => number; deadline: number }): Promise<number> {
+  const outOfTime = () => {
+    if (now() < deadline) return false;
+    log("WARNING", "The look for missed clean-ups ran out of time; the rest waits for the next daily job.", { account: mail.account });
+    return true;
+  };
+  if (outOfTime()) return 0;
   const since = now() - MISSED_DAYS * 24 * 60 * 60 * 1000;
   const { ids } = await mail.search(commandFilter(owner).criteria, { max: MISSED_LIMIT, outsideInbox: true, receivedSince: since });
   if (ids.length >= MISSED_LIMIT) log("WARNING", "Many command messages are outside the inbox; only the newest were checked for a missed clean-up.", { account: mail.account, checked: ids.length });
   const seen = new Set<string>();
   let cleaned = 0;
   for (const id of ids) {
-    if (now() >= deadline) {
-      log("WARNING", "The look for missed clean-ups used its time; the rest waits for the next daily job.", { account: mail.account });
-      break;
-    }
+    if (outOfTime()) break;
     try {
       const { threadId } = await mail.getMessage(id, { headers: [] });
       if (seen.has(threadId)) continue;
