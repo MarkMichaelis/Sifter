@@ -71,6 +71,35 @@ describe("the wired service", () => {
     expect([...t.mail.filters.values()][0]?.actions).toMatchObject({ addLabels: [COMMAND_LABEL] });
   });
 
+  describe("the daily look for missed clean-ups (#262)", () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const archived = (t: ReturnType<typeof setup>) => {
+      const at = { threadId: "old", labelIds: ["SENT"], internalDate: NOW - 10 * DAY };
+      const command = t.mail.addMessage({ ...at, headers: { From: ACCOUNT, To: "user+sift@example.com" } });
+      return t.mail.addMessage({ ...at, headers: { From: ACCOUNT, To: "user+sift@example.com", "X-Sifter-Command": command } });
+    };
+
+    it("moves Sifter's messages in an archived conversation to Trash", async () => {
+      const t = setup();
+      const reply = archived(t);
+      await t.handlers.onDailyJob();
+      expect((await t.mail.getMessage(reply)).labelIds).toContain("TRASH");
+    });
+
+    it("moves nothing while a command of the account can't be finished, since its reply may not be in the inbox yet", async () => {
+      const t = setup();
+      const reply = archived(t);
+      t.mail.addMessage({ threadId: "t2", labelIds: ["SENT"], headers: { From: ACCOUNT, To: "user+sift@example.com" }, text: "Skip the inbox for Acme.", internalDate: NOW - DAY });
+      t.mail.showInInbox = async () => {
+        throw new GmailApiError(503, "messages.batchModify", "backend error");
+      };
+      await expect(t.handlers.onDailyJob()).rejects.toThrow();
+      await expect(t.handlers.onDailyJob()).rejects.toThrow();
+      expect(t.mail.sent).toHaveLength(1);
+      expect((await t.mail.getMessage(reply)).labelIds).not.toContain("TRASH");
+    });
+  });
+
   it("answers a command from the owner's alias with a preview, then runs Sifter's own rules on it", async () => {
     const t = setup();
     await t.handlers.onDailyJob();

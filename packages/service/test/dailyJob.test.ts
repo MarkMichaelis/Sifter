@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FakeMailProvider } from "@sifter/gmail";
-import { DAILY_JOB_BUDGET_MS, runDailyJob } from "../src/dailyJob.js";
+import { DAILY_JOB_BUDGET_MS, finishMissedCleanUps, MISSED_CLEAN_UP_MS, runDailyJob } from "../src/dailyJob.js";
 import { RetryLaterError } from "../src/server.js";
 import { COMMAND_LABEL } from "../src/cleanup.js";
 import { InMemoryProcessingStateStore, NotificationProcessor } from "../src/notifications.js";
@@ -46,26 +46,6 @@ describe("the daily job", () => {
     expect(t.handled).not.toContain(old);
     await t.run();
     expect(t.handled).toEqual([earliest, first, second]);
-  });
-
-  it("cleans up an archived conversation that no notification cleaned up, after the catch-up (#262)", async () => {
-    const t = setup();
-    const at = { threadId: "t1", labelIds: ["SENT"], internalDate: NOW - 2 * DAY };
-    const command = t.mail.addMessage({ ...at, headers: { From: ACCOUNT, To: "user+sift@example.com" } });
-    const reply = t.mail.addMessage({ ...at, headers: { From: ACCOUNT, To: "user+sift@example.com", "X-Sifter-Command": command } });
-    await t.run();
-    expect(t.handled).toEqual([command, reply]);
-    for (const id of [command, reply]) expect((await t.mail.getMessage(id)).labelIds).toContain("TRASH");
-  });
-
-  it("doesn't fail when the look for missed clean-ups does", async () => {
-    const t = setup();
-    const search = t.mail.search.bind(t.mail);
-    t.mail.search = async (criteria, options) => {
-      if (options?.outsideInbox) throw new Error("Gmail is busy");
-      return search(criteria, options);
-    };
-    await expect(t.run()).resolves.toBeUndefined();
   });
 
   it("goes on to the other accounts when one fails, then reports the failure", async () => {
@@ -191,5 +171,40 @@ describe("the daily job", () => {
     for (let i = 0; i < 3; i++) t.mail.addMessage({ headers: { To: "user+sift@example.com" }, internalDate: NOW - DAY + i });
     await expect(t.run({ limit: 2 })).rejects.toThrow(/user@example.com/);
     expect(t.handled).toHaveLength(2);
+  });
+});
+
+describe("finishing missed clean-ups (#262)", () => {
+  it("waits for the account's other work, stops after 45 seconds, and goes on to the next account after a failure", async () => {
+    let clock = NOW;
+    const answered = (mail: FakeMailProvider, threadId: string) => {
+      const at = { threadId, labelIds: ["SENT"], internalDate: NOW - 2 * DAY };
+      const command = mail.addMessage({ ...at, headers: { From: ACCOUNT, To: "user+sift@example.com" } });
+      return mail.addMessage({ ...at, headers: { From: ACCOUNT, To: "user+sift@example.com", "X-Sifter-Command": command } });
+    };
+    const broken = new FakeMailProvider("broken@example.com");
+    broken.search = async () => {
+      throw new Error("Gmail is busy");
+    };
+    const mail = new FakeMailProvider(ACCOUNT);
+    const second = answered(mail, "second");
+    const first = answered(mail, "first");
+    const order: string[] = [];
+    const trash = mail.trash.bind(mail);
+    mail.trash = async (ids) => (order.push("trash"), (clock += MISSED_CLEAN_UP_MS), trash(ids));
+    const processor = new NotificationProcessor({ listAddedMessages: (_a, start) => mail.listAddedMessages(start) }, new InMemoryProcessingStateStore(), async () => undefined, { now: () => clock });
+    const other = processor.exclusive(ACCOUNT, async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      order.push("other work");
+    });
+    const accounts = [
+      { account: "broken@example.com", owner: { addresses: ["broken@example.com"] }, mail: broken },
+      { account: ACCOUNT, owner: { addresses: [ACCOUNT] }, mail },
+    ];
+    await finishMissedCleanUps(accounts, { processor, now: () => clock, deadline: NOW + DAILY_JOB_BUDGET_MS });
+    await other;
+    expect(order).toEqual(["other work", "trash"]);
+    expect((await mail.getMessage(first)).labelIds).toContain("TRASH");
+    expect((await mail.getMessage(second)).labelIds).not.toContain("TRASH");
   });
 });

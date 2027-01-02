@@ -37,6 +37,8 @@ export interface DailyJobDependencies {
   now: () => number;
   /** Told when an account's watch ends, once it was renewed. */
   onWatched?(account: string, until: number): Promise<void>;
+  /** Told when an account's command mail is all handled. */
+  onCaughtUp?(account: string): void;
   /** Overrides CATCH_UP_LIMIT (tests). */
   catchUpLimit?: number;
   /** Overrides WATCH_TIMEOUT_MS (tests). */
@@ -54,11 +56,9 @@ export interface DailyJobDependencies {
  * the first time) and catches up on command mail of the last 8 days that no
  * notification handled, oldest first. Every message goes through the
  * processor's claims, so one already handled is skipped. The second pass
- * shares one time budget. Last, it cleans up archived conversations that no
- * notification cleaned up (#262), best effort. One account failing doesn't
- * stop the others; the job then fails so the scheduler retries it, as
- * retry-later when every failure was only a busy message or the budget
- * running out.
+ * shares one time budget. One account failing doesn't stop the others; the
+ * job then fails so the scheduler retries it, as retry-later when every
+ * failure was only a busy message or the budget running out.
  */
 export async function runDailyJob(accounts: readonly DailyJobAccount[], deps: DailyJobDependencies): Promise<void> {
   const deadline = deps.now() + DAILY_JOB_BUDGET_MS;
@@ -100,25 +100,32 @@ export async function runDailyJob(accounts: readonly DailyJobAccount[], deps: Da
       if (ids.length >= limit) {
         throw new Error(`The catch-up search reached its limit of ${limit} messages; older commands may have been missed.`);
       }
+      deps.onCaughtUp?.(account);
     } catch (error) {
       fail(account, error);
-    }
-  }
-  // Last, so it takes no time from commands, and in the account's queue, so it doesn't meet a reply on its way to the inbox.
-  for (const { account, owner, mail } of accounts) {
-    if (failed.includes(account)) continue;
-    const until = Math.min(deadline, deps.now() + MISSED_CLEAN_UP_MS);
-    if (deps.now() >= until) break;
-    try {
-      const cleaned = await deps.processor.exclusive(account, () => cleanUpMissedThreads(mail, owner, { now: deps.now, deadline: until }));
-      if (cleaned) log("INFO", "Cleaned up archived conversations a notification had missed.", { account, cleaned });
-    } catch (error) {
-      log("WARNING", "Couldn't look for missed clean-ups; the next daily job tries again.", { account, error: error instanceof Error ? error.message : String(error) });
     }
   }
   if (failed.length) {
     const message = `The daily job failed for ${failed.join(", ")}.`;
     throw retryOnly ? new RetryLaterError(message) : new Error(message);
+  }
+}
+
+/**
+ * Cleans up archived conversations that no notification cleaned up (decision
+ * 123). Give it only accounts whose command mail is all handled: a reply that
+ * Sifter couldn't put in the inbox yet fails the catch-up, and must not count
+ * as one the owner archived. Best effort, so it throws nothing. Runs in each
+ * account's queue, so it doesn't meet a reply on its way to the inbox.
+ */
+export async function finishMissedCleanUps(accounts: readonly DailyJobAccount[], { processor, now, deadline }: { processor: NotificationProcessor; now: () => number; deadline: number }): Promise<void> {
+  for (const { account, owner, mail } of accounts) {
+    try {
+      const cleaned = await processor.exclusive(account, () => cleanUpMissedThreads(mail, owner, { now, deadline: Math.min(deadline, now() + MISSED_CLEAN_UP_MS) }));
+      if (cleaned) log("INFO", "Cleaned up archived conversations a notification had missed.", { account, cleaned });
+    } catch (error) {
+      log("WARNING", "Couldn't look for missed clean-ups; the next daily job tries again.", { account, error: error instanceof Error ? error.message : String(error) });
+    }
   }
 }
 
