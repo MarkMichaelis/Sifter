@@ -165,6 +165,18 @@ does not stop a rebase of your own or another session's PR. When the merge would
 deploy a project whose deployment is timed, hold it as **Deployment Is
 Continuous** below says.
 
+**Record the review in the PR, then run the merge as a command of its own.**
+Before the merge, check that a PR comment names the reviewer's model, the last
+commit it read and the outcome, because other sessions and a permission check
+see only what the PR shows. If none does: post it, and check that it is there.
+If no review was done, or you cannot name the model: do not write a record, and
+finish the review first. Then run the merge without any other step in the same
+command, because a permission check that refuses one step refuses the whole
+command, and the record with it. If the check refuses the merge, and the PR had
+no such record: add the record, and try the merge once more. If the PR had the
+record, or the second try is refused: follow **Respect a block** below, and say
+what refused it.
+
 **Merge only when CI ran on the PR's latest commit and passed**, because a check
 that did not run proves nothing. This covers every change, including a
 documentation-only or generated-file change. If the repository holds code, CI
@@ -515,7 +527,8 @@ overwritten.
   - If the harness's permission check, not the user, refuses it: do not send it
     by another route or agent, because a refusal is not an unreachable computer.
     Tell the user what refused it and why, and ask them to approve it. If they
-    approve: try once more. If they decline: do not run it.
+    approve: try once more. If they decline: do not run it. If it refuses a
+    merge: first follow **Record the review in the PR**.
   - Give the user a block to paste only in these cases. Say which one applies,
     and what you tried:
     - no route reaches that computer or account;
@@ -530,10 +543,14 @@ overwritten.
   computer, and a block to paste. Write it so that a reader who never opens
   the code knows what will happen. Name the real things it touches, not the
   commands it calls: "Replaces the stored sign-in that the nightly test uses",
-  not "Runs a script to update a value". A permission prompt for your own
-  command shows the description you write for that command (in Claude Code, the
-  `description` of the Bash or PowerShell tool). Write that description this way
-  too, even where the tool asks for a few words.
+  not "Runs a script to update a value". Use everyday words, because the reader
+  may not know the project's internal terms: "Checks that each change was
+  reviewed before it was merged", not "Compares review records with merges".
+  A permission prompt for your own command shows the description you write for
+  that command (in Claude Code, the `description` of the Bash or PowerShell
+  tool). Say there, in one or two sentences, what the command does and what it
+  changes, such as "Checks that last night's update finished. Changes nothing."
+  Leave the other parts to the comments below, because the prompt shows both.
   Some apps, such as a phone app, show only the code in that prompt, and the
   prompt can cover your messages. So if you will run a command that may need the
   user's approval: also start its code with the whole description, as comments.
@@ -559,18 +576,12 @@ overwritten.
   # Risk: if the new sign-in is wrong, the test keeps failing.
   # Undo: not possible, because GitHub never shows the old one.
   # Where: PC1, as PC1\me, not as admin.
-  $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-  if ($env:COMPUTERNAME -ne 'PC1' -or $me -ne 'PC1\me') { throw "Wrong place: $env:COMPUTERNAME, $me" }
-  Get-Content C:\Tests\sign-in.json -Raw | gh secret set NIGHTLY_SIGN_IN
-  if ($LASTEXITCODE -ne 0) { throw "gh failed ($LASTEXITCODE)" }
+  pwsh -NoProfile -File C:\Temp\Update-SignIn.ps1
   ```
   With buttons, put the description in the question. If the question or access
   request cannot show the whole description: send the whole description in a
   message just before it. That message also names the computer. The question then
   says in a few words what will run and where.
-  Example of a tool description: "Checks that last night's update finished,
-  because the report needs its result. Only reads. Runs on PC1 as PC1\me, not
-  as admin. Reads the update log. Reads the scheduled task."
   In a message, put the code in a collapsed block
   (`<details><summary>Show the code</summary>`, a blank line, the code fence,
   `</details>`) where the surface renders one, and after the description where
@@ -620,6 +631,36 @@ overwritten.
   - Example: "I'd like to work in `C:\Repos\app` on PC2, to run the Windows
     tests that this change needs. PC1 comes first in your order, but it runs
     Linux. The access prompt comes next."
+
+## Keeping Code Out of a Permission Prompt
+
+An app can show the user the whole command, and the user does not read code.
+Every prompt also costs attention, and a user who sees many stops reading them.
+These rules cover a command that you run, not a block that the user pastes.
+
+- **Cause fewer prompts.** If a step only reads: put it in a command of its own,
+  made of plain read commands, so that the harness can run it without asking. In
+  Claude Code, this matters most for the user settings file. The plugin asks
+  about a command that names it, unless every part is a plain read, such as `jq`
+  or `Get-Content`.
+- **Show at most three lines of code.** The limit is three lines and 300
+  characters, below the comments. If a command may need the user's approval, and
+  its code is longer: write the code to a script file, then run that file.
+  - Write the file with your file-writing tool, in a place where that tool does
+    not ask: the session's scratch folder, or a folder in the working directory
+    that git ignores. Otherwise use a temporary folder.
+  - Put the whole description above the command, and again at the top of the
+    script. It covers everything that the script does, because a file name tells
+    the user nothing. Put the computer and account check in the script.
+  - If you change the script: update both descriptions before you run it again.
+  - If the command runs on another computer: copy the script there first, or
+    send the file through SSH. If the tool for that computer allows neither:
+    keep the code as short as you can.
+  - In Claude Code, the plugin refuses longer code. That is not the user's
+    refusal: move the code to a script file and send the command again.
+- **A script file is not a way past a refusal.** If the user, or any check other
+  than this length check, refused the code: do not run it from a script file
+  either.
 
 ## Building a Command Block
 
